@@ -44,7 +44,7 @@ export async function migrate(database: D1Database, file: string): Promise<void>
 }
 
 /** What the counting wrapper saw. */
-export type Tally = { written: number; fail: boolean };
+export type Tally = { written: number; read: number; fail: boolean };
 
 /**
  * A D1 binding that adds up `meta.rows_written` of every statement run through it and can be told
@@ -54,6 +54,7 @@ function counting(database: D1Database, tally: Tally): D1Database {
   const inner = new WeakMap<object, D1PreparedStatement>();
   const note = <T extends D1Result>(result: T): T => {
     tally.written += result.meta.rows_written;
+    tally.read += result.meta.rows_read;
     return result;
   };
   const failIfAsked = () => {
@@ -198,7 +199,7 @@ export async function bench(options: BenchOptions = {}) {
     .prepare("INSERT INTO schemas (project, schema, data, registered_at) VALUES (?, ?, ?, 0)")
     .bind(project, schema.version, JSON.stringify(schemaData(schema)))
     .run();
-  const tally: Tally = { written: 0, fail: false };
+  const tally: Tally = { written: 0, read: 0, fail: false };
   const allow = options.allow;
   const env: Record<string, unknown> = {
     DB_SHARED: counting(shared, tally),

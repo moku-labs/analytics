@@ -61,6 +61,9 @@ export function readEndpoints(
  */
 export function scheduledEndpoints(): Server.Endpoint[] {
   return [
+    endpoint(crons[0]).all(async ({ env, require }) =>
+      Response.json(await require(analyticsPlugin).rollup.hourly(env))
+    ),
     endpoint(crons[1]).all(async ({ env, require }) =>
       Response.json(await require(analyticsPlugin).rollup.daily(env))
     )

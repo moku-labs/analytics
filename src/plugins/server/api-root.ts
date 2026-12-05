@@ -31,7 +31,7 @@ export function createApi(ctx: ServerContext): Api {
   return {
     ingest: createIngestApi(ctx, { projects, time }),
     time: { answer: time.answer },
-    rollup: createRollupApi(ctx, createRetentionApi(ctx, projects)),
+    rollup: createRollupApi(ctx, projects, createRetentionApi(ctx, projects)),
     sourcemaps: { put: notBuilt },
     receipts: { check: notBuilt },
     read: {

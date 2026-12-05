@@ -64,7 +64,9 @@ describe("retention", () => {
     await seed(bySize.game, "2026-10-31", 36);
     await bySize.app.analytics.rollup.daily(bySize.env);
     expect(await oldestDay(bySize.game)).toBe("2026-11-03");
-  });
+    // Four nightly runs over two databases, each with the metric parts before retention: about
+    // 3 s alone, more beside the flood test.
+  }, 20_000);
 
   it("player_days of day 33 and a players row 14 months old go, one 12 months old stays", async () => {
     const test = await bench({ budget: 20 });

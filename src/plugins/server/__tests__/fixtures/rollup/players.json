@@ -1,0 +1,261 @@
+{
+  "days": [
+    {
+      "day": "2026-12-04",
+      "first_id": 1
+    }
+  ],
+  "packets": [],
+  "players": [
+    {
+      "player": "r1xxxxxxxxxxxxxxxxxxxx",
+      "first_day": "2026-12-03",
+      "first_week": "2026-W49",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "last_month": "2026-12"
+    },
+    {
+      "player": "r3axxxxxxxxxxxxxxxxxxx",
+      "first_day": "2026-12-01",
+      "first_week": "2026-W49",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "last_month": "2026-12"
+    },
+    {
+      "player": "r3bxxxxxxxxxxxxxxxxxxx",
+      "first_day": "2026-12-01",
+      "first_week": "2026-W49",
+      "version": "1.0.3",
+      "platform": "ios",
+      "country": "UA",
+      "last_month": "2026-12"
+    },
+    {
+      "player": "r7xxxxxxxxxxxxxxxxxxxx",
+      "first_day": "2026-11-27",
+      "first_week": "2026-W48",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "last_month": "2026-12"
+    },
+    {
+      "player": "r14xxxxxxxxxxxxxxxxxxx",
+      "first_day": "2026-11-20",
+      "first_week": "2026-W47",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "last_month": "2026-12"
+    },
+    {
+      "player": "r30xxxxxxxxxxxxxxxxxxx",
+      "first_day": "2026-11-04",
+      "first_week": "2026-W45",
+      "version": "1.0.3",
+      "platform": "web",
+      "country": "UA",
+      "last_month": "2026-12"
+    },
+    {
+      "player": "r5xxxxxxxxxxxxxxxxxxxx",
+      "first_day": "2026-11-29",
+      "first_week": "2026-W48",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "last_month": "2026-12"
+    },
+    {
+      "player": "oldxxxxxxxxxxxxxxxxxxx",
+      "first_day": "2026-11-03",
+      "first_week": "2026-W45",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "last_month": "2026-12"
+    },
+    {
+      "player": "w1xxxxxxxxxxxxxxxxxxxx",
+      "first_day": "2026-11-28",
+      "first_week": "2026-W48",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "last_month": "2026-12"
+    },
+    {
+      "player": "w2xxxxxxxxxxxxxxxxxxxx",
+      "first_day": "2026-11-27",
+      "first_week": "2026-W48",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "last_month": "2026-12"
+    },
+    {
+      "player": "m1xxxxxxxxxxxxxxxxxxxx",
+      "first_day": "2026-11-05",
+      "first_week": "2026-W45",
+      "version": "1.0.3",
+      "platform": "ios",
+      "country": "UA",
+      "last_month": "2026-12"
+    },
+    {
+      "player": "xxxxxxxxxxxxxxxxxxxxxx",
+      "first_day": "2026-11-04",
+      "first_week": "2026-W45",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "last_month": "2026-12"
+    }
+  ],
+  "player_days": [
+    {
+      "day": "2026-12-04",
+      "player": "r1xxxxxxxxxxxxxxxxxxxx",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "sample": 1,
+      "crashed": 0,
+      "paid": 0
+    },
+    {
+      "day": "2026-12-03",
+      "player": "r1xxxxxxxxxxxxxxxxxxxx",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "sample": 1,
+      "crashed": 0,
+      "paid": 0
+    },
+    {
+      "day": "2026-12-04",
+      "player": "r3axxxxxxxxxxxxxxxxxxx",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "sample": 1,
+      "crashed": 0,
+      "paid": 0
+    },
+    {
+      "day": "2026-12-04",
+      "player": "r3bxxxxxxxxxxxxxxxxxxx",
+      "version": "1.0.3",
+      "platform": "ios",
+      "country": "UA",
+      "sample": 2,
+      "crashed": 0,
+      "paid": 0
+    },
+    {
+      "day": "2026-12-04",
+      "player": "r7xxxxxxxxxxxxxxxxxxxx",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "sample": 1,
+      "crashed": 0,
+      "paid": 0
+    },
+    {
+      "day": "2026-12-04",
+      "player": "r14xxxxxxxxxxxxxxxxxxx",
+      "version": "1.0.2",
+      "platform": "android",
+      "country": "UA",
+      "sample": 1,
+      "crashed": 0,
+      "paid": 0
+    },
+    {
+      "day": "2026-12-04",
+      "player": "r30xxxxxxxxxxxxxxxxxxx",
+      "version": "1.0.3",
+      "platform": "web",
+      "country": "UA",
+      "sample": 1,
+      "crashed": 0,
+      "paid": 0
+    },
+    {
+      "day": "2026-12-04",
+      "player": "r5xxxxxxxxxxxxxxxxxxxx",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "sample": 1,
+      "crashed": 0,
+      "paid": 0
+    },
+    {
+      "day": "2026-12-04",
+      "player": "oldxxxxxxxxxxxxxxxxxxx",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "sample": 1,
+      "crashed": 0,
+      "paid": 0
+    },
+    {
+      "day": "2026-11-28",
+      "player": "w1xxxxxxxxxxxxxxxxxxxx",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "sample": 1,
+      "crashed": 0,
+      "paid": 0
+    },
+    {
+      "day": "2026-11-27",
+      "player": "w2xxxxxxxxxxxxxxxxxxxx",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "sample": 1,
+      "crashed": 0,
+      "paid": 0
+    },
+    {
+      "day": "2026-11-05",
+      "player": "m1xxxxxxxxxxxxxxxxxxxx",
+      "version": "1.0.3",
+      "platform": "ios",
+      "country": "UA",
+      "sample": 2,
+      "crashed": 0,
+      "paid": 0
+    },
+    {
+      "day": "2026-11-06",
+      "player": "m1xxxxxxxxxxxxxxxxxxxx",
+      "version": "1.0.3",
+      "platform": "ios",
+      "country": "UA",
+      "sample": 1,
+      "crashed": 0,
+      "paid": 0
+    },
+    {
+      "day": "2026-11-04",
+      "player": "xxxxxxxxxxxxxxxxxxxxxx",
+      "version": "1.0.3",
+      "platform": "android",
+      "country": "UA",
+      "sample": 1,
+      "crashed": 0,
+      "paid": 0
+    }
+  ]
+}
