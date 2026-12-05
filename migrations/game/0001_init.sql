@@ -1,0 +1,4 @@
+-- Moku Analytics: the game database, one per game project (contract 04, specs 02 and 04).
+-- Build stage 2 writes every table of this database here: packets, days, metrics,
+-- metrics_detail, counters, quarantine, issues, issue_raw, issue_days, players, player_days,
+-- metric_players, issue_players, funnel_players and the rest. Skeleton: header only.

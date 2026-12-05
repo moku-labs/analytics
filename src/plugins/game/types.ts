@@ -1,0 +1,673 @@
+/**
+ * @file game plugin — types: the config, the seams, the state, the public API, the two events, the
+ * typed creators of `trackOf`, and the part of the kernel context the modules read (specs 03, 04).
+ */
+import type { EnvApi, LogApi } from "@moku-labs/common/browser";
+import type { PluginCtx } from "@moku-labs/core";
+import type { Flow, Lifecycle } from "@moku-labs/game";
+import type {
+  Control,
+  FieldKind,
+  PacketRecord,
+  Platform,
+  Schema,
+  SchemaInput
+} from "../../protocol";
+
+/**
+ * The transport limits of contract 01 and the dev switch. A number may only be lowered: one above
+ * the protocol limit is clamped down by `settings`.
+ *
+ * @example
+ * const transport: TransportSettings = {
+ *   records: 300, packetBytes: 48_000, queuePackets: 20, queueDays: 7,
+ *   storageBytes: 200_000, packetsPerDay: 30, requestMs: 5000, dev: "auto"
+ * };
+ */
+export type TransportSettings = {
+  /** Records in a packet, at most 300. */
+  records: number;
+  /** Bytes of a packet body, at most 48 000. */
+  packetBytes: number;
+  /** Packets waiting on the phone, at most 20. */
+  queuePackets: number;
+  /** Days a waiting packet is kept, at most 7. */
+  queueDays: number;
+  /** Storage on the phone in bytes, at most 200 000. */
+  storageBytes: number;
+  /** Packets sent a day, at most 30. */
+  packetsPerDay: number;
+  /** Time limit of a request in milliseconds. */
+  requestMs: number;
+  /** `"auto"`: log instead of sending in a dev build or the editor; `"log"`; `"send"`. */
+  dev: "auto" | "log" | "send";
+};
+
+/**
+ * What the phone says about itself, read by `Seams.device` (spec 03; `region` from spec 04).
+ *
+ * @example
+ * const device: Device = {
+ *   platform: "android", os: "14", device: "SM-A266B", ramGb: 4, locale: "ru", region: "UA"
+ * };
+ */
+export type Device = {
+  /** The platform. */
+  platform: Platform;
+  /** OS version, or `""`. */
+  os: string;
+  /** Device model, `null` where the page cannot read it. */
+  device: string | null;
+  /** Device memory in GB, `null` where unknown. */
+  ramGb: number | null;
+  /** The language of the page. */
+  locale: string;
+  /** The region subtag of the device's settings, two capital letters, or `""`. */
+  region: string;
+};
+
+/**
+ * The outside world of the plugin: network, storage, clocks, randomness, the signature check and
+ * the device. The defaults (`realSeams`) are defensive; tests and `chaos(kind)` replace them.
+ *
+ * @example
+ * const seams: Partial<Seams> = { now: () => 1_796_472_000_000, random: () => "Qm3x0c1bq7yJfT2aV9dKzA" };
+ */
+export type Seams = {
+  /** The network: `globalThis.fetch` by default. */
+  fetch: (
+    url: string,
+    init: { method: string; body?: string; signal: AbortSignal }
+  ) => Promise<{ status: number; text(): Promise<string> }>;
+  /** Synchronous storage under the prefix `moku.analytics.`: `localStorage` by default. */
+  storage: {
+    get(key: string): string | null;
+    set(key: string, value: string): void;
+    remove(key: string): void;
+  };
+  /** Wall clock in milliseconds. */
+  now: () => number;
+  /** A counter in milliseconds that only grows while the page lives (`performance.now`). */
+  ticks: () => number;
+  /** A new random id: 22 base64url characters from 16 random bytes. */
+  random: () => string;
+  /** ECDSA P-256 check of `signature` over `text` with the public `key` (base64url, raw). */
+  verify: (key: string, text: string, signature: string) => Promise<boolean>;
+  /** What the phone says about itself. */
+  device: () => Device;
+};
+
+/**
+ * One way every seam of `chaos(kind)` fails: it throws, it never settles, the storage is full, or
+ * the wall clock jumps a year back and forth.
+ *
+ * @example
+ * const kind: ChaosKind = "stalls";
+ */
+export type ChaosKind = "throws" | "stalls" | "full" | "jumps";
+
+/**
+ * The config of the game plugin. `project: ""` switches the plugin off. `transport` and `seams` are
+ * partial: config merge is shallow, so `settings` fills every missing member from the defaults.
+ *
+ * @example
+ * createApp({ plugins: [analyticsPlugin], pluginConfigs: { analytics: { project: "mm", key: "k3y", schema } } });
+ */
+export type Config = {
+  /** Project id printed by `project:create`; `""` switches the plugin off. */
+  project: string;
+  /** The analytics server, for example `"https://analytics.kitto.studio"`. */
+  endpoint: string;
+  /** Project key: not a secret, signs packets. */
+  key: string;
+  /** Public ECDSA P-256 key (base64url, raw) that checks the server time. */
+  timeKey: string;
+  /** App version, by hand until engine request E-2. */
+  version: string;
+  /** Build number, by hand until engine request E-2. */
+  build: number;
+  /** The game's schema, from `defineSchema`. */
+  schema: Schema;
+  /** Transport limits; each may only be lowered. */
+  transport: Partial<TransportSettings>;
+  /** Sessions: a background longer than `backgroundSeconds` ends the session. */
+  sessions: { backgroundSeconds: number };
+  /** The outside world; a member left out keeps its default. */
+  seams: Partial<Seams>;
+};
+
+/**
+ * The config with every transport member and every seam filled in: what `settings(config)` gives.
+ */
+export type Settings = {
+  /** Every transport member, clamped to the protocol limits. */
+  transport: TransportSettings;
+  /** Every seam. */
+  seams: Seams;
+};
+
+/**
+ * Where the game time comes from: a verified server sample, the tick counter since one, or the
+ * device clock.
+ *
+ * @example
+ * const source: ClockSource = "server";
+ */
+export type ClockSource = "server" | "counter" | "device";
+
+/**
+ * The open session: its random id, the player id, the ticks at its start, the sampling and whether
+ * this player is kept at it.
+ */
+export type SessionState = {
+  /** Random id that lives one session. */
+  id: string;
+  /** The player id from `identity`. */
+  player: string;
+  /** `seams.ticks()` at the start; record `t` counts from here. */
+  startedTicks: number;
+  /** `control.sample` at the start. */
+  sample: number;
+  /** `keptAt(player, sample)`: a session left out records and sends nothing. */
+  kept: boolean;
+};
+
+/**
+ * Frame counts of the session, in total and per screen (the current flow node).
+ */
+export type PerfState = {
+  /** Frames in the foreground. */
+  frames: number;
+  /** Frames slower than two frame budgets (33.4 ms). */
+  slow: number;
+  /** Seconds in the foreground. */
+  seconds: number;
+  /** Per screen: its frames and slow frames. */
+  screens: Map<string, { frames: number; slow: number }>;
+};
+
+/**
+ * The last verified server time: the source, the server's moment and the ticks it was taken at.
+ */
+export type ClockState = {
+  /** Where the game time comes from now. */
+  source: ClockSource;
+  /** The server's moment of the sample, ms since the epoch. */
+  serverNow: number;
+  /** `seams.ticks()` when the sample was taken. */
+  atTicks: number;
+};
+
+/**
+ * What the plugin keeps in memory, one per app. `onStop` gets a teardown context, so every disposer
+ * is kept here.
+ */
+export type State = {
+  /** `false`: no project, fuse blown, consent off, or `control.collect` false. */
+  on: boolean;
+  /** Caught failures this session; 3 blow the fuse. */
+  failures: number;
+  /** Records and packets lost this session. */
+  dropped: number;
+  /** The open session, if any. */
+  session: SessionState | undefined;
+  /** Records of the session not yet in a packet, at most `transport.records`. */
+  buffer: PacketRecord[];
+  /** Distinct error keys this session and how often each came, at most 10 keys. */
+  errors: Map<string, number>;
+  /** Frame counts. */
+  perf: PerfState;
+  /** The server's last word, remembered across starts. */
+  control: Control;
+  /** One request at a time. */
+  sending: boolean;
+  /** The last verified server time, if any. */
+  clock: ClockState | undefined;
+  /** Everything `onStart` registered, for `onStop`. */
+  disposers: (() => void)[];
+};
+
+/**
+ * The fields of one record as a game hands them in: numbers, booleans and strings from the schema's
+ * lists.
+ *
+ * @example
+ * const fields: TrackFields = { rarity: "rare", fresh: true };
+ */
+export type TrackFields = { [field: string]: string | number | boolean };
+
+/**
+ * One game event in its plain form, for `app.analytics.track` and the effect `analytics.track`.
+ * `track.record(...)` builds it typed from the schema.
+ *
+ * @example
+ * const input: TrackInput = { name: "album.packOpened", fields: { rarity: "rare", fresh: true } };
+ */
+export type TrackInput = {
+  /** A record name of the schema. */
+  name: string;
+  /** Its fields. */
+  fields: TrackFields;
+};
+
+/**
+ * The descriptor of the effect `analytics.track`: started with `fx.start`, never awaited. A fast
+ * walk does not run it (D9) and the effect resolves nothing.
+ *
+ * @example
+ * fx.start(track("album.packOpened", { rarity: "rare", fresh: true }));
+ */
+export type TrackDescriptor = Flow.Descriptor<undefined>;
+
+/**
+ * The value type of a field kind: `number`, `boolean`, or a value of the kind's list.
+ *
+ * @example
+ * const rarity: FieldValueOf<readonly ["common", "rare"]> = "rare";
+ */
+export type FieldValueOf<K> = K extends "number"
+  ? number
+  : K extends "boolean"
+    ? boolean
+    : K extends readonly (infer V extends string)[]
+      ? V
+      : never;
+
+/**
+ * The free events of a schema input: name -> field kinds, or none.
+ *
+ * @example
+ * type Events = EventsOf<{ version: "1-0-0"; events: { "album.packOpened": { fresh: "boolean" } } }>;
+ */
+export type EventsOf<S> = S extends {
+  readonly events: infer E extends Record<string, Record<string, FieldKind>>;
+}
+  ? E
+  : Record<never, never>;
+
+/**
+ * The fields of a free event, each typed by its kind.
+ *
+ * @example
+ * const fields: EventFields<{ fresh: "boolean" }> = { fresh: true };
+ */
+export type EventFields<F> = { [Field in keyof F]: FieldValueOf<F[Field]> };
+
+/**
+ * The progress tracks of a schema input: track -> its steps.
+ *
+ * @example
+ * type Tracks = ProgressOf<{ version: "1-0-0"; progress: { tutorial: { steps: readonly ["talk"] } } }>;
+ */
+export type ProgressOf<S> = S extends {
+  readonly progress: infer P extends Record<string, { readonly steps: readonly string[] }>;
+}
+  ? P
+  : Record<never, never>;
+
+/**
+ * The steps of one progress track.
+ *
+ * @example
+ * const step: StepOf<{ tutorial: { steps: readonly ["talk", "merge"] } }, "tutorial"> = "talk";
+ */
+export type StepOf<P, T extends keyof P> = P[T] extends { readonly steps: readonly (infer V)[] }
+  ? V
+  : never;
+
+/**
+ * The currencies of a schema input.
+ *
+ * @example
+ * const currency: CurrencyOf<{ version: "1-0-0"; economy: { crystals: readonly ["crystals"] } }> = "crystals";
+ */
+export type CurrencyOf<S> = S extends { readonly economy: infer E extends Record<string, unknown> }
+  ? keyof E & string
+  : never;
+
+/**
+ * The offers of a schema input.
+ *
+ * @example
+ * const offer: OfferOf<{ version: "1-0-0"; offers: readonly ["starter"] }> = "starter";
+ */
+export type OfferOf<S> = S extends { readonly offers: readonly (infer V extends string)[] }
+  ? V
+  : never;
+
+/**
+ * The products of a schema input.
+ *
+ * @example
+ * const product: ProductOf<{ version: "1-0-0"; products: readonly ["crystals.small"] }> = "crystals.small";
+ */
+export type ProductOf<S> = S extends { readonly products: readonly (infer V extends string)[] }
+  ? V
+  : never;
+
+/**
+ * The places of a schema input: the values of `where`, and `"other"`.
+ *
+ * @example
+ * const place: PlaceOf<{ version: "1-0-0"; where: { "shop/buyDeal": "shop.deal" } }> = "shop.deal";
+ */
+export type PlaceOf<S> = S extends { readonly where: infer W extends Record<string, string> }
+  ? W[keyof W] | "other"
+  : "other";
+
+/**
+ * The creators of `trackOf`, each typed from the schema. `Result` is the effect descriptor for a
+ * node, or the plain `TrackInput` for `track.record`.
+ *
+ * @example
+ * fx.start(track.blocked("energy", "board.generator"));
+ */
+export type TrackCreators<S extends SchemaInput, Result> = {
+  /**
+   * A free event of the schema with its fields. A wrong name or value does not compile.
+   *
+   * @param name - The event name.
+   * @param fields - Its fields.
+   * @returns The descriptor or the input.
+   * @example
+   * fx.start(track("album.packOpened", { rarity: "rare", fresh: true }));
+   */
+  <Name extends keyof EventsOf<S> & string>(
+    name: Name,
+    fields: EventFields<EventsOf<S>[Name]>
+  ): Result;
+  /**
+   * A step of a progress track: `progress.start`, `progress.complete` or `progress.fail`.
+   *
+   * @param track - The track.
+   * @param step - One of its steps.
+   * @param event - What happened on the step.
+   * @returns The descriptor or the input.
+   * @example
+   * fx.start(track.progress("tutorial", "talk", "complete"));
+   */
+  progress<T extends keyof ProgressOf<S> & string>(
+    track: T,
+    step: StepOf<ProgressOf<S>, T>,
+    event: "start" | "complete" | "fail"
+  ): Result;
+  /**
+   * An offer was shown, opened or closed; `where` defaults to `"other"`.
+   *
+   * @param offer - The offer.
+   * @param event - What happened to it.
+   * @param where - A place of the schema.
+   * @returns The descriptor or the input.
+   * @example
+   * fx.start(track.offer("starter", "shown", "shop.deal"));
+   */
+  offer(offer: OfferOf<S>, event: "shown" | "opened" | "closed", where?: PlaceOf<S>): Result;
+  /**
+   * A purchase started, done, failed or cancelled; `reason` is an identifier, `offer` the offer
+   * it was started from (absent for the plain shop).
+   *
+   * @param product - The product.
+   * @param event - What happened to the purchase.
+   * @param reason - Why, as an identifier.
+   * @param offer - The offer the purchase was started from.
+   * @returns The descriptor or the input.
+   * @example
+   * fx.start(track.purchase("crystals.small", "failed", "cancelled-by-store"));
+   */
+  purchase(
+    product: ProductOf<S>,
+    event: "started" | "done" | "failed" | "cancelled",
+    reason?: string,
+    offer?: OfferOf<S>
+  ): Result;
+  /**
+   * `economy.blocked`: the player lacked a currency; sum 0, `where` optional.
+   *
+   * @param currency - The currency.
+   * @param where - A place of the schema.
+   * @returns The descriptor or the input.
+   * @example
+   * fx.start(track.blocked("energy", "board.generator"));
+   */
+  blocked(currency: CurrencyOf<S>, where?: PlaceOf<S>): Result;
+};
+
+/**
+ * What `trackOf(schema)` returns: the creators of effect descriptors for nodes, and `record`, the
+ * same creators returning the plain `TrackInput` for plugin code.
+ *
+ * @example
+ * const track = trackOf(schema);
+ * ctx.require(analyticsPlugin).track(track.record("album.packOpened", { rarity: "rare", fresh: true }));
+ */
+export type Track<S extends SchemaInput> = TrackCreators<S, TrackDescriptor> & {
+  /** The same creators, returning the plain `TrackInput`. */
+  record: TrackCreators<S, TrackInput>;
+};
+
+/**
+ * What the collector is doing, for a settings screen, the editor and tests.
+ *
+ * @example
+ * const status: Status = { collecting: true, fuse: false, queued: 1, dropped: 0, clock: "server", player: "Qm3x0c1bq7yJfT2aV9dKzA" };
+ */
+export type Status = {
+  /** The collector is on. */
+  collecting: boolean;
+  /** Three caught failures blew the fuse for this session. */
+  fuse: boolean;
+  /** Packets waiting on the phone. */
+  queued: number;
+  /** Records and packets lost this session. */
+  dropped: number;
+  /** Where the game time comes from. */
+  clock: ClockSource;
+  /** The player id, `null` while collection never was on. */
+  player: string | null;
+};
+
+/**
+ * A store purchase to ask the server about. The proof is not stored and not logged.
+ *
+ * @example
+ * const input: ReceiptInput = { store: "apple", product: "crystals.small", purchase: "2000000123", proof: "MIIT…" };
+ */
+export type ReceiptInput = {
+  /** The store that sold it. */
+  store: "apple" | "google";
+  /** The product id. */
+  product: string;
+  /** The store's purchase id; the event carries it back. */
+  purchase: string;
+  /** The store's receipt or token. */
+  proof: string;
+};
+
+/**
+ * Payload of `analytics:time`: a verified sample or a change of the time source.
+ *
+ * @example
+ * const event: TimeEvent = { now: 1_796_472_000_000, source: "server" };
+ */
+export type TimeEvent = {
+  /** The game time, ms since the epoch. */
+  now: number;
+  /** Where it comes from. */
+  source: ClockSource;
+};
+
+/**
+ * Payload of `analytics:receipt`: the server's verdict on one `receipts.check`.
+ *
+ * @example
+ * const event: ReceiptEvent = { purchase: "2000000123", verdict: "valid" };
+ */
+export type ReceiptEvent = {
+  /** The purchase id of the call. */
+  purchase: string;
+  /** `"unverified"` on anything but a `200`, on a timeout, a blown fuse or no project. */
+  verdict: "valid" | "duplicate" | "invalid" | "unverified";
+};
+
+/**
+ * The events of the plugin.
+ *
+ * @example
+ * hooks: ctx => ({ "analytics:receipt": ({ purchase, verdict }) => ctx.log.info("receipt", { purchase, verdict }) })
+ */
+export type Events = {
+  /** A verified time sample or a change of the time source. */
+  "analytics:time": TimeEvent;
+  /** The server's verdict on a store purchase. */
+  "analytics:receipt": ReceiptEvent;
+};
+
+/**
+ * `app.analytics.receipts`.
+ *
+ * @example
+ * app.analytics.receipts.check({ store: "google", product: "crystals.small", purchase: id, proof });
+ */
+export type ReceiptsApi = {
+  /**
+   * Asks the server about a store purchase, after the first `flow:rest`. The answer comes as the
+   * event `analytics:receipt`, exactly once per call: `"unverified"` on anything but a `200`, on a
+   * timeout, when the fuse is blown or the project is not set. Never touches the purchase.
+   *
+   * @param input - The store, the product, the purchase id and the proof.
+   * @example
+   * ```ts
+   * // The store delivered; the shop grants first and asks the server on the side.
+   * app.analytics.receipts.check({ store: "apple", product: "crystals.small", purchase: "2000000123", proof });
+   * // later: analytics:receipt { purchase: "2000000123", verdict: "valid" }
+   * ```
+   */
+  check(input: ReceiptInput): void;
+};
+
+/**
+ * `app.analytics.support`.
+ *
+ * @example
+ * const link = app.analytics.support.mailto();
+ */
+export type SupportApi = {
+  /**
+   * A `mailto:` link to the schema's support address with the technical block in the body: game
+   * version and build, platform and OS, device, this session's id, the player id and the last
+   * error's type. Records `support.opened`. `""` when the schema has no `support`.
+   *
+   * @returns The link, or `""`.
+   * @example
+   * ```ts
+   * // The settings screen's "Write to us" button; opening the link is the game's job.
+   * const link = app.analytics.support.mailto(); // "mailto:help@kitto.studio?subject=…&body=…"
+   * if (link !== "") openLink(link);
+   * ```
+   */
+  mailto(): string;
+};
+
+/**
+ * `app.analytics`: no method throws, none returns a promise, none waits on the network.
+ *
+ * @example
+ * app.analytics.flush();
+ */
+export type Api = {
+  /**
+   * Records one game event. Never throws, returns at once. A name or field the schema does not
+   * know is dropped and counted in `dropped`.
+   *
+   * @param input - The event, best built with `track.record(...)` of `trackOf(schema)`.
+   * @example
+   * ```ts
+   * // A game plugin records an event outside a node.
+   * ctx.require(analyticsPlugin).track(track.record("album.packOpened", { rarity: "rare", fresh: true }));
+   * ```
+   */
+  track(input: TrackInput): void;
+  /**
+   * Asks for the current session's records to be packed and sent soon. Never waits.
+   *
+   * @example
+   * ```ts
+   * // The player opened the settings screen: a good moment to send what waits.
+   * app.analytics.flush(); // returns at once; nothing is sent before the first flow:rest
+   * ```
+   */
+  flush(): void;
+  /**
+   * What the collector is doing, for a settings screen, the editor and tests.
+   *
+   * @returns The collector's status.
+   * @example
+   * ```ts
+   * // A settings screen shows the player id so a player can ask for their data.
+   * const { collecting, player } = app.analytics.status(); // player is null while consent is off
+   * ```
+   */
+  status(): Status;
+  /**
+   * Purchase receipts, checked by the server.
+   *
+   * @example
+   * ```ts
+   * app.analytics.receipts.check({ store: "apple", product: "crystals.small", purchase: "2000000123", proof });
+   * ```
+   */
+  receipts: ReceiptsApi;
+  /**
+   * The support link.
+   *
+   * @example
+   * ```ts
+   * const link = app.analytics.support.mailto(); // "" without schema.support
+   * ```
+   */
+  support: SupportApi;
+};
+
+/**
+ * The hooks the plugin registers on the host's events.
+ */
+export type GameHooks = {
+  /** Economy, progress by save path, and the consent switch. */
+  "flow:edge": (event: Flow.Events["flow:edge"]) => void;
+  /** The first rest opens the network; later rests try `send` when something waits. */
+  "flow:rest": (event: Flow.Events["flow:rest"]) => void;
+  /** Records `error.flow`. */
+  "flow:error": (event: Flow.Events["flow:error"]) => void;
+  /** Background, resume and the 30 s rule. */
+  "lifecycle:changed": (event: Lifecycle.Events["lifecycle:changed"]) => void;
+};
+
+/**
+ * What the modules read of the kernel context: the own config, state and events, the log, the env,
+ * `require` and `has`. The engine exports no name for the whole context; its plugins compose it from
+ * `PluginCtx` the same way.
+ */
+export type GameContext = PluginCtx<Config, State, Events> & {
+  /** The app's global config. */
+  readonly global: object;
+  /** `ctx.log` of `@moku-labs/common`. */
+  readonly log: LogApi;
+  /** `ctx.env` of `@moku-labs/common`. */
+  readonly env: EnvApi;
+  /** `ctx.require`, typed as the engine types it for its own plugins. */
+  readonly require: Flow.KernelSlice["require"];
+  /** `ctx.has`: whether a plugin is in the app. */
+  readonly has: (name: string) => boolean;
+};
+
+/**
+ * The teardown context of `onStop`: own config and state, no log, no emit, no require.
+ */
+export type GameTeardownContext = {
+  /** The app's global config. */
+  readonly global: object;
+  /** The own config. */
+  readonly config: Readonly<Config>;
+  /** The own state. */
+  state: State;
+};

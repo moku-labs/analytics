@@ -1,0 +1,1815 @@
+/**
+ * @file Types of the server plugin: `Config`, `State`, `Api`, the context of its modules and the
+ * shapes the read API takes and answers (spec 02 "Config", "State", "API", as changed by spec 04;
+ * contract 03 as changed by 07 to 09). Plain types; no runtime code.
+ */
+import type { Server, WorkerEnv, WorkerPluginCtx } from "@moku-labs/worker";
+import type {
+  Packet,
+  PacketRecord,
+  Platform,
+  Schema,
+  SchemaData,
+  Severity,
+  Switches
+} from "../../protocol";
+
+/**
+ * The plugin config: which d1 instances hold the shared database and each game's database.
+ * Everything a person changes without a deploy lives in the shared `projects` row instead.
+ *
+ * @example
+ * createApp({ plugins: [d1Plugin, analyticsPlugin], pluginConfigs: { analytics: { shared: "console", projects: { mm7k2: { database: "mm" } } } } });
+ */
+export type Config = {
+  /** Key of the d1 instance that is the shared database. Empty: every method answers `503` `not-configured`. */
+  shared: string;
+  /** Optional key of the storage (R2) instance. Without it: no source maps, no archive. */
+  bucket?: string;
+  /** Optional name of a Workers rate-limit binding (layer 2). Without it the check is skipped. */
+  rateLimit?: string;
+  /** Project id -> the key of that game's d1 instance. */
+  projects: Record<string, { database: string }>;
+};
+
+/**
+ * The budget step in force for a project today (contract 02 "Budget steps").
+ *
+ * @example
+ * const step: BudgetStep = "sample-2"; // between 70 % and 90 % of the day's budget
+ */
+export type BudgetStep = "full" | "sample-2" | "sample-5" | "errors-only" | "closed";
+
+/**
+ * One project key. Keys are not secrets; a retired key no longer signs.
+ *
+ * @example
+ * const key: ProjectKey = { key: "pk_3f9a…", createdAt: "2026-12-05" };
+ */
+export type ProjectKey = {
+  /** The key, signed with as its UTF-8 bytes. */
+  key: string;
+  /** The UTC day the key was made. */
+  createdAt: string;
+  /** The UTC day the key was retired; absent while it is active. */
+  retiredAt?: string;
+};
+
+/**
+ * The collection settings a person sets from the console (`projects.control`).
+ *
+ * @example
+ * const control: ProjectControl = { collect: true, sample: 1, off: [] };
+ */
+export type ProjectControl = {
+  /** `false` turns collection off for the whole game. */
+  collect: boolean;
+  /** Keep one player of N. */
+  sample: number;
+  /** Families switched off. */
+  off: string[];
+};
+
+/**
+ * The retention terms of a project (spec 02 "Config", decision D12).
+ *
+ * @example
+ * const retention: ProjectRetention = { hotDays: 30, months: 13, archive: false, maxBytes: 400_000_000, auditDays: 365 };
+ */
+export type ProjectRetention = {
+  /** Days raw packets are kept at most. */
+  hotDays: number;
+  /** Months metrics, issues and players are kept. */
+  months: number;
+  /** The archive; not available in v1 and treated as `false`. */
+  archive: boolean;
+  /** Delete the oldest packets above this database size, in bytes. */
+  maxBytes: number;
+  /** Days audit rows are kept. Required, no default (owner decision O6). */
+  auditDays: number;
+};
+
+/**
+ * The daily limits of a project, stored in its row (spec 02 "Config", spec 04).
+ *
+ * @example
+ * const limits: ProjectLimits = { quarantineRows: 200, metricsRows: 20_000, receipts: 200, uniqueRows: 100_000, funnelRead: 1_000_000 };
+ */
+export type ProjectLimits = {
+  /** Quarantine rows a day. */
+  quarantineRows: number;
+  /** Metric rows written a day. */
+  metricsRows: number;
+  /** Receipt checks a day. */
+  receipts: number;
+  /** Rows `players.unique` may read a day in one isolate. */
+  uniqueRows: number;
+  /** Rows the nightly funnel count may read. */
+  funnelRead: number;
+};
+
+/**
+ * One row of the shared `projects` table (contract 04, as changed by 07).
+ *
+ * @example
+ * const row: ProjectRow = { project: "mm7k2", name: "memory-missing", status: "active", database: "mm", keys, buildKeyHash: "9f2c…", budget: 20_000, control, switches, retention, limits, createdAt: "2026-12-05" };
+ */
+export type ProjectRow = {
+  /** The project id. */
+  project: string;
+  /** Slug, for example `memory-missing`. */
+  name: string;
+  /** A paused project answers `404` to the game. */
+  status: "active" | "paused";
+  /** The key of the game's d1 instance. */
+  database: string;
+  /** The project keys, newest last. */
+  keys: ProjectKey[];
+  /** Hash of the secret build key for source maps. */
+  buildKeyHash: string;
+  /** Packets a day. */
+  budget: number;
+  /** The collection settings. */
+  control: ProjectControl;
+  /** The three schema switches. */
+  switches: Switches;
+  /** The retention terms. */
+  retention: ProjectRetention;
+  /** The daily limits. */
+  limits: ProjectLimits;
+  /** The UTC day the project was made. */
+  createdAt: string;
+};
+
+/**
+ * A project row cached in the isolate with its schemas.
+ *
+ * @example
+ * const cached: CachedProject = { row, schemas: new Map([["1-0-0", schema]]), at: 1796472000000 };
+ */
+export type CachedProject = {
+  /** The project row. */
+  row: ProjectRow;
+  /** Schema version -> schema. */
+  schemas: Map<string, Schema>;
+  /** When the row was read, ms. */
+  at: number;
+};
+
+/**
+ * One row of the game database's `days` table (contract 04, as changed by 07 and 09).
+ *
+ * @example
+ * const day: DayRow = { day: "2026-12-05", firstId: 41_201, metricsRows: 812, detail: "none", raw: "2026-11-06", estimated: false };
+ */
+export type DayRow = {
+  /** The UTC day. */
+  day: string;
+  /** The first packet id of the day. */
+  firstId: number;
+  /** Metric rows written that day. */
+  metricsRows: number;
+  /** Whether the day's detail was written. */
+  detail: "full" | "folded" | "none";
+  /** The first day that still has raw packets. */
+  raw: string;
+  /** A packet of the day had `sample > 1`. */
+  estimated: boolean;
+  /** The players-per-cell count of the day; absent until the nightly run has tried it. */
+  players?: "full" | "raw-cut" | "allowance";
+  /** The distributions of the day; absent until counted. */
+  dist?: "full" | "raw-cut" | "allowance";
+  /** The funnel count of the night; absent until counted. */
+  funnel?: "full" | "part" | "allowance";
+};
+
+/**
+ * The plugin state: isolate caches only. An isolate may be dropped at any time, so nothing here
+ * is a source of truth.
+ *
+ * @example
+ * const state: State = createState();
+ */
+export type State = {
+  /** Project rows of the shared database, cached per isolate for 60 s. */
+  projects: Map<string, CachedProject>;
+  /** Today's budget picture per project, refreshed by every ingest answer. */
+  budget: Map<string, { day: string; used: number; step: BudgetStep }>;
+  /** The imported time key, once per isolate. */
+  timeKey: CryptoKey | undefined;
+  /** Quality counters with no packet row, per project and day; they ride on the next accepted packet's batch. */
+  pending: Map<string, Record<string, number>>;
+  /** Rows `players.unique` read today per project in this isolate (spec 04). */
+  uniqueRead: Map<string, { day: string; rows: number }>;
+};
+
+/**
+ * The context every module factory takes: the worker plugin context with `require` and `has`.
+ *
+ * @example
+ * const database = ctx.require(d1Plugin).use(ctx.config.shared);
+ */
+export type ServerContext = WorkerPluginCtx<Config, State> & {
+  /** Reaches a plugin this one depends on, `d1Plugin` above all. */
+  require: Server.RequireFn;
+  /** Whether an optional plugin (`storage`) is in the app. */
+  has: (name: string) => boolean;
+};
+
+/**
+ * A role of the console (contract 03).
+ *
+ * @example
+ * const role: Role = "dev";
+ */
+export type Role = "admin" | "dev" | "read";
+
+/**
+ * The person behind a read call, resolved by the console's own guard.
+ *
+ * @example
+ * const actor: Actor = { id: "anna@kitto.studio", role: "admin" };
+ */
+export type Actor = {
+  /** The signed-in email. */
+  id: string;
+  /** The role. */
+  role: Role;
+};
+
+/**
+ * The actor of an audit row: a role, or `"none"` for a verified sign-in whose email has no role.
+ * No read method accepts `"none"`.
+ *
+ * @example
+ * const refused: AuditActor = { id: "guest@example.com", role: "none" };
+ */
+export type AuditActor = {
+  /** The signed-in email. */
+  id: string;
+  /** The role, or `"none"`. */
+  role: Role | "none";
+};
+
+/**
+ * The answer of a read method: a value, or a refusal with its status. Read methods never throw.
+ *
+ * @example
+ * const refused: ReadResult<MetricsAnswer> = { ok: false, status: 403, error: "forbidden" };
+ */
+export type ReadResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; status: 400 | 403 | 404 | 503; error: string };
+
+/**
+ * What one scheduled run did, per game.
+ *
+ * @example
+ * const report: RunReport = { kind: "hourly", games: [{ project: "mm7k2", packets: 1200, rows: 340, note: "" }] };
+ */
+export type RunReport = {
+  /** Which run. */
+  kind: "hourly" | "daily";
+  /** One entry per configured game. */
+  games: { project: string; packets: number; rows: number; note: string }[];
+};
+
+/**
+ * The filters of a read query (contract 03, as changed by 07 and 09). `country` and
+ * `installWeek` filter completed days only.
+ *
+ * @example
+ * const filters: Filters = { version: ["1.0.2", "1.0.3"], platform: "android" };
+ */
+export type Filters = {
+  /** App version, one or a list. */
+  version?: string | string[];
+  /** Platform, one or a list. */
+  platform?: Platform | Platform[];
+  /** Region of the phone's settings, one or a list. */
+  country?: string | string[];
+  /** ISO week of the install, `"YYYY-Www"`. */
+  installWeek?: string;
+};
+
+/**
+ * A range of UTC days, both included.
+ *
+ * @example
+ * const range: Range = { from: "2026-12-01", to: "2026-12-05" };
+ */
+export type Range = {
+  /** First day, `"YYYY-MM-DD"`. */
+  from: string;
+  /** Last day, `"YYYY-MM-DD"`. */
+  to: string;
+};
+
+/**
+ * How far the detail of the range is written (contract 03 "Detail").
+ *
+ * @example
+ * const detail: Detail = { through: "2026-12-04", folded: [] };
+ */
+export type Detail = {
+  /** The last day whose detail is written. */
+  through: string;
+  /** Days whose detail was folded. */
+  folded: string[];
+};
+
+/**
+ * A number hidden by the under-5 rule.
+ *
+ * @example
+ * const hidden: Suppressed = { value: null, suppressed: true };
+ */
+export type Suppressed = { value: null; suppressed: true };
+
+/**
+ * Why a player value is `null` (contract 09).
+ *
+ * @example
+ * const why: PlayersWhy = "today";
+ */
+export type PlayersWhy = "today" | "raw-cut" | "allowance" | "filter" | "few";
+
+/**
+ * One page of rows with the cursor of the next one.
+ *
+ * @example
+ * const page: Page<AuditRow> = { rows: [], more: false };
+ */
+export type Page<T> = {
+  /** The rows of this page. */
+  rows: T[];
+  /** Whether another page follows. */
+  more: boolean;
+  /** The cursor of the next page, when `more`. */
+  cursor?: string;
+};
+
+/**
+ * The answer of a set-method that has nothing to return.
+ *
+ * @example
+ * const done: Done = { done: true };
+ */
+export type Done = { done: true };
+
+/**
+ * The input of a method that names one project.
+ *
+ * @example
+ * const input: ProjectInput = { project: "mm7k2" };
+ */
+export type ProjectInput = {
+  /** The project id. */
+  project: string;
+};
+
+/**
+ * Today's card of a game on the "All games" screen (contract 09).
+ *
+ * @example
+ * const card: TodayCard = { playersToday: 412, sessionsToday: 1210, crashFreePlayers: 0.98, newIssues: 2, budget: { used: 3120, limit: 20_000, step: "full" }, platforms: { android: 300, ios: 112, web: null } };
+ */
+export type TodayCard = {
+  /** `players.active` of today; `null` under the under-5 rule. */
+  playersToday: number | null;
+  /** Sessions today. */
+  sessionsToday: number;
+  /** Share of today's players with no crash, 0 to 1; `null` under the under-5 rule. */
+  crashFreePlayers: number | null;
+  /** Issues first seen today, ignored ones left out. */
+  newIssues: number;
+  /** Today's budget. */
+  budget: { used: number; limit: number; step: BudgetStep };
+  /** Players today per platform; `null` under the under-5 rule. */
+  platforms: { android: number | null; ios: number | null; web: number | null };
+};
+
+/**
+ * One game of `projects.list`; `card` is `null` past the invocation's query limit.
+ *
+ * @example
+ * const entry: ProjectEntry = { project: "mm7k2", name: "memory-missing", status: "active", card };
+ */
+export type ProjectEntry = {
+  /** The project id. */
+  project: string;
+  /** Slug. */
+  name: string;
+  /** Active or paused. */
+  status: "active" | "paused";
+  /** Today's card, or `null`. */
+  card: TodayCard | null;
+};
+
+/**
+ * One project as `projects.get` returns it. `keys` only for admin.
+ *
+ * @example
+ * const view: ProjectView = { project: "mm7k2", name: "memory-missing", status: "active", schemas: ["1-0-0"], budget: { day: "2026-12-05", limit: 20_000, used: 3120, step: "full" }, control, retention, limits, rawDays: 30 };
+ */
+export type ProjectView = {
+  /** The project id. */
+  project: string;
+  /** Slug. */
+  name: string;
+  /** Active or paused. */
+  status: "active" | "paused";
+  /** Schema versions known. */
+  schemas: string[];
+  /** Today's budget and the step in force. */
+  budget: { day: string; limit: number; used: number; step: BudgetStep };
+  /** The collection settings. */
+  control: ProjectControl;
+  /** The retention terms. */
+  retention: ProjectRetention;
+  /** The daily limits. */
+  limits: ProjectLimits;
+  /** Days of raw packets the game really has. */
+  rawDays: number;
+  /** The project keys; admin only. */
+  keys?: ProjectKey[];
+};
+
+/**
+ * A value of a metric row: a group key, a number, a hidden number, or `null`.
+ *
+ * @example
+ * const value: CellValue = { value: null, suppressed: true };
+ */
+export type CellValue = string | number | boolean | null | Suppressed;
+
+/**
+ * One row of `metrics.query`: `day` (absent when the range is folded), the group keys of `by`, the
+ * metric's values, `sessions` (packets behind the cell), `players` and `playersWhy`.
+ *
+ * @example
+ * const row: MetricRow = { day: "2026-12-01", currency: "crystals", where: "starBank", count: 412, sum: 10_300, sessions: 380, players: 210, playersWhy: null };
+ */
+export type MetricRow = Record<string, CellValue>;
+
+/**
+ * The input of `metrics.query`.
+ *
+ * @example
+ * const query: MetricsQuery = { project: "mm7k2", metric: "economy.spend", range: { from: "2026-12-01", to: "2026-12-05" }, by: ["currency", "where"] };
+ */
+export type MetricsQuery = ProjectInput & {
+  /** A stored metric name. */
+  metric: string;
+  /** The days. */
+  range: Range;
+  /** The filters. */
+  filters?: Filters;
+  /** The group keys. */
+  by?: string[];
+  /** For `players.active`: players of the day, or of the 7 or 30 days ending on it. */
+  window?: "day" | "week" | "month";
+};
+
+/**
+ * The answer of `metrics.query`.
+ *
+ * @example
+ * const answer: MetricsAnswer = { metric: "economy.spend", estimated: false, detail: { through: "2026-12-04", folded: [] }, ignored: [], rows: [] };
+ */
+export type MetricsAnswer = {
+  /** The metric asked for. */
+  metric: string;
+  /** A day of the range had sampled packets. */
+  estimated: boolean;
+  /** How far the detail is written. */
+  detail: Detail;
+  /** Filters the answer could not apply. */
+  ignored: string[];
+  /** The rows. */
+  rows: MetricRow[];
+};
+
+/**
+ * A group of `sessions.health`.
+ *
+ * @example
+ * const by: HealthBy = "version";
+ */
+export type HealthBy = "day" | "version" | "device" | "ramGb" | "screen";
+
+/**
+ * The input of `sessions.health`.
+ *
+ * @example
+ * const query: HealthQuery = { project: "mm7k2", range: { from: "2026-12-01", to: "2026-12-05" }, by: ["day", "version"] };
+ */
+export type HealthQuery = ProjectInput & {
+  /** The days. */
+  range: Range;
+  /** The filters. */
+  filters?: Filters;
+  /** The groups: one, or `["day", "version"]`. */
+  by: HealthBy[];
+};
+
+/**
+ * Sessions by how they ended.
+ *
+ * @example
+ * const status: StatusCounts = { ok: 0, exited: 5012, unhandled: 61, crashed: 9, abnormal: 128 };
+ */
+export type StatusCounts = {
+  /** The game closed the app itself. */
+  ok: number;
+  /** Ended in the background. */
+  exited: number;
+  /** An error was seen and no end record came. */
+  unhandled: number;
+  /** The engine reported a crash. */
+  crashed: number;
+  /** Ended in the foreground with no end record and no error. */
+  abnormal: number;
+};
+
+/**
+ * One row of `sessions.health`. Which values are present depends on `by` (spec 02, spec 04).
+ *
+ * @example
+ * const row: HealthRow = { version: "1.0.3", sessions: 5210, status, crashFree: 0.974, firstScreenMs: 3100, fps: 57.8, peakMb: 604, players: 1210, playersWhy: null };
+ */
+export type HealthRow = {
+  /** The day, with `by` of `day`. */
+  day?: string;
+  /** The version, with `by` of `version`. */
+  version?: string;
+  /** The phone model, with `by` of `device`. */
+  device?: string;
+  /** Memory in GB, with `by` of `ramGb`. */
+  ramGb?: string;
+  /** The screen, with `by` of `screen`. */
+  screen?: string;
+  /** Sessions behind the row. */
+  sessions: number | Suppressed;
+  /** Sessions by status. */
+  status?: StatusCounts;
+  /** Share of sessions that ended neither `crashed` nor `abnormal`. */
+  crashFree?: number;
+  /** Mean time to the first screen, ms. */
+  firstScreenMs?: number;
+  /** Mean frames a second. */
+  fps?: number;
+  /** Mean peak memory, MB. */
+  peakMb?: number;
+  /** Share of slow frames, by `device` or `ramGb`. */
+  slowShare?: number;
+  /** Mean texture memory, MB, by `device` or `ramGb`. */
+  textureMb?: number;
+  /** Players with a crash. */
+  crashedPlayers?: number | null;
+  /** Share of players with no crash, 0 to 1, by `day` or `version`. */
+  crashFreePlayers?: number | null;
+  /** Median time to the first screen; `null` for a day not yet counted. */
+  firstScreenP50?: number | null;
+  /** 90th percentile of the time to the first screen. */
+  firstScreenP90?: number | null;
+  /** Median session length, seconds. */
+  lengthP50?: number | null;
+  /** Players behind the row, or `null`. */
+  players: number | null;
+  /** Why `players` is `null`. */
+  playersWhy: PlayersWhy | null;
+};
+
+/**
+ * The answer of `sessions.health`.
+ *
+ * @example
+ * const answer: HealthAnswer = { estimated: false, detail: { through: "2026-12-04", folded: [] }, ignored: [], rows: [] };
+ */
+export type HealthAnswer = {
+  /** A day of the range had sampled packets. */
+  estimated: boolean;
+  /** How far the detail is written. */
+  detail: Detail;
+  /** Filters the answer could not apply. */
+  ignored: string[];
+  /** The rows. */
+  rows: HealthRow[];
+};
+
+/**
+ * The input of a method that takes a project and a range.
+ *
+ * @example
+ * const input: RangeInput = { project: "mm7k2", range: { from: "2026-12-01", to: "2026-12-05" } };
+ */
+export type RangeInput = ProjectInput & {
+  /** The days. */
+  range: Range;
+  /** The cursor of the next page, for paged methods. */
+  cursor?: string;
+};
+
+/**
+ * The answer of `quality.summary` (contract 03 "Data quality", contract 07).
+ *
+ * @example
+ * const summary: QualitySummary = { packets: { accepted: 41_200, duplicate: 310, quarantined: 12, counted: 0 }, quarantine: [], dropped: { packets: 180, records: 2240 }, schemas: [], receipts: { valid: 51, duplicate: 2, invalid: 1, unverified: 4 }, clock: { server: 40_100, counter: 900, device: 200 }, retention: { lastRun: "2026-12-05", deletedPackets: 1300 }, approximate: ["duplicate", "quarantined", "counted"] };
+ */
+export type QualitySummary = {
+  /** Packets by what the server did with them. */
+  packets: { accepted: number; duplicate: number; quarantined: number; counted: number };
+  /** Quarantined packets by reason. */
+  quarantine: { reason: string; count: number }[];
+  /** Packets that reported losses on the phone, and their records. */
+  dropped: { packets: number; records: number };
+  /** Packets by schema version. */
+  schemas: { schema: string; packets: number }[];
+  /** Receipt checks by verdict. */
+  receipts: { valid: number; duplicate: number; invalid: number; unverified: number };
+  /** Sessions by time source at the start. */
+  clock: { server: number; counter: number; device: number };
+  /** The last retention run, or `null` before the first. */
+  retention: { lastRun: string; deletedPackets: number } | null;
+  /** The counters that are lower bounds. */
+  approximate: ("duplicate" | "quarantined" | "counted")[];
+};
+
+/**
+ * One row of `quality.quarantine`.
+ *
+ * @example
+ * const row: QuarantineRow = { id: 12, day: "2026-12-05", reason: "unknown-name", detail: "shop.open", schema: "1-0-0", version: "1.0.3", build: 31, platform: "android", size: 3100, body: "{\"packet\":…" };
+ */
+export type QuarantineRow = {
+  /** Row id. */
+  id: number;
+  /** UTC day. */
+  day: string;
+  /** Why it was quarantined. */
+  reason: string;
+  /** What exactly. */
+  detail: string;
+  /** Schema version. */
+  schema: string;
+  /** App version. */
+  version: string;
+  /** Build number. */
+  build: number;
+  /** Platform. */
+  platform: string;
+  /** Body size in bytes. */
+  size: number;
+  /** The body, cut to 4 000 characters. */
+  body: string;
+};
+
+/**
+ * The status of an issue. `returned` is set by the server only.
+ *
+ * @example
+ * const status: IssueStatus = "fixed";
+ */
+export type IssueStatus = "new" | "open" | "fixed" | "ignored" | "returned";
+
+/**
+ * The input of `issues.list`.
+ *
+ * @example
+ * const query: IssuesQuery = { project: "mm7k2", range: { from: "2026-12-01", to: "2026-12-05" }, sort: "sessions" };
+ */
+export type IssuesQuery = RangeInput & {
+  /** The filters; each may be a list. */
+  filters?: Filters;
+  /** Only these statuses; `ignored` issues are left out unless named. */
+  status?: IssueStatus[];
+  /** The order. */
+  sort: "last" | "sessions" | "first";
+};
+
+/**
+ * One row of `issues.list`.
+ *
+ * @example
+ * const row: IssueRow = { issue: "i-41", type: "TypeError", message: "x is undefined", frame: "board.ts:88", mapped: true, firstDay: "2026-12-01", lastDay: "2026-12-05", firstVersion: "1.0.2", lastVersion: "1.0.3", sessions: 61, players: 40, playersCapped: false, status: "open", days: [{ day: "2026-12-05", count: 12 }] };
+ */
+export type IssueRow = {
+  /** Issue id. */
+  issue: string;
+  /** Error type. */
+  type: string;
+  /** Message. */
+  message: string;
+  /** Top frame in our code. */
+  frame: string;
+  /** Whether a source map grouped it. */
+  mapped: boolean;
+  /** First day seen. */
+  firstDay: string;
+  /** Last day seen. */
+  lastDay: string;
+  /** First version seen. */
+  firstVersion: string;
+  /** Last version seen. */
+  lastVersion: string;
+  /** Sessions with it. */
+  sessions: number;
+  /** Players in the last 13 months, exact up to 1 000. */
+  players: number;
+  /** `players` reached 1 000 and means "at least". */
+  playersCapped: boolean;
+  /** The status. */
+  status: IssueStatus;
+  /** A count per day. */
+  days: { day: string; count: number }[];
+};
+
+/**
+ * One issue as `issues.get` returns it: the row, the phones, the screens, the source line, and one
+ * sample with its trail when the packet is still held.
+ *
+ * @example
+ * const view: IssueView = { ...row, file: "src/board.ts", line: 88, phones: [{ device: "SM-A266B", count: 9 }], screens: [{ screen: "board", count: 12 }] };
+ */
+export type IssueView = IssueRow & {
+  /** Source file after the map. */
+  file?: string;
+  /** Source line after the map. */
+  line?: number;
+  /** Sessions by phone model. */
+  phones: { device: string; count: number }[];
+  /** Sessions by screen. */
+  screens: { screen: string; count: number }[];
+  /** One sample: the error record and the records before it. */
+  sample?: { record: PacketRecord; trail: PacketRecord[] };
+};
+
+/**
+ * The input of a method that names one issue.
+ *
+ * @example
+ * const input: IssueInput = { project: "mm7k2", issue: "i-41" };
+ */
+export type IssueInput = ProjectInput & {
+  /** Issue id. */
+  issue: string;
+};
+
+/**
+ * The input of `issues.setStatus`.
+ *
+ * @example
+ * const input: IssueStatusInput = { project: "mm7k2", issue: "i-41", status: "fixed" };
+ */
+export type IssueStatusInput = IssueInput & {
+  /** The new status. */
+  status: "new" | "open" | "fixed" | "ignored";
+};
+
+/**
+ * The input of `records.search`. `player` is the exact id and is taken in a `POST` body only.
+ *
+ * @example
+ * const query: RecordsQuery = { project: "mm7k2", range: { from: "2026-12-04", to: "2026-12-05" }, sev: "error" };
+ */
+export type RecordsQuery = RangeInput & {
+  /** The filters. */
+  filters?: Filters;
+  /** Record name. */
+  name?: string;
+  /** Lowest severity, warn and above. */
+  sev?: Severity;
+  /** The part of the game that wrote it. */
+  by?: string;
+  /** Phone model. */
+  device?: string;
+  /** The exact player id (admin, dev). */
+  player?: string;
+};
+
+/**
+ * One row of `records.search`.
+ *
+ * @example
+ * const row: RecordRow = { day: "2026-12-05", version: "1.0.3", device: "SM-A266B", session: "s-91c2", packet: 41_230, record };
+ */
+export type RecordRow = {
+  /** UTC day. */
+  day: string;
+  /** App version. */
+  version: string;
+  /** Phone model. */
+  device: string | null;
+  /** Session id. */
+  session: string;
+  /** Row id of the packet. */
+  packet: number;
+  /** The record. */
+  record: PacketRecord;
+};
+
+/**
+ * A stored packet as the read API returns it: `player` only when the call named that id.
+ *
+ * @example
+ * const stored: StoredPacket = { packet: "p-7f3a", schema: "1-0-0", sentAfter: 541.2, from, session: { id: "s-91c2", sample: 1 }, records: [], dropped: 0 };
+ */
+export type StoredPacket = Omit<Packet, "player"> & {
+  /** The player block, only when the call named the id. */
+  player?: { id: string };
+};
+
+/**
+ * The input of `records.session`.
+ *
+ * @example
+ * const input: PacketInput = { project: "mm7k2", packet: 41_230 };
+ */
+export type PacketInput = ProjectInput & {
+  /** Row id of the packet. */
+  packet: number;
+};
+
+/**
+ * The input of `players.unique` (spec 04): a range of at most 31 days.
+ *
+ * @example
+ * const query: UniqueQuery = { project: "mm7k2", from: "2026-12-01", to: "2026-12-05", filters: { paid: true }, by: "platform" };
+ */
+export type UniqueQuery = ProjectInput & {
+  /** First day. */
+  from: string;
+  /** Last day. */
+  to: string;
+  /** The filters. */
+  filters?: {
+    version?: string | string[];
+    platform?: Platform | Platform[];
+    country?: string | string[];
+    paid?: true;
+    crashed?: true;
+  };
+  /** One group, or none. */
+  by?: "platform" | "country";
+};
+
+/**
+ * The answer of `players.unique`.
+ *
+ * @example
+ * const answer: UniqueAnswer = { estimated: false, rows: [{ platform: "android", players: 2210, playersWhy: null }] };
+ */
+export type UniqueAnswer = {
+  /** Sampled players were multiplied. */
+  estimated: boolean;
+  /** One row per group. */
+  rows: {
+    platform?: Platform;
+    country?: string;
+    players: number | null;
+    playersWhy: "few" | null;
+  }[];
+};
+
+/**
+ * The input of a method that names one player by the exact id, in a `POST` body.
+ *
+ * @example
+ * const input: PlayerInput = { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" };
+ */
+export type PlayerInput = ProjectInput & {
+  /** The exact player id. */
+  id: string;
+  /** The cursor of the next call, for `export` and `delete`. */
+  cursor?: string;
+};
+
+/**
+ * One held day of a player.
+ *
+ * @example
+ * const day: PlayerDay = { day: "2026-12-05", version: "1.0.3", crashed: false, paid: true };
+ */
+export type PlayerDay = {
+  /** UTC day. */
+  day: string;
+  /** App version that day. */
+  version: string;
+  /** A crash that day. */
+  crashed: boolean;
+  /** A purchase that day. */
+  paid: boolean;
+};
+
+/**
+ * The row of one player.
+ *
+ * @example
+ * const player: PlayerRow = { firstDay: "2026-11-02", lastMonth: "2026-12", version: "1.0.3", platform: "android", country: "UA" };
+ */
+export type PlayerRow = {
+  /** First day seen. */
+  firstDay: string;
+  /** Last month seen, `"YYYY-MM"`. */
+  lastMonth: string;
+  /** Version at the first packet. */
+  version: string;
+  /** Platform. */
+  platform: Platform;
+  /** Region of the phone's settings, or `""`. */
+  country: string;
+};
+
+/**
+ * One player as `players.get` returns it.
+ *
+ * @example
+ * const view: PlayerView = { ...player, days: [{ day: "2026-12-05", version: "1.0.3", crashed: false, paid: true }] };
+ */
+export type PlayerView = PlayerRow & {
+  /** The held days. */
+  days: PlayerDay[];
+};
+
+/**
+ * One call of `players.export`: what is still held, 50 000 packet ids a call.
+ *
+ * @example
+ * const part: PlayerExport = { player, days: [], packets: [], more: false };
+ */
+export type PlayerExport = {
+  /** The player row. */
+  player: PlayerRow;
+  /** The held days. */
+  days: PlayerDay[];
+  /** The held packets of this call. */
+  packets: StoredPacket[];
+  /** Whether another call follows. */
+  more: boolean;
+  /** The cursor of the next call, when `more`. */
+  cursor?: string;
+};
+
+/**
+ * One call of `players.delete`.
+ *
+ * @example
+ * const part: PlayerDeletion = { deleted: { packets: 41, quarantine: 0, days: 3, player: 1 }, more: false };
+ */
+export type PlayerDeletion = {
+  /** Rows deleted by this call. */
+  deleted: { packets: number; quarantine: number; days: number; player: number };
+  /** Whether another call follows. */
+  more: boolean;
+  /** The cursor of the next call, when `more`. */
+  cursor?: string;
+};
+
+/**
+ * The input of `projects.setControl`.
+ *
+ * @example
+ * const input: ControlInput = { project: "mm7k2", control: { sample: 2 } };
+ */
+export type ControlInput = ProjectInput & {
+  /** The settings to change. */
+  control: Partial<ProjectControl>;
+};
+
+/**
+ * The input of `projects.setBudget`.
+ *
+ * @example
+ * const input: BudgetInput = { project: "mm7k2", budget: 30_000 };
+ */
+export type BudgetInput = ProjectInput & {
+  /** Packets a day. */
+  budget: number;
+};
+
+/**
+ * The input of `projects.setRetention`. `archive: true` is refused in v1.
+ *
+ * @example
+ * const input: RetentionInput = { project: "mm7k2", retention: { hotDays: 14 } };
+ */
+export type RetentionInput = ProjectInput & {
+  /** The terms to change. */
+  retention: Partial<ProjectRetention>;
+};
+
+/**
+ * The input of `projects.retireKey`.
+ *
+ * @example
+ * const input: KeyInput = { project: "mm7k2", key: "pk_3f9a…" };
+ */
+export type KeyInput = ProjectInput & {
+  /** The key to retire. */
+  key: string;
+};
+
+/**
+ * The input of `projects.registerSchema`: the data of `defineSchema`.
+ *
+ * @example
+ * const input: SchemaRegistration = { project: "mm7k2", data: schemaData(schema) };
+ */
+export type SchemaRegistration = ProjectInput & {
+  /** The schema as stored data. */
+  data: SchemaData;
+};
+
+/**
+ * The input of `audit.list`.
+ *
+ * @example
+ * const query: AuditQuery = { range: { from: "2026-12-01", to: "2026-12-05" }, project: "mm7k2" };
+ */
+export type AuditQuery = {
+  /** The days. */
+  range: Range;
+  /** Only this actor's rows. */
+  actor?: string;
+  /** Only this project's rows. */
+  project?: string;
+  /** The cursor of the next page. */
+  cursor?: string;
+};
+
+/**
+ * One audit row. A call that named a player holds a hash of the id, never the id.
+ *
+ * @example
+ * const row: AuditRow = { at: 1796472000000, actor: "anna@kitto.studio", role: "admin", method: "metrics.query", project: "mm7k2", detail: { metric: "economy.spend" } };
+ */
+export type AuditRow = {
+  /** When, ms. */
+  at: number;
+  /** The actor's id. */
+  actor: string;
+  /** The actor's role. */
+  role: Role | "none";
+  /** The method, or the console's own `console.…` name. */
+  method: string;
+  /** The project, or `""`. */
+  project: string;
+  /** A short detail. */
+  detail: unknown;
+};
+
+/**
+ * A page of the audit log.
+ *
+ * @example
+ * const page: AuditPage = { rows: [], more: false };
+ */
+export type AuditPage = Page<AuditRow>;
+
+/**
+ * The game endpoint of packets.
+ *
+ * @example
+ * ```ts
+ * // In the endpoint the console mounts for POST /v1/ingest/{project}:
+ * const answer = await app.analytics.ingest.accept(env, exec, request); // 200 { "status": "accepted", … }
+ * ```
+ */
+export type IngestApi = {
+  /**
+   * Accepts one packet. Refusals come cheapest first (`413`, `404`, `401`, `429`, `400`) and write
+   * nothing; a repeat writes nothing. Never throws: a failure from the format check on answers
+   * `200` `counted` with `quietHours: 1`. Every answer carries `access-control-allow-origin: *`.
+   *
+   * @param env - The request's bindings.
+   * @param exec - The request's execution context.
+   * @param request - The `POST /v1/ingest/{project}?sig=…` request.
+   * @returns `200` with an `IngestAnswer`, or a refusal with its code.
+   * @example
+   * ```ts
+   * // A game sent a packet; the console's worker hands it over and returns the answer as is.
+   * const answer = await app.analytics.ingest.accept(env, exec, request);
+   * answer.status; // 200, body { "status": "accepted", "day": "2026-12-05", "control": …, "time": … }
+   * ```
+   */
+  accept(env: WorkerEnv, exec: ExecutionContext, request: Request): Promise<Response>;
+};
+
+/**
+ * The game endpoint of the signed server time.
+ *
+ * @example
+ * ```ts
+ * // In the endpoint for GET /v1/time/{project}?nonce=…:
+ * const answer = await app.analytics.time.answer(env, request); // 200 { "now": …, "nonce": …, "sig": … }
+ * ```
+ */
+export type TimeApi = {
+  /**
+   * Answers the signed server time for a nonce. Checks the project, the nonce (at most 64
+   * base64url characters) and the rate limit; stores nothing. `503` without the time key.
+   *
+   * @param env - The request's bindings.
+   * @param request - The `GET /v1/time/{project}?nonce=…` request.
+   * @returns `200` with a `SignedTime`, or `400`, `404`, `429`, `503`.
+   * @example
+   * ```ts
+   * // A game with no packet to send asks for the time once per start.
+   * const answer = await app.analytics.time.answer(env, request);
+   * answer.status; // 200, body { "now": 1796472000000, "nonce": "p-7f3a", "sig": "MEUCIQ…" }
+   * ```
+   */
+  answer(env: WorkerEnv, request: Request): Promise<Response>;
+};
+
+/**
+ * The scheduled runs.
+ *
+ * @example
+ * ```ts
+ * // The cron endpoint of "17 * * * *":
+ * const report = await app.analytics.rollup.hourly(env); // { kind: "hourly", games: [ … ] }
+ * ```
+ */
+export type RollupApi = {
+  /**
+   * Counts the packets past the watermark into `metrics`, `issue_raw` and `issue_days` and today's
+   * player cells, one `batch()` per game, at most 50 000 packets a run. Stops before writing when
+   * the day's metric rows are used up. A failed run changes nothing.
+   *
+   * @param env - The bindings of the cron invocation.
+   * @returns What the run did per game.
+   * @example
+   * ```ts
+   * // Hourly at minute 17, from the cron endpoint the plugin lists:
+   * const report = await app.analytics.rollup.hourly(env);
+   * report.games[0]; // { project: "mm7k2", packets: 1200, rows: 340, note: "" }
+   * ```
+   */
+  hourly(env: WorkerEnv): Promise<RunReport>;
+  /**
+   * For the UTC day that ended: the detail, the player cells, retention by player, the
+   * distributions and the funnel, inside the metric row allowance; `budget_days`; then retention.
+   *
+   * @param env - The bindings of the cron invocation.
+   * @returns What the run did per game.
+   * @example
+   * ```ts
+   * // Daily at 03:23 UTC:
+   * const report = await app.analytics.rollup.daily(env);
+   * report.kind; // "daily"
+   * ```
+   */
+  daily(env: WorkerEnv): Promise<RunReport>;
+};
+
+/**
+ * The upload endpoint of compiled source maps.
+ *
+ * @example
+ * ```ts
+ * // In the endpoint for PUT /v1/sourcemaps/{project}/{build}/{platform}/{file}:
+ * const answer = await app.analytics.sourcemaps.put(env, request); // 200 { "stored": true, "bytes": 123456 }
+ * ```
+ */
+export type SourcemapsApi = {
+  /**
+   * Stores one compiled lookup file after checking the build key and the size. `503`
+   * `no-storage` without a bucket.
+   *
+   * @param env - The request's bindings.
+   * @param request - The `PUT` request with `authorization: Bearer {build key}`.
+   * @returns `200` `{ stored, bytes }`, or `401`, `404`, `413`, `503`.
+   * @example
+   * ```ts
+   * // The build machine uploads a map after a release build.
+   * const answer = await app.analytics.sourcemaps.put(env, request);
+   * answer.status; // 200, body { "stored": true, "bytes": 123456 }
+   * ```
+   */
+  put(env: WorkerEnv, request: Request): Promise<Response>;
+};
+
+/**
+ * The game endpoint of purchase receipts.
+ *
+ * @example
+ * ```ts
+ * // In the endpoint for POST /v1/receipt/{project}:
+ * const answer = await app.analytics.receipts.check(env, request); // 200 { "verdict": "valid" }
+ * ```
+ */
+export type ReceiptsApi = {
+  /**
+   * Checks one purchase with its store and records the verdict by the hash of the purchase id.
+   * Any failure to check, or the day's receipt budget used up, is `unverified`.
+   *
+   * @param env - The request's bindings.
+   * @param request - The `POST /v1/receipt/{project}?sig=…` request.
+   * @returns `200` `{ verdict }`, or `400`, `401`, `404`, `413`, `429`, `503`.
+   * @example
+   * ```ts
+   * // The game granted a purchase and asks for the store's verdict.
+   * const answer = await app.analytics.receipts.check(env, request);
+   * answer.status; // 200, body { "verdict": "duplicate" } on a second check of one purchase
+   * ```
+   */
+  check(env: WorkerEnv, request: Request): Promise<Response>;
+};
+
+/**
+ * Projects: the "All games" cards, one project, and the settings a person changes without a deploy.
+ * Set-methods take effect in other isolates within 60 s.
+ *
+ * @example
+ * ```ts
+ * const games = await app.analytics.read.projects.list(env, actor, {}); // { ok: true, value: [ … ] }
+ * ```
+ */
+export type ReadProjectsApi = {
+  /**
+   * Every project with today's card. All roles.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - Nothing.
+   * @returns The games, past the query limit with `card: null`.
+   * @example
+   * ```ts
+   * // The console's start screen.
+   * const games = await app.analytics.read.projects.list(env, { id: "anna@kitto.studio", role: "read" }, {});
+   * games; // { ok: true, value: [{ project: "mm7k2", name: "memory-missing", status: "active", card: { playersToday: 412, … } }] }
+   * ```
+   */
+  list(
+    env: WorkerEnv,
+    actor: Actor,
+    input: Record<string, never>
+  ): Promise<ReadResult<ProjectEntry[]>>;
+  /**
+   * One project. All roles; `keys` only for admin.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project.
+   * @returns The project, or `404`.
+   * @example
+   * ```ts
+   * const game = await app.analytics.read.projects.get(env, actor, { project: "mm7k2" });
+   * game; // { ok: true, value: { project: "mm7k2", budget: { step: "full", … }, rawDays: 30, … } }
+   * ```
+   */
+  get(env: WorkerEnv, actor: Actor, input: ProjectInput): Promise<ReadResult<ProjectView>>;
+  /**
+   * Sets `collect`, `sample` or `off`. Admin, dev. Takes effect with the next ingest answer.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project and the settings.
+   * @returns Done, or `400`, `403`, `404`.
+   * @example
+   * ```ts
+   * // A dev halves the data of a game that runs hot.
+   * await app.analytics.read.projects.setControl(env, actor, { project: "mm7k2", control: { sample: 2 } }); // { ok: true, value: { done: true } }
+   * ```
+   */
+  setControl(env: WorkerEnv, actor: Actor, input: ControlInput): Promise<ReadResult<Done>>;
+  /**
+   * Sets the packets a day. Admin.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project and the budget.
+   * @returns Done, or `400`, `403`, `404`.
+   * @example
+   * ```ts
+   * await app.analytics.read.projects.setBudget(env, admin, { project: "mm7k2", budget: 30_000 }); // { ok: true, value: { done: true } }
+   * ```
+   */
+  setBudget(env: WorkerEnv, actor: Actor, input: BudgetInput): Promise<ReadResult<Done>>;
+  /**
+   * Sets the retention terms. Admin. `archive: true` answers `400` `archive-not-available`.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project and the terms.
+   * @returns Done, or `400`, `403`, `404`.
+   * @example
+   * ```ts
+   * await app.analytics.read.projects.setRetention(env, admin, { project: "mm7k2", retention: { archive: true } });
+   * // { ok: false, status: 400, error: "archive-not-available" }
+   * ```
+   */
+  setRetention(env: WorkerEnv, actor: Actor, input: RetentionInput): Promise<ReadResult<Done>>;
+  /**
+   * Adds a new project key and returns it once; the old one signs until it is retired. Admin.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project.
+   * @returns The new key, or `403`, `404`.
+   * @example
+   * ```ts
+   * const rotated = await app.analytics.read.projects.rotateKey(env, admin, { project: "mm7k2" });
+   * rotated; // { ok: true, value: { key: "pk_…" } }
+   * ```
+   */
+  rotateKey(
+    env: WorkerEnv,
+    actor: Actor,
+    input: ProjectInput
+  ): Promise<ReadResult<{ key: string }>>;
+  /**
+   * Retires a key; the last active key cannot be retired. Admin.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project and the key.
+   * @returns Done, or `400`, `403`, `404`.
+   * @example
+   * ```ts
+   * // Every shipped build signs with the new key: the old one goes.
+   * await app.analytics.read.projects.retireKey(env, admin, { project: "mm7k2", key: "pk_3f9a…" }); // { ok: true, value: { done: true } }
+   * ```
+   */
+  retireKey(env: WorkerEnv, actor: Actor, input: KeyInput): Promise<ReadResult<Done>>;
+  /**
+   * Stores one schema version after `schemaFrom` and `schemaProblems`. Admin.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project and the schema data.
+   * @returns The version stored, or `400` with the problems, `403`, `404`.
+   * @example
+   * ```ts
+   * await app.analytics.read.projects.registerSchema(env, admin, { project: "mm7k2", data: schemaData(schema) });
+   * // { ok: true, value: { schema: "1-0-0" } }
+   * ```
+   */
+  registerSchema(
+    env: WorkerEnv,
+    actor: Actor,
+    input: SchemaRegistration
+  ): Promise<ReadResult<{ schema: string }>>;
+};
+
+/**
+ * Metrics from the tables the scheduled runs write, never from raw packets.
+ *
+ * @example
+ * ```ts
+ * const spend = await app.analytics.read.metrics.query(env, actor, { project: "mm7k2", metric: "economy.spend", range, by: ["currency"] });
+ * ```
+ */
+export type ReadMetricsApi = {
+  /**
+   * Answers one metric over a range, grouped by `by`. All roles. A cell of fewer than 5 sessions
+   * is `{ value: null, suppressed: true }`; a player value exists per completed day only.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The metric, the range, the filters and the groups.
+   * @returns The rows, or `400`, `403`, `404`, `503` `stale`.
+   * @example
+   * ```ts
+   * const spend = await app.analytics.read.metrics.query(env, actor, {
+   *   project: "mm7k2", metric: "economy.spend", range: { from: "2026-12-01", to: "2026-12-05" }, by: ["currency", "where"]
+   * });
+   * spend; // { ok: true, value: { metric: "economy.spend", rows: [{ day: "2026-12-01", currency: "crystals", where: "starBank", count: 412, sum: 10300, … }], … } }
+   * ```
+   */
+  query(env: WorkerEnv, actor: Actor, input: MetricsQuery): Promise<ReadResult<MetricsAnswer>>;
+};
+
+/**
+ * Session health: how sessions ended, load time, frame rate and memory.
+ *
+ * @example
+ * ```ts
+ * const health = await app.analytics.read.sessions.health(env, actor, { project: "mm7k2", range, by: ["version"] });
+ * ```
+ */
+export type ReadSessionsApi = {
+  /**
+   * Answers session health by day, version, device, memory or screen. All roles.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The range, the filters and the groups.
+   * @returns The rows, or `400`, `403`, `404`, `503` `stale`.
+   * @example
+   * ```ts
+   * const health = await app.analytics.read.sessions.health(env, actor, { project: "mm7k2", range: { from: "2026-12-01", to: "2026-12-05" }, by: ["version"] });
+   * health; // { ok: true, value: { rows: [{ version: "1.0.3", sessions: 5210, crashFree: 0.974, … }], … } }
+   * ```
+   */
+  health(env: WorkerEnv, actor: Actor, input: HealthQuery): Promise<ReadResult<HealthAnswer>>;
+};
+
+/**
+ * Data quality: what the server did with the packets, and the quarantine.
+ *
+ * @example
+ * ```ts
+ * const quality = await app.analytics.read.quality.summary(env, actor, { project: "mm7k2", range });
+ * ```
+ */
+export type ReadQualityApi = {
+  /**
+   * Counts of the range: packets, quarantine reasons, losses, schemas, receipts, clocks and the
+   * last retention run. All roles. Three counters are lower bounds and the answer says so.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project and the range.
+   * @returns The summary, or `400`, `403`, `404`, `503` `stale`.
+   * @example
+   * ```ts
+   * const quality = await app.analytics.read.quality.summary(env, actor, { project: "mm7k2", range: { from: "2026-12-01", to: "2026-12-05" } });
+   * quality; // { ok: true, value: { packets: { accepted: 41200, duplicate: 310, … }, approximate: ["duplicate", "quarantined", "counted"], … } }
+   * ```
+   */
+  summary(env: WorkerEnv, actor: Actor, input: RangeInput): Promise<ReadResult<QualitySummary>>;
+  /**
+   * Quarantine rows of the range, newest first, with a cursor. Admin, dev.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project, the range and the cursor.
+   * @returns A page of rows, or `400`, `403`, `404`, `503` `stale`.
+   * @example
+   * ```ts
+   * const page = await app.analytics.read.quality.quarantine(env, dev, { project: "mm7k2", range: { from: "2026-12-05", to: "2026-12-05" } });
+   * page; // { ok: true, value: { rows: [{ reason: "unknown-name", detail: "shop.open", … }], more: false } }
+   * ```
+   */
+  quarantine(
+    env: WorkerEnv,
+    actor: Actor,
+    input: RangeInput
+  ): Promise<ReadResult<Page<QuarantineRow>>>;
+};
+
+/**
+ * Issues: errors grouped after the source map.
+ *
+ * @example
+ * ```ts
+ * const issues = await app.analytics.read.issues.list(env, actor, { project: "mm7k2", range, sort: "sessions" });
+ * ```
+ */
+export type ReadIssuesApi = {
+  /**
+   * Grouped errors of the range, sorted, with a cursor. All roles. Ignored issues only when the
+   * `status` filter names them.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The range, the filters, the statuses, the order and the cursor.
+   * @returns A page of issues, or `400`, `403`, `404`, `503` `stale`.
+   * @example
+   * ```ts
+   * const issues = await app.analytics.read.issues.list(env, actor, { project: "mm7k2", range: { from: "2026-12-01", to: "2026-12-05" }, sort: "sessions" });
+   * issues; // { ok: true, value: { rows: [{ issue: "i-41", type: "TypeError", sessions: 61, players: 40, … }], more: false } }
+   * ```
+   */
+  list(env: WorkerEnv, actor: Actor, input: IssuesQuery): Promise<ReadResult<Page<IssueRow>>>;
+  /**
+   * One issue with its phones, screens, source line and one sample with its trail. All roles.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project and the issue.
+   * @returns The issue, or `403`, `404`, `503` `stale`.
+   * @example
+   * ```ts
+   * const issue = await app.analytics.read.issues.get(env, actor, { project: "mm7k2", issue: "i-41" });
+   * issue; // { ok: true, value: { issue: "i-41", file: "src/board.ts", line: 88, phones: [ … ], sample: { … } } }
+   * ```
+   */
+  get(env: WorkerEnv, actor: Actor, input: IssueInput): Promise<ReadResult<IssueView>>;
+  /**
+   * Sets the status of an issue. Admin, dev. A fixed issue seen again in a newer version becomes
+   * `returned` by itself.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project, the issue and the status.
+   * @returns Done, or `400`, `403`, `404`.
+   * @example
+   * ```ts
+   * await app.analytics.read.issues.setStatus(env, dev, { project: "mm7k2", issue: "i-41", status: "fixed" }); // { ok: true, value: { done: true } }
+   * ```
+   */
+  setStatus(env: WorkerEnv, actor: Actor, input: IssueStatusInput): Promise<ReadResult<Done>>;
+};
+
+/**
+ * Records and raw packets of the hot term. Admin, dev; every call is audited with the packet ids.
+ *
+ * @example
+ * ```ts
+ * const found = await app.analytics.read.records.search(env, dev, { project: "mm7k2", range, sev: "error" });
+ * ```
+ */
+export type ReadRecordsApi = {
+  /**
+   * Records of level warn and above that match, at most 200 packets a page. Returned packets carry
+   * no player id unless the `player` filter named it.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The range, the filters and the cursor.
+   * @returns A page of records, or `400`, `403`, `404`, `503` `stale`.
+   * @example
+   * ```ts
+   * const found = await app.analytics.read.records.search(env, dev, { project: "mm7k2", range: { from: "2026-12-04", to: "2026-12-05" }, sev: "error" });
+   * found; // { ok: true, value: { rows: [{ day: "2026-12-05", version: "1.0.3", record: { name: "error.uncaught", … }, … }], more: true, cursor: "41230" } }
+   * ```
+   */
+  search(env: WorkerEnv, actor: Actor, input: RecordsQuery): Promise<ReadResult<Page<RecordRow>>>;
+  /**
+   * One whole stored packet, without the player id.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project and the packet's row id.
+   * @returns The packet, or `403`, `404`, `503` `stale`.
+   * @example
+   * ```ts
+   * const packet = await app.analytics.read.records.session(env, dev, { project: "mm7k2", packet: 41_230 });
+   * packet; // { ok: true, value: { packet: "p-7f3a", session: { id: "s-91c2", sample: 1 }, records: [ … ], … } }
+   * ```
+   */
+  session(env: WorkerEnv, actor: Actor, input: PacketInput): Promise<ReadResult<StoredPacket>>;
+};
+
+/**
+ * Players: unique counts over a range, and one player's data by the exact id a player sent to
+ * support. No method lists players.
+ *
+ * @example
+ * ```ts
+ * const unique = await app.analytics.read.players.unique(env, actor, { project: "mm7k2", from: "2026-12-01", to: "2026-12-05" });
+ * ```
+ */
+export type ReadPlayersApi = {
+  /**
+   * Unique players of a range of at most 31 days. All roles. Past the isolate's `uniqueRows` of
+   * the day it answers `503` `stale` without reading.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The range, the filters and the group.
+   * @returns The players per group, or `400`, `403`, `404`, `503` `stale`.
+   * @example
+   * ```ts
+   * const payers = await app.analytics.read.players.unique(env, actor, { project: "mm7k2", from: "2026-12-01", to: "2026-12-05", filters: { paid: true } });
+   * payers; // { ok: true, value: { estimated: false, rows: [{ players: 51, playersWhy: null }] } }
+   * ```
+   */
+  unique(env: WorkerEnv, actor: Actor, input: UniqueQuery): Promise<ReadResult<UniqueAnswer>>;
+  /**
+   * One player's row and held days. Admin, dev.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project and the exact id.
+   * @returns The player, or `403`, `404`.
+   * @example
+   * ```ts
+   * // Support asks what is held for the id a player mailed in.
+   * const player = await app.analytics.read.players.get(env, dev, { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" });
+   * player; // { ok: true, value: { firstDay: "2026-11-02", lastMonth: "2026-12", days: [ … ], … } }
+   * ```
+   */
+  get(env: WorkerEnv, actor: Actor, input: PlayerInput): Promise<ReadResult<PlayerView>>;
+  /**
+   * A copy of what is still held for one player, 50 000 packet ids a call. Admin.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project, the exact id and the cursor.
+   * @returns One part, or `403`, `404`.
+   * @example
+   * ```ts
+   * const part = await app.analytics.read.players.export(env, admin, { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" });
+   * part; // { ok: true, value: { player: { … }, days: [ … ], packets: [ … ], more: false } }
+   * ```
+   */
+  export(env: WorkerEnv, actor: Actor, input: PlayerInput): Promise<ReadResult<PlayerExport>>;
+  /**
+   * Deletes every row of one player, one batch a call; call again with the cursor while `more`.
+   * Aggregated metrics stay. Admin.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project, the exact id and the cursor.
+   * @returns What this call deleted, or `403`, `404`.
+   * @example
+   * ```ts
+   * const part = await app.analytics.read.players.delete(env, admin, { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" });
+   * part; // { ok: true, value: { deleted: { packets: 41, quarantine: 0, days: 3, player: 1 }, more: false } }
+   * ```
+   */
+  delete(env: WorkerEnv, actor: Actor, input: PlayerInput): Promise<ReadResult<PlayerDeletion>>;
+};
+
+/**
+ * The read API of the console. Every method checks the role, checks the input by hand, queries,
+ * writes an audit row and returns a `ReadResult`; none throws.
+ *
+ * @example
+ * ```ts
+ * const result = await app.analytics.read.metrics.query(env, actor, query);
+ * if (!result.ok) return Response.json({ error: result.error }, { status: result.status });
+ * ```
+ */
+export type ReadApi = {
+  /**
+   * Projects and their settings.
+   *
+   * @example
+   * ```ts
+   * const games = await app.analytics.read.projects.list(env, actor, {}); // { ok: true, value: [ … ] }
+   * ```
+   */
+  projects: ReadProjectsApi;
+  /**
+   * Metrics.
+   *
+   * @example
+   * ```ts
+   * const players = await app.analytics.read.metrics.query(env, actor, { project: "mm7k2", metric: "players.active", range: { from: "2026-12-01", to: "2026-12-05" } });
+   * ```
+   */
+  metrics: ReadMetricsApi;
+  /**
+   * Session health.
+   *
+   * @example
+   * ```ts
+   * const health = await app.analytics.read.sessions.health(env, actor, { project: "mm7k2", range: { from: "2026-12-01", to: "2026-12-05" }, by: ["day"] });
+   * ```
+   */
+  sessions: ReadSessionsApi;
+  /**
+   * Data quality.
+   *
+   * @example
+   * ```ts
+   * const quality = await app.analytics.read.quality.summary(env, actor, { project: "mm7k2", range: { from: "2026-12-05", to: "2026-12-05" } });
+   * ```
+   */
+  quality: ReadQualityApi;
+  /**
+   * Issues.
+   *
+   * @example
+   * ```ts
+   * const issue = await app.analytics.read.issues.get(env, actor, { project: "mm7k2", issue: "i-41" });
+   * ```
+   */
+  issues: ReadIssuesApi;
+  /**
+   * Records and raw packets.
+   *
+   * @example
+   * ```ts
+   * const packet = await app.analytics.read.records.session(env, dev, { project: "mm7k2", packet: 41_230 });
+   * ```
+   */
+  records: ReadRecordsApi;
+  /**
+   * Players.
+   *
+   * @example
+   * ```ts
+   * const unique = await app.analytics.read.players.unique(env, actor, { project: "mm7k2", from: "2026-12-01", to: "2026-12-07", by: "platform" });
+   * ```
+   */
+  players: ReadPlayersApi;
+};
+
+/**
+ * The audit log in the shared database.
+ *
+ * @example
+ * ```ts
+ * await app.analytics.audit.record(env, { id: "anna@kitto.studio", role: "admin" }, "console.role.set", "", { who: "max@kitto.studio", role: "dev" });
+ * ```
+ */
+export type AuditApi = {
+  /**
+   * Writes one audit row and never throws: a failed write is logged and the caller goes on.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The person, with role `"none"` for a verified sign-in that has no role.
+   * @param method - The method, or the console's own name with a `console.` prefix.
+   * @param project - The project, or `""`.
+   * @param detail - A short detail, JSON-serialisable; never a player id.
+   * @returns Resolves once the row is written or the failure is logged.
+   * @example
+   * ```ts
+   * // The console refuses a sign-in whose email has no role, and records it.
+   * await app.analytics.audit.record(env, { id: "guest@example.com", role: "none" }, "console.signin.refused", "", {});
+   * ```
+   */
+  record(
+    env: WorkerEnv,
+    actor: AuditActor,
+    method: string,
+    project: string,
+    detail: unknown
+  ): Promise<void>;
+  /**
+   * Audit rows of the range, newest first, with a cursor. Admin.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The range, the actor, the project and the cursor.
+   * @returns A page of rows, or `400`, `403`, `503` `stale`.
+   * @example
+   * ```ts
+   * const page = await app.analytics.audit.list(env, admin, { range: { from: "2026-12-01", to: "2026-12-05" }, project: "mm7k2" });
+   * page; // { ok: true, value: { rows: [{ actor: "anna@kitto.studio", method: "metrics.query", … }], more: false } }
+   * ```
+   */
+  list(env: WorkerEnv, actor: Actor, input: AuditQuery): Promise<ReadResult<AuditPage>>;
+};
+
+/**
+ * The API of the server plugin, reached as `app.analytics` in the console's worker app and as
+ * `ctx.require(analyticsPlugin)` inside an endpoint.
+ *
+ * @example
+ * ```ts
+ * endpoint("/v1/time/{project}").get(({ env, request, require }) => require(analyticsPlugin).time.answer(env, request));
+ * ```
+ */
+export type Api = {
+  /**
+   * Packets from games.
+   *
+   * @example
+   * ```ts
+   * endpoint("/v1/ingest/{project}").post(({ env, exec, request, require }) => require(analyticsPlugin).ingest.accept(env, exec, request));
+   * ```
+   */
+  ingest: IngestApi;
+  /**
+   * The signed server time.
+   *
+   * @example
+   * ```ts
+   * endpoint("/v1/time/{project}").get(({ env, request, require }) => require(analyticsPlugin).time.answer(env, request));
+   * ```
+   */
+  time: TimeApi;
+  /**
+   * The scheduled runs.
+   *
+   * @example
+   * ```ts
+   * endpoint("17 * * * *").all(async ({ env, require }) => Response.json(await require(analyticsPlugin).rollup.hourly(env)));
+   * ```
+   */
+  rollup: RollupApi;
+  /**
+   * Source-map upload.
+   *
+   * @example
+   * ```ts
+   * endpoint("/v1/sourcemaps/{project}/{build}/{platform}/{file}").put(({ env, request, require }) => require(analyticsPlugin).sourcemaps.put(env, request));
+   * ```
+   */
+  sourcemaps: SourcemapsApi;
+  /**
+   * Purchase receipts.
+   *
+   * @example
+   * ```ts
+   * endpoint("/v1/receipt/{project}").post(({ env, request, require }) => require(analyticsPlugin).receipts.check(env, request));
+   * ```
+   */
+  receipts: ReceiptsApi;
+  /**
+   * The read API of the console.
+   *
+   * @example
+   * ```ts
+   * const spend = await app.analytics.read.metrics.query(env, actor, { project: "mm7k2", metric: "economy.spend", range: { from: "2026-12-01", to: "2026-12-05" } });
+   * ```
+   */
+  read: ReadApi;
+  /**
+   * The audit log.
+   *
+   * @example
+   * ```ts
+   * await app.analytics.audit.record(env, admin, "console.role.set", "", { who: "max@kitto.studio", role: "dev" });
+   * ```
+   */
+  audit: AuditApi;
+};

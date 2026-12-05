@@ -1,0 +1,58 @@
+/**
+ * Very Complex tier: the analytics collector of a game. Emits `analytics:time` and
+ * `analytics:receipt`.
+ *
+ * @see README.md
+ */
+import type { RegisterFunction } from "@moku-labs/core";
+import {
+  createPlugin,
+  flowPlugin,
+  lifecyclePlugin,
+  modelPlugin,
+  timePlugin
+} from "@moku-labs/game";
+import { emptySchema } from "../../protocol";
+import { createApi } from "./api-root";
+import { createHooks, start, stop } from "./lifecycle";
+import { defaultTransport, realSeams } from "./seams";
+import { createState } from "./state";
+import type { Config, ReceiptEvent, TimeEvent } from "./types";
+
+const defaultConfig: Config = {
+  project: "",
+  endpoint: "",
+  key: "",
+  timeKey: "",
+  version: "0",
+  build: 0,
+  schema: emptySchema,
+  transport: defaultTransport,
+  sessions: { backgroundSeconds: 30 },
+  seams: realSeams
+};
+
+/**
+ * The analytics plugin for a game on `@moku-labs/game`: telemetry, errors, sessions, logs, the
+ * verified server time and purchase-receipt checks. No method throws, none waits on the network.
+ * Emits `analytics:time` and `analytics:receipt`.
+ *
+ * @see README.md
+ * @example
+ * createApp({ plugins: [analyticsPlugin], pluginConfigs: { analytics: { project: "mm", key: "k3y", schema } } });
+ */
+export const analyticsPlugin = createPlugin("analytics", {
+  // lifecyclePlugin: no call, it types the hook "lifecycle:changed".
+  depends: [flowPlugin, lifecyclePlugin, modelPlugin, timePlugin],
+  config: defaultConfig,
+  createState,
+  events: (register: RegisterFunction) => ({
+    "analytics:time": register<TimeEvent>("A verified time sample or a change of the time source."),
+    "analytics:receipt": register<ReceiptEvent>("The server's verdict on a store purchase.")
+  }),
+  api: ctx => createApi(ctx),
+  hooks: createHooks,
+  // @no-resource-check — onStart registers page listeners, the log sink and the frame hook; onStop removes them (spec/06)
+  onStart: start,
+  onStop: stop
+});

@@ -1,6 +1,6 @@
 # Moku Analytics
 
-`@moku-labs/analytics`: anonymous telemetry, errors, sessions, logs, a server clock and
+`@moku-labs/analytics`: telemetry, errors, sessions, logs, a server clock and
 purchase-receipt checks for games on `@moku-labs/game`, with a Cloudflare server plugin for
 `@moku-labs/worker`.
 

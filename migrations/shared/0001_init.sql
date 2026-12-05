@@ -1,0 +1,3 @@
+-- Moku Analytics: the shared database, one per deployment stage (contract 04, spec 02).
+-- Build stage 2 writes every table of this database here: projects, schemas, budget_days,
+-- audit and the rest. Skeleton: header only.

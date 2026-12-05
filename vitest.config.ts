@@ -6,7 +6,12 @@ export default defineConfig({
       {
         test: {
           name: "unit",
-          include: ["tests/unit/**/*.test.ts", "src/plugins/**/__tests__/unit/**/*.test.ts"]
+          include: [
+            "tests/unit/**/*.test.ts",
+            "src/plugins/**/__tests__/unit/**/*.test.ts",
+            "src/protocol/**/__tests__/unit/**/*.test.ts",
+            "src/cli/**/__tests__/unit/**/*.test.ts"
+          ]
         }
       },
       {
