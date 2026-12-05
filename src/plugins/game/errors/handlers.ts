@@ -1,29 +1,38 @@
 /**
- * @file game plugin — the error handlers of the host's events: `flow:error` and
- * `renderer:device-lost`. The renderer's event is typed only for a plugin that depends on the
- * renderer, which this one does not: its handler is registered inside the `ctx.has` branch.
+ * @file game plugin — the error handlers of the host's events: `flow:error` and a lost GPU. The
+ * renderer pushes the lifecycle reason `"device-lost"` right before it emits `renderer:device-lost`,
+ * so the plugin reads the loss from `lifecycle:changed` and needs no renderer dependency.
  */
-import type { Renderer } from "@moku-labs/game";
-import type { GameContext, GameHooks } from "../types";
+import type { Kit } from "../kit";
+import type { GameHooks, Scope } from "../types";
+
+/** The message of `error.gpu-lost`: the engine reports the loss, not a thrown value. */
+const deviceLost = { name: "DeviceLost", message: "The GPU device was lost.", stack: "" };
 
 /**
- * Builds the `flow:error` handler: records `error.flow`.
+ * Builds the `flow:error` handler: records `error.flow`, handled, as the flow rolled back.
  *
- * @param _ctx - The plugin context.
- * @throws {Error} Always, until build stage 3.
+ * @param scope - The module scope.
+ * @param kit - The modules.
+ * @returns The guarded handler.
  */
-export function createFlowErrorHandler(_ctx: GameContext): GameHooks["flow:error"] {
-  throw new Error("not implemented");
+export function createFlowErrorHandler(scope: Scope, kit: Kit): GameHooks["flow:error"] {
+  return kit.guard.wrap("errors", event => {
+    if (scope.state.started) kit.errors.record("error.flow", event.error, true);
+  });
 }
 
 /**
- * Builds the `renderer:device-lost` handler: records `error.gpu-lost`.
+ * Builds the handler of a lost GPU: the lifecycle reason `"device-lost"` pushed records
+ * `error.gpu-lost`.
  *
- * @param _ctx - The plugin context.
- * @throws {Error} Always, until build stage 3.
+ * @param scope - The module scope.
+ * @param kit - The modules.
+ * @returns The guarded handler.
  */
-export function createDeviceLostHandler(
-  _ctx: GameContext
-): (event: Renderer.Events["renderer:device-lost"]) => void {
-  throw new Error("not implemented");
+export function createDeviceLostHandler(scope: Scope, kit: Kit): GameHooks["lifecycle:changed"] {
+  return kit.guard.wrap("errors", event => {
+    if (!scope.state.started || event.reason !== "device-lost" || event.action !== "push") return;
+    kit.errors.record("error.gpu-lost", deviceLost, false);
+  });
 }

@@ -14,11 +14,13 @@ export type EndStatus = "ok" | "exited" | "unhandled" | "crashed" | "abnormal";
  * `exited`; an error was seen → `unhandled`; the engine reported a crash reason (none today,
  * request N-3) → `crashed`; otherwise `abnormal`.
  *
- * @param _trail - The trail the previous start left.
- * @throws {Error} Always, until build stage 3.
+ * @param trail - The trail the previous start left.
+ * @returns The status of its `session.end`.
  * @example
- * endStatusOf({ id: "s-91c2", start: 0, t: 120, background: true, error: false }); // "exited"
+ * endStatusOf({ id: "s-91c2", start: 0, t: 120, background: true, error: false, kept: true }); // "exited"
  */
-export function endStatusOf(_trail: Trail): EndStatus {
-  throw new Error("not implemented");
+export function endStatusOf(trail: Trail): EndStatus {
+  if (trail.background) return "exited";
+  if (trail.error) return "unhandled";
+  return trail.reason === undefined ? "abnormal" : "crashed";
 }

@@ -2,27 +2,71 @@
  * @file game plugin — the player's analytics switch, read from the save at `schema.consent`
  * (D13): off sends nothing and empties the buffer and the queue; on again uses the stored player id.
  */
-import type { GameContext } from "../types";
+import { modelPlugin } from "@moku-labs/game";
+import type { Kit } from "../kit";
+import { clearTrail } from "../sessions/trail";
+import { isObject } from "../store";
+import type { Scope } from "../types";
 
 /**
- * Reads the switch from the committed save through `modelPlugin`. A schema without `consent`
- * counts as on.
+ * The value at a path of a plain object, or `undefined` where the path leaves it.
  *
- * @param _ctx - The plugin context.
- * @throws {Error} Always, until build stage 3.
+ * @param root - The object.
+ * @param path - The keys, outermost first.
+ * @returns The value.
  */
-export function readConsent(_ctx: GameContext): boolean {
-  throw new Error("not implemented");
+export function valueAt(root: unknown, path: readonly string[]): unknown {
+  let value = root;
+  for (const key of path) {
+    if (!isObject(value) || !Object.hasOwn(value, key)) return undefined;
+    value = value[key];
+  }
+  return value;
 }
 
 /**
- * Switches the collector on or off at once. Off empties the buffer and the queue and keeps the
- * stored player id; on asks `identity` for the id before the new session starts.
+ * The committed player of the save, read through `modelPlugin`; `undefined` without a context.
  *
- * @param _ctx - The plugin context.
- * @param _on - The new value of the switch.
- * @throws {Error} Always, until build stage 3.
+ * @param scope - The module scope.
+ * @returns The player.
  */
-export function applyConsent(_ctx: GameContext, _on: boolean): void {
-  throw new Error("not implemented");
+export function playerOf(scope: Scope): unknown {
+  const snapshot: unknown = scope.host?.require(modelPlugin).store.snapshot();
+  return isObject(snapshot) ? snapshot.player : undefined;
+}
+
+/**
+ * Reads the switch from the committed save. A schema without `consent` counts as on, and so does
+ * any value at the path but `false`: the game decides when to ask, the plugin only obeys a "no".
+ *
+ * @param scope - The module scope.
+ * @returns Whether the player lets analytics collect.
+ */
+export function readConsent(scope: Scope): boolean {
+  const path = scope.config.schema.consent;
+  return path === undefined || valueAt(playerOf(scope), path) !== false;
+}
+
+/**
+ * Switches the collector on or off at once. Off empties the buffer and the queue, removes the trail
+ * and ends the session without a record, keeping the stored player id; on starts a new session,
+ * which asks `identity` for the id.
+ *
+ * @param scope - The module scope.
+ * @param kit - The modules.
+ * @param on - The new value of the switch.
+ */
+export function applyConsent(scope: Scope, kit: Kit, on: boolean): void {
+  const { state } = scope;
+  if (state.consent === on) return;
+  state.consent = on;
+  if (on) {
+    kit.sessions.begin();
+    return;
+  }
+  kit.records.clear();
+  kit.transport.clear();
+  clearTrail(scope);
+  state.session = undefined;
+  state.on = false;
 }

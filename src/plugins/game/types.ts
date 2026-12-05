@@ -4,7 +4,7 @@
  */
 import type { EnvApi, LogApi } from "@moku-labs/common/browser";
 import type { PluginCtx } from "@moku-labs/core";
-import type { Flow, Lifecycle } from "@moku-labs/game";
+import type { Flow, Lifecycle, Model } from "@moku-labs/game";
 import type {
   Control,
   FieldKind,
@@ -166,10 +166,28 @@ export type SessionState = {
   player: string;
   /** `seams.ticks()` at the start; record `t` counts from here. */
   startedTicks: number;
+  /** `seams.now()` at the start, for the trail. */
+  startedAt: number;
   /** `control.sample` at the start. */
   sample: number;
   /** `keptAt(player, sample)`: a session left out records and sends nothing. */
   kept: boolean;
+  /** `session.start` is in the buffer: at the first `flow:rest`, or at once after a background. */
+  announced: boolean;
+  /** The session is in the background. */
+  background: boolean;
+  /** An error was seen in the session. */
+  error: boolean;
+};
+
+/**
+ * The frames and slow frames of one screen.
+ */
+export type ScreenCount = {
+  /** Frames drawn on the screen. */
+  frames: number;
+  /** Of them, frames slower than two frame budgets. */
+  slow: number;
 };
 
 /**
@@ -183,7 +201,38 @@ export type PerfState = {
   /** Seconds in the foreground. */
   seconds: number;
   /** Per screen: its frames and slow frames. */
-  screens: Map<string, { frames: number; slow: number }>;
+  screens: Map<string, ScreenCount>;
+  /** The entry of the current screen, looked up once per change of screen, not per frame. */
+  current: ScreenCount | undefined;
+};
+
+/**
+ * One unsent packet: the exact body text and the day it was made.
+ *
+ * @example
+ * const queued: QueuedPacket = { day: "2026-12-05", body: '{"packet":"p-1"}' };
+ */
+export type QueuedPacket = {
+  /** The day the packet was made, `YYYY-MM-DD`. */
+  day: string;
+  /** The packet as the JSON text that is signed and sent. */
+  body: string;
+};
+
+/**
+ * The network side of the transport, remembered across starts under `control` and `last`.
+ */
+export type NetworkState = {
+  /** The first `flow:rest` came: the network may be used. */
+  open: boolean;
+  /** No more sends this start: a failed send, a `429` or a pause of earlier starts. */
+  held: boolean;
+  /** No call before this wall-clock moment: `quietHours` of a `429`, or a day after a `404`. */
+  quietUntil: number;
+  /** The pause after failed sends, in starts: its length (0, 1, 2, 4, 8) and the starts left. */
+  pause: { length: number; left: number };
+  /** The last active day and the packets sent on it. */
+  last: { day: string; sent: number };
 };
 
 /**
@@ -205,24 +254,50 @@ export type ClockState = {
 export type State = {
   /** `false`: no project, fuse blown, consent off, or `control.collect` false. */
   on: boolean;
+  /** `onStart` ran with a project: the hooks and the API do their work. */
+  started: boolean;
+  /** The player's analytics switch, read from the save at `schema.consent`. */
+  consent: boolean;
+  /** The player id of this run, once `identity` made or read it. */
+  player: string | undefined;
   /** Caught failures this session; 3 blow the fuse. */
   failures: number;
   /** Records and packets lost this session. */
   dropped: number;
+  /** The part of `dropped` already reported in a packet. */
+  reported: number;
   /** The open session, if any. */
   session: SessionState | undefined;
   /** Records of the session not yet in a packet, at most `transport.records`. */
   buffer: PacketRecord[];
   /** Distinct error keys this session and how often each came, at most 10 keys. */
   errors: Map<string, number>;
+  /** The type of the last error, for the support link. */
+  lastError: string;
   /** Frame counts. */
   perf: PerfState;
+  /** The current flow node, the `screen` of errors and of `session.end`. */
+  screen: string;
+  /** `seams.ticks()` when the app went to the background. */
+  backgroundAt: number | undefined;
+  /** `seams.ticks()` of the last trail write. */
+  trailAt: number;
+  /** The last values seen at the save paths of the schema (currencies, progress, consent). */
+  watched: Map<string, unknown>;
   /** The server's last word, remembered across starts. */
   control: Control;
+  /** Unsent packets, oldest first, as stored under `queue`. */
+  queue: QueuedPacket[];
+  /** The network side of the transport. */
+  network: NetworkState;
   /** One request at a time. */
   sending: boolean;
   /** The last verified server time, if any. */
   clock: ClockState | undefined;
+  /** Names `guard` already logged a failure for. */
+  warned: Set<string>;
+  /** Errors the plugin itself threw: the error listeners never report them as the game's. */
+  own: WeakSet<object>;
   /** Everything `onStart` registered, for `onStop`. */
   disposers: (() => void)[];
 };
@@ -632,13 +707,15 @@ export type Api = {
  * The hooks the plugin registers on the host's events.
  */
 export type GameHooks = {
+  /** The save was loaded, restored or rolled back: the session starts, the watched values resync. */
+  "model:committed": (event: Model.Events["model:committed"]) => void;
   /** Economy, progress by save path, and the consent switch. */
   "flow:edge": (event: Flow.Events["flow:edge"]) => void;
   /** The first rest opens the network; later rests try `send` when something waits. */
   "flow:rest": (event: Flow.Events["flow:rest"]) => void;
   /** Records `error.flow`. */
   "flow:error": (event: Flow.Events["flow:error"]) => void;
-  /** Background, resume and the 30 s rule. */
+  /** Background, resume and the 30 s rule; a lost GPU (`device-lost`) records `error.gpu-lost`. */
   "lifecycle:changed": (event: Lifecycle.Events["lifecycle:changed"]) => void;
 };
 
@@ -670,4 +747,23 @@ export type GameTeardownContext = {
   readonly config: Readonly<Config>;
   /** The own state. */
   state: State;
+};
+
+/**
+ * What every module reads: the config, the state, the filled-in seams and transport, the log
+ * (absent in `onStop`) and the full context for reads of other plugins (absent in `onStop`).
+ */
+export type Scope = {
+  /** The own config. */
+  readonly config: Readonly<Config>;
+  /** The own state. */
+  readonly state: State;
+  /** Every seam, filled in by `settings`. */
+  readonly seams: Seams;
+  /** Every transport member, clamped by `settings`. */
+  readonly transport: TransportSettings;
+  /** `ctx.log`; `undefined` in `onStop`. */
+  readonly log: LogApi | undefined;
+  /** The plugin context, for `require`, `has` and `env`; `undefined` in `onStop`. */
+  readonly host: GameContext | undefined;
 };

@@ -1,19 +1,96 @@
 /**
- * @file game plugin — the `flow:edge` handler of `records`: economy from the currency paths of the
- * save, progress by save path, and the consent switch.
+ * @file game plugin — economy and progress read from the save: the values at the currency paths and
+ * the progress paths of the schema are compared at every `flow:edge` with the values seen before.
+ * A load, a restore or a rollback only takes the new values as the baseline, so history is never
+ * recorded twice.
  */
-import type { GameContext, GameHooks } from "../types";
+import type { Kit } from "../kit";
+import type { GameHooks, Scope } from "../types";
+import { playerOf, valueAt } from "./consent";
 
 /**
- * Builds the `flow:edge` handler. For each patch of the committed save on a currency path of
- * `schema.economy` with numbers on both sides: `economy.earn` or `economy.spend` with `sum` the
- * absolute difference, `balance` the new value and `where` from `schema.where["node/outcome"]`,
- * else `"other"`. A progress track with `path` gives `progress.complete` when the value there
- * changes to one of its steps. A change of the value at `schema.consent` switches the collector.
- *
- * @param _ctx - The plugin context.
- * @throws {Error} Always, until build stage 3.
+ * The watcher of the save paths.
  */
-export function createEdgeHandler(_ctx: GameContext): GameHooks["flow:edge"] {
-  throw new Error("not implemented");
+export type Watcher = {
+  /** Takes the current values as the baseline, recording nothing. */
+  sync(): void;
+  /**
+   * For each currency path whose value changed between two numbers: `economy.earn` or
+   * `economy.spend` with `sum` the absolute difference, `balance` the new value and `where` from
+   * `schema.where["node/outcome"]`, else `"other"`. A progress track with `path` gives
+   * `progress.complete` when the value there changes to one of its steps.
+   */
+  edge: GameHooks["flow:edge"];
+};
+
+/** One watched save path. */
+type Watched = { key: string; path: readonly string[] };
+
+/**
+ * Builds the watcher.
+ *
+ * @param scope - The module scope.
+ * @param kit - The modules.
+ * @returns The watcher.
+ */
+export function createWatcher(scope: Scope, kit: Kit): Watcher {
+  const { state, config } = scope;
+  const currencies = Object.entries(config.schema.economy ?? {});
+  const tracks = Object.entries(config.schema.progress ?? {}).flatMap(([track, entry]) =>
+    entry.path === undefined ? [] : [{ track, steps: entry.steps, path: entry.path }]
+  );
+  const watchedPaths: Watched[] = [
+    ...currencies.map(([currency, path]) => ({ key: `economy:${currency}`, path })),
+    ...tracks.map(({ track, path }) => ({ key: `progress:${track}`, path }))
+  ];
+
+  /**
+   * The value at a path now and the one seen before; the new one becomes the baseline.
+   *
+   * @param player - The player save.
+   * @param key - The watch key.
+   * @param path - The save path.
+   * @returns The value before and the value now.
+   */
+  const step = (player: unknown, key: string, path: readonly string[]) => {
+    const before = state.watched.get(key);
+    const after = valueAt(player, path);
+    state.watched.set(key, after);
+    return { before, after };
+  };
+
+  const sync: Watcher["sync"] = () => {
+    const player = playerOf(scope);
+    for (const { key, path } of watchedPaths) state.watched.set(key, valueAt(player, path));
+  };
+
+  const economy = (player: unknown, where: string) => {
+    for (const [currency, path] of currencies) {
+      const { before, after } = step(player, `economy:${currency}`, path);
+      if (typeof before !== "number" || typeof after !== "number" || before === after) continue;
+      const name = after > before ? "economy.earn" : "economy.spend";
+      const sum = Math.abs(after - before);
+      kit.records.add(name, "info", "economy", { currency, sum, balance: after, where });
+    }
+  };
+
+  const progress = (player: unknown) => {
+    for (const { track, steps, path } of tracks) {
+      const { before, after } = step(player, `progress:${track}`, path);
+      if (after === before || typeof after !== "string" || !steps.includes(after)) continue;
+      kit.records.add("progress.complete", "info", "progress", { track, step: after });
+    }
+  };
+
+  const edge: Watcher["edge"] = event => {
+    if (!state.on) {
+      sync();
+      return;
+    }
+    const player = playerOf(scope);
+    economy(player, config.schema.where?.[`${event.node}/${event.outcome}`] ?? "other");
+    progress(player);
+  };
+
+  return { sync, edge };
 }

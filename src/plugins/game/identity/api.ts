@@ -3,7 +3,10 @@
  * `moku.analytics.player` as `{ id, month }`, rotated every 13 months, created only while
  * collection is on.
  */
-import type { GameContext } from "../types";
+import { monthOf, monthsBetween } from "../calendar";
+import type { GuardApi } from "../guard/api";
+import { isObject, readKey, writeKey } from "../store";
+import type { Scope } from "../types";
 
 /**
  * The identity module.
@@ -18,12 +21,55 @@ export type IdentityApi = {
   player(): string | undefined;
 };
 
+/** A player id: 22 characters of `[A-Za-z0-9_-]`. */
+const playerPattern = /^[\w-]{22}$/;
+
+/** An id lives this many months. */
+const lifeMonths = 13;
+
+/**
+ * The stored id when it is valid and younger than 13 months at `month`.
+ *
+ * @param stored - The parsed `player` key.
+ * @param month - The current month.
+ * @returns The id, or `undefined`.
+ */
+function keptId(stored: unknown, month: string): string | undefined {
+  if (!isObject(stored) || typeof stored.id !== "string" || typeof stored.month !== "string") {
+    return undefined;
+  }
+  const age = monthsBetween(stored.month, month);
+  // A clock that went back gives a negative age: the id is kept, it never lives longer than 13 months of real time.
+  return playerPattern.test(stored.id) && age < lifeMonths ? stored.id : undefined;
+}
+
 /**
  * Builds the identity module.
  *
- * @param _ctx - The plugin context.
- * @throws {Error} Always, until build stage 3.
+ * @param scope - The module scope.
+ * @param guard - The guard, for a random seam that answers junk.
+ * @returns The identity module.
  */
-export function createIdentityApi(_ctx: GameContext): IdentityApi {
-  throw new Error("not implemented");
+export function createIdentityApi(scope: Scope, guard: GuardApi): IdentityApi {
+  const { state, seams } = scope;
+
+  const player: IdentityApi["player"] = () => {
+    if (state.player !== undefined) return state.player;
+    const month = monthOf(seams.now());
+    const kept = keptId(readKey(scope, "player"), month);
+    if (kept !== undefined) {
+      state.player = kept;
+      return kept;
+    }
+    const id = seams.random();
+    if (!playerPattern.test(id)) {
+      guard.fail("identity", new TypeError("seams.random gave an id off the pattern"));
+      return;
+    }
+    writeKey(scope, "player", { id, month });
+    state.player = id;
+    return id;
+  };
+
+  return { player };
 }

@@ -1,41 +1,70 @@
 /**
  * @file game plugin — `createApi`: composes the module factories into `app.analytics`. The contract
- * of each member is on `Api` in `types.ts`.
- *
- * Skeleton: hard rule 1 holds in every build state, so each method is a no-op that returns its
- * neutral value and no module factory is called yet. Build stage 3 switches on `records`,
- * `transport`, `identity` and `support`; stage 7 switches on `receipts`.
+ * of each member is on `Api` in `types.ts`. Every method runs through `guard`, returns at once and
+ * does nothing before `start` ran with a project; `receipts` stays a no-op until build stage 7.
  */
+import { blown } from "./guard/api";
+import { createKit, createScope } from "./kit";
 import type { Api, GameContext, Status } from "./types";
+
+/**
+ * The status while nothing can be read: nothing collected, no player.
+ *
+ * @returns The neutral status.
+ */
+function neutralStatus(): Status {
+  // oxlint-disable-next-line unicorn/no-null -- `Status.player` is `null` while no id is shown (spec 04)
+  return { collecting: false, fuse: false, queued: 0, dropped: 0, clock: "device", player: null };
+}
 
 /**
  * Builds `app.analytics`.
  *
- * @param _ctx - The plugin context.
+ * @param ctx - The plugin context.
  * @returns The API of the plugin.
  */
-export function createApi(_ctx: GameContext): Api {
+export function createApi(ctx: GameContext): Api {
+  const scope = createScope(ctx);
+  const kit = createKit(scope);
+  const { state } = scope;
+  const { wrap, read } = kit.guard;
+
+  const track = wrap("track", (input: Parameters<Api["track"]>[0]) => {
+    if (state.started) kit.records.track(input);
+  });
+  const flush = wrap("flush", () => {
+    if (!state.started) return;
+    kit.sessions.announce();
+    kit.transport.flush();
+  });
+  const mailto = wrap("support", () => (state.started ? kit.support.mailto() : ""));
+
   return {
-    track: () => {
-      // no-op until build stage 3
+    track: input => {
+      track(input);
     },
     flush: () => {
-      // no-op until build stage 3
+      flush();
     },
-    status: (): Status => ({
-      collecting: false,
-      fuse: false,
-      queued: 0,
-      dropped: 0,
-      clock: "device",
-      // oxlint-disable-next-line unicorn/no-null -- `Status.player` is `null` while no id exists (spec 04)
-      player: null
-    }),
+    status: () =>
+      read(
+        "status",
+        (): Status => ({
+          collecting: state.on,
+          fuse: blown(state),
+          queued: state.queue.length,
+          dropped: state.dropped,
+          clock: state.clock?.source ?? "device",
+          // oxlint-disable-next-line unicorn/no-null -- `Status.player` is `null` while consent is off (spec 04)
+          player: state.consent && state.player !== undefined ? state.player : null
+        }),
+        neutralStatus
+      ),
     receipts: {
       check: () => {
-        // no-op until build stage 7
+        // stage 7: the server's verdict on a store purchase
       }
     },
-    support: { mailto: () => "" }
+    support: { mailto: () => mailto() ?? "" }
   };
 }

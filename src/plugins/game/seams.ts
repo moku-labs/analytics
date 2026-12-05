@@ -3,17 +3,31 @@
  * from the protocol limits, `settings` that fills a shallow-merged config, the failing seams of
  * `chaos`, and the region of the device's settings (spec 04, "Region").
  */
-import { limits } from "../../protocol";
-import type { ChaosKind, Config, Seams, Settings, TransportSettings } from "./types";
+import { base64url, fromBase64url, limits, utf8 } from "../../protocol";
+import type { ChaosKind, Config, Device, Seams, Settings, TransportSettings } from "./types";
 
-/**
- * The body of every seam of the skeleton.
- *
- * @throws {Error} Always, until build stage 3.
- */
-function notImplemented(): never {
-  throw new Error("not implemented");
-}
+/** Every key the plugin keeps on the phone starts with it. */
+const keyPrefix = "moku.analytics.";
+
+/** A year in milliseconds: the size of a jump of `chaos("jumps")`. */
+const yearMs = 365 * 86_400_000;
+
+/** A region subtag: exactly two letters. */
+const regionPattern = /^[a-z]{2}$/i;
+
+/** The numeric transport members, each capped by the protocol limit of the same name. */
+const numericKeys = [
+  "records",
+  "packetBytes",
+  "queuePackets",
+  "queueDays",
+  "storageBytes",
+  "packetsPerDay",
+  "requestMs"
+] as const;
+
+/** The values of `transport.dev`. */
+const devModes: ReadonlySet<unknown> = new Set(["auto", "log", "send"]);
 
 /**
  * The transport members of the default config: the protocol limits and `dev: "auto"`.
@@ -33,6 +47,162 @@ export const defaultTransport: TransportSettings = {
 };
 
 /**
+ * The page's `localStorage`, or `undefined` where the page has none or refuses it.
+ *
+ * @returns The storage, if any.
+ */
+function pageStorage(): Storage | undefined {
+  try {
+    return globalThis.localStorage ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Sixteen random bytes: `crypto.getRandomValues`, or `Math.random` where the page has no crypto.
+ *
+ * @returns The bytes.
+ */
+function randomBytes(): Uint8Array {
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    return globalThis.crypto.getRandomValues(bytes);
+  }
+  return bytes.map(() => Math.floor(Math.random() * 256));
+}
+
+/**
+ * Checks an ECDSA P-256 signature with `crypto.subtle`; `false` without it or on any fault.
+ *
+ * @param key - The public key, raw, base64url.
+ * @param text - The signed text.
+ * @param signature - The signature, base64url.
+ * @returns Whether the signature holds.
+ */
+async function verifySignature(key: string, text: string, signature: string): Promise<boolean> {
+  try {
+    const subtle = globalThis.crypto?.subtle;
+    const keyBytes = fromBase64url(key);
+    const signed = fromBase64url(signature);
+    if (subtle === undefined || keyBytes === undefined || signed === undefined) return false;
+    const algorithm = { name: "ECDSA", namedCurve: "P-256" };
+    const publicKey = await subtle.importKey("raw", Uint8Array.from(keyBytes), algorithm, false, [
+      "verify"
+    ]);
+    const check = { name: "ECDSA", hash: "SHA-256" };
+    return await subtle.verify(
+      check,
+      publicKey,
+      Uint8Array.from(signed),
+      Uint8Array.from(utf8(text))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The region subtag of a language tag, in capitals: exactly two letters, else `""`. A region is
+ * never guessed from the language alone; nothing after a singleton (`x-…`) counts.
+ *
+ * @param tag - A BCP 47 language tag, for example `navigator.language`.
+ * @returns The region, or `""`.
+ * @example
+ * regionOf("zh-Hans-CN"); // "CN"
+ */
+export function regionOf(tag: string): string {
+  if (typeof tag !== "string") return "";
+  for (const subtag of tag.split(/[-_]/).slice(1)) {
+    if (subtag.length === 1) return "";
+    if (regionPattern.test(subtag)) return subtag.toUpperCase();
+  }
+  return "";
+}
+
+/**
+ * The native shell's description, when it put one on the page.
+ *
+ * @returns Its fields, or an empty object.
+ */
+function nativeShell(): Record<string, unknown> {
+  const native: unknown = Reflect.get(globalThis, "__MOKU_NATIVE__");
+  return typeof native === "object" && native !== null ? { ...native } : {};
+}
+
+/**
+ * The region: of `navigator.language`, else of the first of `navigator.languages` that has one,
+ * else the shell's `region`, else `""`.
+ *
+ * @param page - What the page's `navigator` says.
+ * @param native - The native shell's description.
+ * @returns Two capital letters, or `""`.
+ */
+function regionFrom(page: Partial<Navigator>, native: Record<string, unknown>): string {
+  const tags = [page.language ?? "", ...(page.languages ?? [])];
+  const found = tags.map(tag => regionOf(tag)).find(region => region !== "");
+  if (found !== undefined) return found;
+  return typeof native.region === "string" && regionPattern.test(native.region)
+    ? native.region.toUpperCase()
+    : "";
+}
+
+/**
+ * The platform, the OS version and the model from a user agent.
+ *
+ * @param agent - `navigator.userAgent`.
+ * @returns What it says.
+ */
+function fromAgent(agent: string): Pick<Device, "platform" | "os" | "device"> {
+  const android = /Android (\d+(?:\.\d+)*)(?:; ([^;)]+?))?(?: Build\/|[;)])/.exec(agent);
+  // oxlint-disable-next-line unicorn/no-null -- `device` is `null` where the page cannot read it (contract 01)
+  if (android) return { platform: "android", os: android[1] ?? "", device: android[2] ?? null };
+  const ios = /(?:iPhone|iPad|iPod).*? OS (\d+)_(\d+)/.exec(agent);
+  // oxlint-disable-next-line unicorn/no-null -- `device` is `null` where the page cannot read it (contract 01)
+  if (ios) return { platform: "ios", os: `${ios[1]}.${ios[2]}`, device: null };
+  // oxlint-disable-next-line unicorn/no-null -- `device` is `null` where the page cannot read it (contract 01)
+  return { platform: "web", os: "", device: null };
+}
+
+/**
+ * What the phone says about itself, from `navigator` and the native shell.
+ *
+ * @returns The device.
+ */
+function readDevice(): Device {
+  const page: Partial<Navigator> & { deviceMemory?: unknown } = globalThis.navigator ?? {};
+  const memory = page.deviceMemory;
+  return {
+    ...fromAgent(page.userAgent ?? ""),
+    // oxlint-disable-next-line unicorn/no-null -- `ramGb` is `null` where unknown (contract 01)
+    ramGb: typeof memory === "number" && Number.isFinite(memory) ? memory : null,
+    locale: page.language ?? "",
+    region: regionFrom(page, nativeShell())
+  };
+}
+
+/**
+ * Posts with the page's `fetch` as a CORS-simple request: `text/plain`, no custom header.
+ *
+ * @param url - The request URL.
+ * @param init - The method, the body and the abort signal.
+ * @param init.method - The HTTP method.
+ * @param init.body - The exact body text.
+ * @param init.signal - The abort signal of the time limit.
+ * @returns The response.
+ */
+function pageFetch(
+  url: string,
+  init: { method: string; body?: string; signal: AbortSignal }
+): Promise<{ status: number; text(): Promise<string> }> {
+  if (typeof globalThis.fetch !== "function") return Promise.reject(new TypeError("no fetch"));
+  const headers = { "content-type": "text/plain;charset=UTF-8" };
+  const request: RequestInit = { method: init.method, signal: init.signal, headers };
+  if (init.body !== undefined) request.body = init.body;
+  return globalThis.fetch(url, request);
+}
+
+/**
  * The default seams: `globalThis.fetch`, `localStorage` under `moku.analytics.`, `Date.now`,
  * `performance.now`, `crypto.getRandomValues`, `crypto.subtle` and `navigator` (with
  * `__MOKU_NATIVE__` when the shell provides it). Each is defensive: a missing `localStorage` or
@@ -42,51 +212,176 @@ export const defaultTransport: TransportSettings = {
  * realSeams.ticks(); // performance.now(), for example 812.4
  */
 export const realSeams: Seams = {
-  fetch: notImplemented,
-  storage: { get: notImplemented, set: notImplemented, remove: notImplemented },
-  now: notImplemented,
-  ticks: notImplemented,
-  random: notImplemented,
-  verify: notImplemented,
-  device: notImplemented
+  fetch: pageFetch,
+  storage: {
+    // oxlint-disable-next-line unicorn/no-null -- the seam answers as localStorage does
+    get: key => pageStorage()?.getItem(keyPrefix + key) ?? null,
+    set: (key, value) => pageStorage()?.setItem(keyPrefix + key, value),
+    remove: key => pageStorage()?.removeItem(keyPrefix + key)
+  },
+  now: () => Date.now(),
+  ticks: () => globalThis.performance?.now() ?? Date.now(),
+  random: () => base64url(randomBytes()),
+  verify: verifySignature,
+  device: readDevice
 };
+
+/**
+ * The transport of a config: each number the game set and above 0, capped by the protocol limit;
+ * the rest from the limits.
+ *
+ * @param given - `config.transport`.
+ * @returns Every transport member.
+ */
+function transportOf(given: Partial<TransportSettings>): TransportSettings {
+  const filled: TransportSettings = { ...defaultTransport };
+  for (const key of numericKeys) {
+    const value = given[key];
+    if (typeof value === "number" && value > 0) filled[key] = Math.min(value, limits[key]);
+  }
+  if (devModes.has(given.dev) && given.dev !== undefined) filled.dev = given.dev;
+  return filled;
+}
+
+/**
+ * The seams of a config: each member the game set, the rest from `realSeams`.
+ *
+ * @param given - `config.seams`.
+ * @returns Every seam.
+ */
+function seamsOf(given: Partial<Seams>): Seams {
+  return {
+    fetch: given.fetch ?? realSeams.fetch,
+    storage: given.storage ?? realSeams.storage,
+    now: given.now ?? realSeams.now,
+    ticks: given.ticks ?? realSeams.ticks,
+    random: given.random ?? realSeams.random,
+    verify: given.verify ?? realSeams.verify,
+    device: given.device ?? realSeams.device
+  };
+}
 
 /**
  * Fills every transport member and every seam the config left out from the defaults, and clamps a
  * transport number above the protocol limit down to it. The plugin reads `transport` and `seams`
- * only through it.
+ * only through it. Never throws: a config it cannot read gives the defaults.
  *
- * @param _config - The plugin's config after the shallow merge.
- * @throws {Error} Always, until build stage 3.
+ * @param config - The plugin's config after the shallow merge.
+ * @returns The transport and the seams.
+ * @example
+ * settings({ ...config, transport: { dev: "log" } }).transport.records; // 300
  */
-export function settings(_config: Readonly<Config>): Settings {
-  throw new Error("not implemented");
+export function settings(config: Readonly<Config>): Settings {
+  try {
+    return { transport: transportOf(config.transport ?? {}), seams: seamsOf(config.seams ?? {}) };
+  } catch {
+    return { transport: { ...defaultTransport }, seams: realSeams };
+  }
+}
+
+/**
+ * Seams that work without the page: memory storage, the system clocks, random ids, a network that
+ * is never reached and a check that answers `false`. The base `chaos` breaks one way.
+ *
+ * @returns The seams.
+ */
+function inertSeams(): Seams {
+  const memory = new Map<string, string>();
+  return {
+    fetch: () => Promise.reject(new TypeError("chaos: the network is not reached")),
+    storage: {
+      // oxlint-disable-next-line unicorn/no-null -- the seam answers as localStorage does
+      get: key => memory.get(key) ?? null,
+      set: (key, value) => {
+        memory.set(key, value);
+      },
+      remove: key => {
+        memory.delete(key);
+      }
+    },
+    now: () => Date.now(),
+    ticks: realSeams.ticks,
+    random: realSeams.random,
+    verify: () => Promise.resolve(false),
+    // oxlint-disable-next-line unicorn/no-null -- `device` and `ramGb` are `null` where unknown
+    device: () => ({ platform: "web", os: "", device: null, ramGb: null, locale: "", region: "" })
+  };
+}
+
+/**
+ * Throws the error of `chaos("throws")`.
+ *
+ * @throws {Error} Always.
+ */
+function fail(): never {
+  throw new Error("chaos: the seam throws");
+}
+
+/**
+ * Seams in which every call throws.
+ *
+ * @returns The seams.
+ */
+function throwingSeams(): Seams {
+  return {
+    fetch: fail,
+    storage: { get: fail, set: fail, remove: fail },
+    now: fail,
+    ticks: fail,
+    random: fail,
+    verify: fail,
+    device: fail
+  };
+}
+
+/**
+ * A promise that never settles: the network of `chaos("stalls")`.
+ *
+ * @returns The promise.
+ */
+function never(): Promise<never> {
+  return new Promise<never>(() => {
+    // never settles
+  });
+}
+
+/**
+ * The storage `set` of `chaos("full")`: always a quota error.
+ *
+ * @throws {Error} Always, named `QuotaExceededError`.
+ */
+function quota(): void {
+  throw Object.assign(new Error("chaos: the storage is full"), { name: "QuotaExceededError" });
+}
+
+/** The storage `remove` of `chaos("full")`: does nothing. */
+function nothing(): void {
+  // nothing to remove
 }
 
 /**
  * Seams in which every member fails in one way: `"throws"` (every call throws), `"stalls"`
  * (`fetch` and `verify` never settle), `"full"` (storage `set` throws a quota error, `get` returns
- * garbage), `"jumps"` (`now` goes a year back and a year forward on alternate calls). The "everything
- * breaks" mode for the game's own tests: the game must play on unchanged.
+ * garbage), `"jumps"` (`now` goes a year back and a year forward on alternate calls). The members a
+ * kind does not break work without the page and never reach the network. The "everything breaks"
+ * mode for the game's own tests: the game must play on unchanged.
  *
- * @param _kind - How the seams fail.
- * @throws {Error} Always, until build stage 3.
+ * @param kind - How the seams fail.
+ * @returns The failing seams.
  * @example
  * createApp({ plugins: [analyticsPlugin], pluginConfigs: { analytics: { project: "mm", seams: chaos("stalls") } } });
  */
-export function chaos(_kind: ChaosKind): Seams {
-  throw new Error("not implemented");
-}
-
-/**
- * The region subtag of a language tag, in capitals: exactly two letters, else `""`. A region is
- * never guessed from the language alone.
- *
- * @param _tag - A BCP 47 language tag, for example `navigator.language`.
- * @throws {Error} Always, until build stage 3.
- * @example
- * regionOf("zh-Hans-CN"); // "CN"
- */
-export function regionOf(_tag: string): string {
-  throw new Error("not implemented");
+export function chaos(kind: ChaosKind): Seams {
+  if (kind === "throws") return throwingSeams();
+  const base = inertSeams();
+  if (kind === "stalls") return { ...base, fetch: never, verify: never };
+  if (kind === "full") {
+    return { ...base, storage: { get: () => "\u0000{garbage", set: quota, remove: nothing } };
+  }
+  let back = false;
+  const now = () => {
+    back = !back;
+    return Date.now() + (back ? -yearMs : yearMs);
+  };
+  return { ...base, now };
 }

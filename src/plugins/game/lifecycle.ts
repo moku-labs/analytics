@@ -1,39 +1,113 @@
 /**
  * @file game plugin — the hooks and the lifecycle. `start` registers the effect handler, the log
- * sink, the window listeners and the frame callback, and reads the trail, the queue and the stored
- * `control`: all synchronous, no network call, nothing with `project: ""`. `stop` writes the end of
- * the session, packs, clears the trail, makes one last send nobody waits for and runs every disposer.
- *
- * Skeleton: hard rule 1 holds in every build state, so all three do nothing until build stage 3.
+ * sink, the window listeners and the frame callback, and reads the stored `control`, the pause and
+ * the queue: all synchronous, no network call, nothing with `project: ""`. The session starts when
+ * the save is loaded (`model:committed` `load`), so consent is read from the save. `stop` writes the
+ * end of the session, packs, clears the trail, makes one last send nobody waits for and runs every
+ * disposer. Every hook body runs through `guard`.
  */
+import { registerTrack } from "./effect";
+import { createDeviceLostHandler, createFlowErrorHandler } from "./errors/handlers";
+import { dispose } from "./guard/api";
+import { createKit, createScope } from "./kit";
+import { applyConsent, readConsent } from "./records/consent";
+import { createWatcher } from "./records/handlers";
+import { createLogSink } from "./records/sink";
 import type { GameContext, GameHooks, GameTeardownContext } from "./types";
 
 /**
- * Builds the hooks on the host's events: `flow:edge` (records), `flow:rest` (transport),
- * `flow:error` (errors), `lifecycle:changed` (sessions). Each handler is guarded.
+ * Builds the hooks on the host's events: `model:committed` (the session, the baselines, consent),
+ * `flow:edge` (economy, progress, consent, the trail), `flow:rest` (the first screen, the network),
+ * `flow:error` (errors) and `lifecycle:changed` (sessions, a lost GPU). Each handler is guarded and
+ * does nothing before `start` ran with a project.
  *
- * @param _ctx - The plugin context.
- * @returns The hook handlers; none in the skeleton.
+ * @param ctx - The plugin context.
+ * @returns The hook handlers.
  */
-export function createHooks(_ctx: GameContext): Partial<GameHooks> {
-  return {};
+export function createHooks(ctx: GameContext): GameHooks {
+  const scope = createScope(ctx);
+  const kit = createKit(scope);
+  const { state } = scope;
+  const watcher = createWatcher(scope, kit);
+  const lost = createDeviceLostHandler(scope, kit);
+  const wrap = kit.guard.wrap;
+
+  return {
+    "model:committed": wrap("committed", event => {
+      if (!state.started || event.cause === "edge") return;
+      watcher.sync();
+      if (event.cause === "load" && state.session === undefined) {
+        state.consent = readConsent(scope);
+        kit.sessions.begin();
+      } else {
+        applyConsent(scope, kit, readConsent(scope));
+      }
+    }),
+    "flow:edge": wrap("edge", event => {
+      if (!state.started) return;
+      applyConsent(scope, kit, readConsent(scope));
+      watcher.edge(event);
+      state.screen = event.next;
+      kit.perf.screen(event.next);
+      kit.sessions.touch();
+    }),
+    "flow:rest": wrap("rest", event => {
+      if (!state.started) return;
+      state.screen = event.path;
+      kit.perf.screen(event.path);
+      kit.sessions.rest();
+      kit.transport.rest();
+    }),
+    "flow:error": createFlowErrorHandler(scope, kit),
+    "lifecycle:changed": wrap("lifecycle", event => {
+      if (!state.started) return;
+      kit.sessions.changed(event);
+      lost(event);
+    })
+  };
 }
 
 /**
- * Starts the collector; see the file comment. Never throws.
+ * Starts the collector; see the file comment. Each step runs on its own through `guard`, so one
+ * that fails leaves the others. Never throws.
  *
- * @param _ctx - The plugin context.
+ * @param ctx - The plugin context.
  */
-export function start(_ctx: GameContext): void {
-  // nothing to register until build stage 3
+export function start(ctx: GameContext): void {
+  if (ctx.config.project === "") return;
+  const scope = createScope(ctx);
+  const kit = createKit(scope);
+  const { state } = scope;
+  state.started = true;
+  const steps: [string, () => unknown][] = [
+    ["load", kit.transport.load],
+    ["effect", () => registerTrack(scope, kit)],
+    ["sink", () => ctx.log.addSink(createLogSink(scope, kit))],
+    ["errors", kit.errors.listen],
+    ["perf", kit.perf.listen]
+  ];
+  for (const [name, step] of steps) {
+    kit.guard.wrap(name, () => {
+      const remover = step();
+      if (typeof remover === "function") state.disposers.push(remover as () => void);
+    })();
+  }
 }
 
 /**
  * Stops the collector with the teardown context; see the file comment. Never throws; silent, as the
  * teardown context has no log.
  *
- * @param _ctx - The teardown context.
+ * @param ctx - The teardown context.
  */
-export function stop(_ctx: GameTeardownContext): void {
-  // nothing to remove until build stage 3
+export function stop(ctx: GameTeardownContext): void {
+  const { state } = ctx;
+  if (!state.started) return;
+  const kit = createKit(createScope(ctx));
+  kit.guard.wrap("stop", () => {
+    kit.sessions.end("ok");
+    kit.transport.send();
+  })();
+  dispose(state);
+  state.started = false;
 }
