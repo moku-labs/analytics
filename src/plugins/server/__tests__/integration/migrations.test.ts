@@ -29,7 +29,7 @@ const sharedTables = ["audit", "budget_days", "projects", "schemas"];
 // Columns later contract versions added to an existing table; a table can exist and still miss one.
 const addedColumns: Record<string, string[]> = {
   packets: ["player", "install_week", "steps", "country"],
-  days: ["raw", "estimated", "players", "dist", "funnel"],
+  days: ["raw", "estimated", "players", "players_scale", "dist", "funnel"],
   issues: ["players"],
   issue_raw: ["players"],
   projects: ["limits", "retention"]

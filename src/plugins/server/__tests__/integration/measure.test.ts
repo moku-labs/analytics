@@ -1,5 +1,6 @@
 // A manual measurement, skipped by default: one hourly batch and one nightly chunk of each part
-// over a generated day of 50 000 packets with realistic facts, on local miniflare. Run with
+// over a generated day of 50 000 packets with realistic facts, on local miniflare (the players
+// count has no read measure yet, so it does one chunk of 10 000 packets). Run with
 // `env ROLLUP_MEASURE=1 bunx vitest run src/plugins/server/__tests__/integration/measure.test.ts`.
 // The numbers are local miniflare numbers, not Cloudflare's; they are printed, not asserted.
 import { describe, expect, it } from "vitest";
@@ -143,7 +144,7 @@ describe("rollup measurement (manual)", () => {
         countDistribution(database, night, { on: true, allowance })
       );
       await measure(test, "metric_players chunk", () =>
-        countPlayers(database, night, { on: true, allowance })
+        countPlayers(database, night, { on: true, playersRead: 100_000_000, allowance })
       );
       await measure(test, "funnel chunk", () =>
         countFunnel(database, night, { on: true, funnelRead: 100_000_000, allowance })

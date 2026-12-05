@@ -73,7 +73,7 @@ export type Night = {
   low: number;
   /** The highest packet id; 0 without packets. */
   high: number;
-  /** The cursors of the nightly counts: `funnel:read`, `dist:<day>`, `players:<day>`. */
+  /** The cursors of the nightly counts: `funnel:read`, `players:read`, `dist:<day>`, `players:<day>`. */
   cursors: Map<string, number | string>;
   /** Counts of D. */
   stats: NightStats;
@@ -283,10 +283,10 @@ const bound = Object.freeze({
  * "stepDown"). They are bounds, not counts: a part may write fewer.
  *
  * @param night - The night.
- * @param chunkPackets - Packets of one chunk.
+ * @param chunkPackets - Packets of one chunk of the players per cell.
  * @returns The needs.
  * @example
- * needsOf(night, 50_000); // { hourly: 28, folded: 22, detail: 28, dist: 13, players: 48, funnel: 0 }
+ * needsOf(night, 10_000); // { hourly: 28, folded: 22, detail: 28, dist: 13, players: 48, funnel: 0 }
  */
 export function needsOf(night: Night, chunkPackets: number): RunNeeds {
   const stats = night.stats;

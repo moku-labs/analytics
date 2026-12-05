@@ -94,7 +94,7 @@ export type ProjectRetention = {
  * The daily limits of a project, stored in its row (spec 02 "Config", spec 04).
  *
  * @example
- * const limits: ProjectLimits = { quarantineRows: 200, metricsRows: 20_000, receipts: 200, uniqueRows: 100_000, funnelRead: 1_000_000 };
+ * const limits: ProjectLimits = { quarantineRows: 200, metricsRows: 20_000, receipts: 200, uniqueRows: 100_000, funnelRead: 1_000_000, playersRead: 1_000_000 };
  */
 export type ProjectLimits = {
   /** Quarantine rows a day. */
@@ -107,6 +107,8 @@ export type ProjectLimits = {
   uniqueRows: number;
   /** Rows the nightly funnel count may read. */
   funnelRead: number;
+  /** Rows the nightly players-per-cell count may read (N39). */
+  playersRead: number;
 };
 
 /**

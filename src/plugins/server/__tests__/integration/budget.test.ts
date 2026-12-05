@@ -45,7 +45,8 @@ describe("budget", () => {
       metricsRows: 1000,
       receipts: 100,
       uniqueRows: 1,
-      funnelRead: 1
+      funnelRead: 1,
+      playersRead: 1
     };
     const day = {
       day: "2026-12-05",

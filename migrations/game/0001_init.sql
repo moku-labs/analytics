@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS days (
   raw TEXT,
   estimated INTEGER NOT NULL DEFAULT 0,
   players TEXT,
+  players_scale REAL,
   dist TEXT,
   funnel TEXT
 ) WITHOUT ROWID;

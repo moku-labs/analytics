@@ -80,8 +80,17 @@ describe("project:create", () => {
       metricsRows: 30_000,
       receipts: 300,
       uniqueRows: 1_000_000,
-      funnelRead: 1_000_000
+      funnelRead: 1_000_000,
+      playersRead: 1_000_000
     });
+  });
+
+  it("writes limits.playersRead", async () => {
+    const { io, calls } = fakeIo();
+    await createProject(input, io);
+    const limits = /'(\{"quarantineRows"[^']*)'/.exec(insertOf(calls))?.[1] ?? "{}";
+    const parsed: { playersRead?: number } = JSON.parse(limits);
+    expect(parsed.playersRead).toBe(1_000_000);
   });
 
   it("refuses a name the registry has for the stage and the eleventh database", async () => {

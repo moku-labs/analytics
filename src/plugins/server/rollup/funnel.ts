@@ -10,6 +10,7 @@
  */
 import { addDays, isoWeek } from "../calendar";
 import { funnelDays, maxFunnelChunks, runPackets } from "./bounds";
+import { measureOf, plannedOf, type ReadMeasure } from "./brake";
 import { type Allowance, type Night, spend } from "./night";
 import { counting, inChunk, rowsRead, setCursor, setStatus } from "./sql";
 
@@ -45,9 +46,6 @@ export type FunnelRun = {
 
 /** The packets the funnel reads and the weeks it counts. */
 type Window = { lo: number; hi: number; weeks: string[] };
-
-/** The read measure kept in the cursor `funnel:read`. */
-type Measure = { rows: number; packets: number };
 
 /** The cursor of the read measure. */
 const measureCursor = "funnel:read";
@@ -173,42 +171,6 @@ function finalStatements(
 }
 
 /**
- * The chunks tonight may run (`T`): one without a measure; else as many as the guess, the
- * measure scaled to tonight's window, keeps within `funnelRead`, at most `B` and 4.
- *
- * @param measure - The measure of an earlier night, or `undefined`.
- * @param packets - Tonight's window packets.
- * @param chunks - `B`.
- * @param funnelRead - `limits.funnelRead`.
- * @returns `T` and the guess of one chunk's reads.
- */
-function plannedOf(
-  measure: Measure | undefined,
-  packets: number,
-  chunks: number,
-  funnelRead: number
-): { planned: number; guess: number } {
-  if (!measure || measure.packets <= 0) return { planned: Math.min(1, chunks), guess: 0 };
-  const guess = (measure.rows * packets) / measure.packets;
-  const fitting = guess > 0 ? Math.floor(funnelRead / guess) : chunks;
-  return { planned: Math.min(fitting, chunks, maxFunnelChunks), guess };
-}
-
-/**
- * The measure stored in the cursor, or `undefined`.
- *
- * @param night - The night.
- * @returns The measure.
- */
-function measureOf(night: Night): Measure | undefined {
-  const stored = night.cursors.get(measureCursor);
-  if (typeof stored !== "string") return;
-  const parsed: Partial<Measure> = JSON.parse(stored);
-  if (typeof parsed.rows !== "number" || typeof parsed.packets !== "number") return;
-  return { rows: parsed.rows, packets: parsed.packets };
-}
-
-/**
  * Runs the chunks into `funnel_work` while the brake and the allowance allow, then the last batch.
  *
  * @param database - The game database.
@@ -271,7 +233,13 @@ export async function countFunnel(
   const window = windowOf(night);
   const packets = window.hi - window.lo;
   const chunks = Math.ceil(packets / (input.chunkPackets ?? runPackets));
-  const { planned, guess } = plannedOf(measureOf(night), packets, chunks, input.funnelRead);
+  const { planned, guess } = plannedOf(
+    measureOf(night, measureCursor),
+    packets,
+    chunks,
+    input.funnelRead,
+    maxFunnelChunks
+  );
   if (!input.on || (chunks > 0 && planned === 0) || input.allowance.left <= 0) {
     await database.batch([setStatus(database, night.day, "funnel", "allowance")]);
     return { chunks, done: 0 };
@@ -281,7 +249,7 @@ export async function countFunnel(
       ? await runWhole(database, night, window, input)
       : await runChunks(database, night, window, { chunks, planned, guess, input });
   if (result.done > 0) {
-    const measure: Measure = { rows: Math.ceil(result.read / result.done), packets };
+    const measure: ReadMeasure = { rows: Math.ceil(result.read / result.done), packets };
     await database.batch([setCursor(database, measureCursor, JSON.stringify(measure))]);
   }
   return { chunks, done: result.done };

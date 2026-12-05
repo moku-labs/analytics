@@ -7,7 +7,7 @@
 import { stepDown } from "../budget/api";
 import { addDays, dayOf } from "../calendar";
 import type { ProjectLimits } from "../types";
-import { runPackets } from "./bounds";
+import { playersPackets, runPackets } from "./bounds";
 import { writeDayCells } from "./cells";
 import { countDistribution } from "./dist";
 import { countFunnel } from "./funnel";
@@ -36,7 +36,8 @@ export type NightRun = {
  * @param database - The game database.
  * @param limits - The project's limits.
  * @param now - Server time, ms; D is the UTC day before.
- * @param chunkPackets - Packets of one chunk; `runPackets` but in tests.
+ * @param chunkPackets - Packets of one chunk of every part; in tests only. Without it the
+ * distributions and the funnel take `runPackets`, the players per cell `playersPackets`.
  * @returns What the night did.
  * @example
  * await dailyRun(database, row.limits, Date.now()); // { day: "2026-12-04", packets: 5, rows: 140 }
@@ -45,15 +46,21 @@ export async function dailyRun(
   database: D1Database,
   limits: ProjectLimits,
   now: number,
-  chunkPackets = runPackets
+  chunkPackets?: number
 ): Promise<NightRun> {
   const night = await readNight(database, addDays(dayOf(now), -1));
   const allowance: Allowance = { left: limits.metricsRows - usedOf(night), rows: 0 };
-  const plan = stepDown(allowance.left, needsOf(night, chunkPackets));
+  const playerChunk = chunkPackets ?? playersPackets;
+  const plan = stepDown(allowance.left, needsOf(night, playerChunk));
   if (allowance.left > 0) await writeDayCells(database, night, plan, allowance);
-  const parts = { allowance, chunkPackets };
+  const parts = { allowance, chunkPackets: chunkPackets ?? runPackets };
   await countDistribution(database, night, { ...parts, on: plan.dist });
-  await countPlayers(database, night, { ...parts, on: plan.players });
+  await countPlayers(database, night, {
+    allowance,
+    chunkPackets: playerChunk,
+    on: plan.players,
+    playersRead: limits.playersRead
+  });
   await countFunnel(database, night, { ...parts, on: plan.funnel, funnelRead: limits.funnelRead });
   const range = rangeOf(night, night.day);
   const packets = range ? range.next - range.first : 0;

@@ -1,30 +1,53 @@
 /**
- * @file Players per metric cell (spec 04 "Players per metric cell"): for the day D that ended,
- * `metric_players` gets the distinct players of each cell at four levels (version and platform,
- * the version alone, the platform alone, all) and, for a metric with a second key, the same four
- * with `k2` `'*'`. The day is cut by player hash into `B = ceil(packets / runPackets)` chunks, one
- * `batch()` each; chunks add up because their players are disjoint. `days.players` becomes
- * `full` only in the last chunk's batch. A run that stops between chunks leaves the cursor
- * `players:D`; the next run removes D's partial rows and closes D as `allowance` or `raw-cut`.
+ * @file Players per metric cell (spec 04 "Players per metric cell", as changed after the
+ * measurement of build stage 4): for the day D that ended, `metric_players` gets the distinct
+ * players of each cell at four levels (version and platform, the version alone, the platform
+ * alone, all) and, for a metric with a second key, the same four with `k2` `'*'`. The day is cut
+ * by player hash into `B = ceil(packets / playersPackets)` chunks, one `batch()` each; chunks add
+ * up because their players are disjoint. A read brake on `meta.rows_read` (`limits.playersRead`)
+ * lets the night run the chunks whose guessed reads fit, at most `B` and 20, one without a
+ * measure. All `B` done: `days.players` is `full`; fewer: `part` with `days.players_scale`
+ * `B / done`; none: `allowance`. The stored rows stay as counted. A run that fails between chunks
+ * leaves the cursor `players:D`; the next run removes D's partial rows and closes D as
+ * `allowance` or `raw-cut`.
  */
-import { maxChunks, runPackets } from "./bounds";
+import { maxChunks, playersPackets } from "./bounds";
+import { measureOf, plannedOf, type ReadMeasure } from "./brake";
 import { type Allowance, entryOf, type Night, rangeOf, spend, untried } from "./night";
-import { counting, dropCursor, inChunk, notPerPlayer, setCursor, setStatus } from "./sql";
+import { counting, dropCursor, inChunk, notPerPlayer, rowsRead, setCursor, setStatus } from "./sql";
 
 /**
  * How the nightly players per cell run.
  *
  * @example
- * const input: PlayersInput = { on: true, allowance: { left: 18_000, rows: 0 }, chunkPackets: 50_000 };
+ * const input: PlayersInput = { on: true, playersRead: 1_000_000, allowance: { left: 18_000, rows: 0 } };
  */
 export type PlayersInput = {
   /** `stepDown` keeps the player cells tonight. */
   on: boolean;
+  /** `limits.playersRead`: rows the night's count may read. */
+  playersRead: number;
   /** The night's allowance. */
   allowance: Allowance;
-  /** Packets of one chunk; `runPackets` but in tests. */
+  /** Packets of one chunk; `playersPackets` but in tests. */
   chunkPackets?: number;
 };
+
+/**
+ * What the players count did tonight for D.
+ *
+ * @example
+ * const run: PlayersRun = { chunks: 2, done: 1 };
+ */
+export type PlayersRun = {
+  /** `B`: D's chunks; 0 when D was not counted tonight. */
+  chunks: number;
+  /** The chunks counted. */
+  done: number;
+};
+
+/** The cursor of the read measure. */
+const measureCursor = "players:read";
 
 /**
  * The cursor of a day whose chunks are not all done.
@@ -57,15 +80,17 @@ function chunkCells(
 ): D1PreparedStatement {
   return database
     .prepare(
-      `WITH keyed AS (SELECT DISTINCT metric FROM metrics WHERE day = ?1 AND k2 <> ''),
-       cells AS (SELECT p.player, p.version, p.platform, p.sample,
-           f.value ->> 0 AS metric, f.value ->> 1 AS k1, f.value ->> 2 AS k2
-         FROM packets p, json_each(p.facts) f WHERE p.id >= ?2 AND p.id < ?3 AND ${inChunk}),
+      `WITH keyed AS MATERIALIZED (SELECT DISTINCT metric FROM metrics WHERE day = ?1 AND k2 <> ''),
+       finest AS MATERIALIZED (SELECT f.value ->> 0 AS metric, p.version, p.platform,
+           f.value ->> 1 AS k1, f.value ->> 2 AS k2, p.player, MAX(p.sample) AS sample
+         FROM packets p, json_each(p.facts) f
+         WHERE p.id >= ?2 AND p.id < ?3 AND ${inChunk} AND ${notPerPlayer("f.value ->> 0")}
+         GROUP BY 1, 2, 3, 4, 5, 6),
        levels(v, pl, k) AS (VALUES (0, 0, 0), (0, 1, 0), (1, 0, 0), (1, 1, 0), (0, 0, 1), (0, 1, 1), (1, 0, 1), (1, 1, 1)),
        spread AS (SELECT c.metric, IIF(l.v, '*', c.version) AS version, IIF(l.pl, '*', c.platform) AS platform,
            c.k1, IIF(l.k, '*', c.k2) AS k2, c.player, MAX(c.sample) AS sample
-         FROM cells c JOIN levels l ON l.k = 0 OR c.metric IN (SELECT metric FROM keyed)
-         WHERE ${notPerPlayer("c.metric")} GROUP BY 1, 2, 3, 4, 5, 6)
+         FROM finest c JOIN levels l ON l.k = 0 OR c.metric IN (SELECT metric FROM keyed)
+         GROUP BY 1, 2, 3, 4, 5, 6)
        INSERT INTO metric_players (day, metric, version, platform, k1, k2, players, behind)
        SELECT ?1, metric, version, platform, k1, k2, SUM(sample), COUNT(*) FROM spread
        WHERE true GROUP BY 2, 3, 4, 5, 6
@@ -76,7 +101,27 @@ function chunkCells(
 }
 
 /**
- * Removes the partial rows of a day a run stopped in, and closes it.
+ * Closes D after its last chunk done: `full` with scale 1 when all `B` were done, else `part`
+ * with scale `B / done`; the open cursor of D goes. Writes nothing that already holds.
+ *
+ * @param database - The game database.
+ * @param day - The day D.
+ * @param run - `B` and the chunks done.
+ * @returns The statements.
+ */
+function closeDay(database: D1Database, day: string, run: PlayersRun): D1PreparedStatement[] {
+  return [
+    database
+      .prepare(
+        "UPDATE days SET players = ?2, players_scale = ?3 WHERE day = ?1 AND (players IS NOT ?2 OR players_scale IS NOT ?3)"
+      )
+      .bind(day, run.done < run.chunks ? "part" : "full", run.chunks / run.done),
+    dropCursor(database, cursorOf(day))
+  ];
+}
+
+/**
+ * Removes the partial rows of a day a run failed in, and closes it.
  *
  * @param database - The game database.
  * @param night - The night.
@@ -97,73 +142,131 @@ async function dropPartial(database: D1Database, night: Night, day: string): Pro
  *
  * @param night - The night.
  * @param input - How the run goes.
- * @param chunks - D's number of chunks.
+ * @param planned - The chunks the brake allows tonight.
  * @returns `raw-cut`, `allowance` or `undefined`.
  */
-function refusalOf(night: Night, input: PlayersInput, chunks: number): string | undefined {
+function refusalOf(night: Night, input: PlayersInput, planned: number): string | undefined {
   const range = rangeOf(night, night.day);
   if (!range || range.first < night.low) return "raw-cut";
-  const fits = input.on && chunks <= maxChunks && input.allowance.left > 0;
+  const fits = input.on && planned > 0 && input.allowance.left > 0;
   return fits ? undefined : "allowance";
 }
 
 /**
- * Counts D's chunks while the allowance lasts; the last one closes D as `full`.
+ * Runs the planned chunks while the brake and the allowance allow: after each chunk its real
+ * `rows_read` is added, and the next chunk runs only when the sum and the larger of the guess
+ * and the last chunk's reads stay within `playersRead`. The planned last chunk closes D in its
+ * own batch; a chunk before it keeps the cursor `players:D`.
+ *
+ * @param database - The game database.
+ * @param night - The night.
+ * @param plan - `B`, the chunks planned, the guess and the input.
+ * @param plan.chunks - `B`.
+ * @param plan.planned - The chunks planned.
+ * @param plan.guess - The guess of one chunk's reads.
+ * @param plan.input - How the run goes.
+ * @returns The chunks done and the rows they read.
+ */
+async function runChunks(
+  database: D1Database,
+  night: Night,
+  plan: { chunks: number; planned: number; guess: number; input: PlayersInput }
+): Promise<{ done: number; read: number }> {
+  const { chunks, planned, input } = plan;
+  const day = night.day;
+  const range = rangeOf(night, day) ?? { first: 0, next: 0 };
+  let read = 0;
+  let next = plan.guess;
+  let done = 0;
+  while (
+    done < planned &&
+    (done === 0 || (input.allowance.left > 0 && read + next <= input.playersRead))
+  ) {
+    const marks =
+      done === planned - 1
+        ? closeDay(database, day, { chunks, done: planned })
+        : [setCursor(database, cursorOf(day), done)];
+    const upsert = counting(database, [
+      chunkCells(database, day, range, { index: done, of: chunks })
+    ]);
+    const results = await database.batch([...upsert, ...marks]);
+    spend(input.allowance, results);
+    const chunkRead = rowsRead(results);
+    read += chunkRead;
+    next = Math.max(next, chunkRead);
+    done += 1;
+  }
+  if (done < planned) await database.batch(closeDay(database, day, { chunks, done }));
+  return { done, read };
+}
+
+/**
+ * Counts D within the brake and the allowance, then keeps the rows one chunk read for the next
+ * night (written only when it changed).
  *
  * @param database - The game database.
  * @param night - The night.
  * @param input - How the run goes.
- * @returns Resolves when done or stopped.
+ * @returns `B` and the chunks done.
  */
-async function countDay(database: D1Database, night: Night, input: PlayersInput): Promise<void> {
+async function countDay(
+  database: D1Database,
+  night: Night,
+  input: PlayersInput
+): Promise<PlayersRun> {
   const day = night.day;
   const range = rangeOf(night, day) ?? { first: 0, next: 0 };
-  const chunks = Math.max(
-    1,
-    Math.ceil((range.next - range.first) / (input.chunkPackets ?? runPackets))
+  const packets = range.next - range.first;
+  const chunks = Math.max(1, Math.ceil(packets / (input.chunkPackets ?? playersPackets)));
+  const { planned, guess } = plannedOf(
+    measureOf(night, measureCursor),
+    packets,
+    chunks,
+    input.playersRead,
+    maxChunks
   );
-  const refusal = refusalOf(night, input, chunks);
+  const refusal = refusalOf(night, input, planned);
   if (refusal) {
     await database.batch([setStatus(database, day, "players", refusal)]);
-    return;
+    return { chunks, done: 0 };
   }
-  for (let index = 0; index < chunks; index += 1) {
-    if (input.allowance.left <= 0) return;
-    const last = index === chunks - 1;
-    const marks = last
-      ? [dropCursor(database, cursorOf(day)), setStatus(database, day, "players", "full")]
-      : [setCursor(database, cursorOf(day), index)];
-    const upsert = counting(database, [chunkCells(database, day, range, { index, of: chunks })]);
-    spend(input.allowance, await database.batch([...upsert, ...marks]));
-  }
+  const { done, read } = await runChunks(database, night, { chunks, planned, guess, input });
+  const measure: ReadMeasure = { rows: Math.ceil(read / done), packets };
+  await database.batch([setCursor(database, measureCursor, JSON.stringify(measure))]);
+  return { chunks, done };
 }
 
 /**
- * The nightly players per cell: closes every day a run stopped in, and as `allowance` every
+ * The nightly players per cell: closes every day a run failed in, and as `allowance` every
  * earlier day a failed night never reached, then counts D when it has packets and was not tried
  * yet.
  *
  * @param database - The game database.
  * @param night - The night.
  * @param input - How the run goes.
- * @returns Resolves when done or stopped; a failed batch rejects and leaves the cursor.
+ * @returns `B` of D and the chunks done; both 0 when D was not counted tonight. A failed batch
+ * rejects and leaves the cursor.
  * @example
- * await countPlayers(database, night, { on: plan.players, allowance });
+ * await countPlayers(database, night, { on: plan.players, playersRead: row.limits.playersRead, allowance });
  */
 export async function countPlayers(
   database: D1Database,
   night: Night,
   input: PlayersInput
-): Promise<void> {
+): Promise<PlayersRun> {
   const prefix = cursorOf("");
   for (const name of night.cursors.keys()) {
-    if (name.startsWith(prefix)) await dropPartial(database, night, name.slice(prefix.length));
+    if (name.startsWith(prefix) && name !== measureCursor) {
+      await dropPartial(database, night, name.slice(prefix.length));
+    }
   }
   const missed = untried(night, "players", cursorOf);
   if (missed.length > 0) {
     await database.batch(missed.map(day => setStatus(database, day, "players", "allowance")));
   }
   const entry = entryOf(night, night.day);
-  if (!entry || entry.players !== null || night.cursors.has(cursorOf(night.day))) return;
-  await countDay(database, night, input);
+  if (!entry || entry.players !== null || night.cursors.has(cursorOf(night.day))) {
+    return { chunks: 0, done: 0 };
+  }
+  return countDay(database, night, input);
 }
