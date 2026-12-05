@@ -3,18 +3,22 @@
  * stage 1). Formats the rows of `fieldsOf`; node-free.
  */
 import type { Schema } from "../protocol";
+import { fieldsOf } from "../protocol";
 import type { CliIo } from "./types";
 
 /**
- * Prints one line per row of `fieldsOf(schema)`.
+ * Prints one line per row of `fieldsOf(schema)`: `where.field`, the kind and the note, separated
+ * by tabs, so the list pastes into a spreadsheet.
  *
- * @param _input - The input of the command.
- * @param _input.schema - The schema whose fields are listed.
- * @param _io - The seam; only `print` is used.
- * @throws {Error} Always, until build stage 1.
+ * @param input - The input of the command.
+ * @param input.schema - The schema whose fields are listed.
+ * @param io - The seam; only `print` is used.
  * @example
- * printFields({ schema: defineSchema({ version: "1-0-0" }) }, { print: line => lines.push(line) });
+ * const lines: string[] = [];
+ * printFields({ schema }, { print: line => lines.push(line) }); // lines[0]: "packet.packet\ttext\t…"
  */
-export function printFields(_input: { schema: Schema }, _io: Pick<CliIo, "print">): void {
-  throw new Error("not implemented");
+export function printFields(input: { schema: Schema }, io: Pick<CliIo, "print">): void {
+  for (const row of fieldsOf(input.schema)) {
+    io.print(`${row.where}.${row.field}\t${row.kind}\t${row.note}`);
+  }
 }

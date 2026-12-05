@@ -1,32 +1,37 @@
 /**
  * @file Sampling by player and the crash statuses (spec 04).
  */
+import { sha256, utf8 } from "./sign";
+
+const crashStatuses: ReadonlySet<unknown> = new Set(["crashed", "abnormal"]);
 
 /**
  * Whether a player is kept at a sampling of one in `n`: `true` when `n <= 1`; else the first four
  * bytes of `sha256(utf8(player))`, read as a big-endian unsigned integer, are below
- * `Math.floor(2 ** 32 / n)`. The players kept at 1 in 5 are inside those kept at 1 in 2. Never
- * throws.
+ * `Math.floor(2 ** 32 / n)`. So the players kept at 1 in 5 are inside those kept at 1 in 2.
+ * Anything but a number `n` keeps the player.
  *
- * @param _player - The player id.
- * @param _n - Keep one player of `n`.
- * @throws {Error} Always, until build stage 1.
+ * @param player - The player id.
+ * @param n - Keep one player of `n`.
+ * @returns Whether the player is kept.
  * @example
- * keptAt("Qm3x0c1bq7yJfT2aV9dKzA", 1); // true
+ * const kept = keptAt(player, control.sample); // the game samples by player at a session start
  */
-export function keptAt(_player: string, _n: number): boolean {
-  throw new Error("not implemented");
+export function keptAt(player: string, n: number): boolean {
+  if (typeof n !== "number" || !(n > 1)) return true;
+  const digest = new DataView(sha256(utf8(player)).buffer);
+  return digest.getUint32(0) < Math.floor(2 ** 32 / n);
 }
 
 /**
- * Whether a `session.end` status counts as a crash: `crashed` and `abnormal` (open decision O7 adds
- * or leaves out `unhandled` here, and only here).
+ * Whether a `session.end` status counts as a crash: `crashed` and `abnormal`. Open decision O7
+ * adds or leaves out `unhandled` here, and only here: the server's crash-free numbers use it too.
  *
- * @param _status - The status of a `session.end` record.
- * @throws {Error} Always, until build stage 1.
+ * @param status - The status of a `session.end` record.
+ * @returns Whether it is a crash.
  * @example
- * isCrash("abnormal"); // true
+ * const flags = { crashed: ends.some(end => isCrash(end.a.status)), paid };
  */
-export function isCrash(_status: string): boolean {
-  throw new Error("not implemented");
+export function isCrash(status: string): boolean {
+  return crashStatuses.has(status);
 }

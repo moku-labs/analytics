@@ -245,7 +245,8 @@ export type FamilyFields = Readonly<Record<string, FamilyKind>>;
 /**
  * A schema: the frozen input plus derived data. `names` is every record name the schema allows,
  * families included; `places` the values of `where` plus `"other"`; `fields` the field table per
- * record name used by `checkPacket`. Plain JSON-serialisable data.
+ * record name used by `checkPacket`; `problems` what `defineSchema` left out. Plain
+ * JSON-serialisable data.
  *
  * @example
  * const schema: Schema = defineSchema({ version: "1-0-0", offers: ["starter"] });
@@ -257,6 +258,8 @@ export type Schema<S extends SchemaInput = SchemaInput> = Readonly<S> & {
   readonly places: readonly string[];
   /** Record name -> its fields and kinds. */
   readonly fields: Readonly<Record<string, FamilyFields>>;
+  /** The entries of the input that were left out, as lines for a person; empty when clean. */
+  readonly problems: readonly string[];
 };
 
 /**
@@ -274,7 +277,7 @@ export type SchemaData = SchemaInput;
  * const row: FieldRow = { where: "player", field: "id", kind: "identifier", note: "random, rotates every 13 months" };
  */
 export type FieldRow = {
-  /** `"from"`, `"session"`, `"player"`, or a record name. */
+  /** `"packet"` (the envelope), `"from"`, `"player"`, `"session"`, `"record"`, or a record name. */
   where: string;
   /** The field. */
   field: string;

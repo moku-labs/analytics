@@ -1,0 +1,275 @@
+import { describe, expect, it } from "vitest";
+import { factsOf } from "../../facts";
+import { keptAt } from "../../sample";
+import { base64url, sha256, utf8 } from "../../sign";
+import type { CheckResult, FieldValue, PacketRecord, Switches } from "../../types";
+import { checkPacket, defaultSwitches, isPacket } from "../../validate";
+import { packetOf, rawPacketOf, record, schema } from "./fixtures";
+
+const spend = (a: Record<string, FieldValue>): PacketRecord =>
+  record("economy.spend", { currency: "crystals", sum: 25, where: "shop.deal", ...a });
+
+const okOf = (result: CheckResult) => {
+  if (result.verdict !== "ok") throw new Error(`expected ok, got ${JSON.stringify(result)}`);
+  return result;
+};
+
+describe("checkPacket: each of the nine steps", () => {
+  // Catches a server that parses and stores a body that is not a packet at all.
+  it("1: a value that is not a packet is refused", () => {
+    expect(checkPacket({ packet: "p-1" }, schema, defaultSwitches)).toEqual({
+      verdict: "refuse",
+      reason: "not-a-packet"
+    });
+  });
+
+  // Catches a cap off by one: 300 records are a full packet, 301 are not allowed.
+  it("2: 301 records are over-cap, 300 pass", () => {
+    const many = Array.from({ length: 301 }, () => record("session.background"));
+    expect(checkPacket(packetOf(many), schema, defaultSwitches)).toMatchObject({
+      verdict: "quarantine",
+      reason: "over-cap"
+    });
+    expect(checkPacket(packetOf(many.slice(1)), schema, defaultSwitches).verdict).toBe("ok");
+  });
+
+  // Catches a packet of a version the project never registered being checked against nothing.
+  it("3: a schema the project does not know is unknown-schema, with the version in detail", () => {
+    expect(checkPacket(packetOf([]), undefined, defaultSwitches)).toEqual({
+      verdict: "quarantine",
+      reason: "unknown-schema",
+      detail: "1-0-0"
+    });
+  });
+
+  // Catches a record missing a field, and a `by` that carries free text into storage.
+  it("4: a record without t, or with a by that is not an identifier, is malformed", () => {
+    const withoutT = { name: "session.background", sev: "info", by: "app", a: {} };
+    const freeBy = { ...record("session.background"), by: "my name is Anna" };
+    for (const bad of [withoutT, freeBy]) {
+      expect(checkPacket(rawPacketOf([bad]), schema, defaultSwitches)).toMatchObject({
+        verdict: "quarantine",
+        reason: "malformed"
+      });
+    }
+  });
+
+  // Catches a name outside the schema slipping through with the default switch.
+  it("5: an unknown name ends the pass with the name in detail", () => {
+    expect(checkPacket(packetOf([record("game.nope")]), schema, defaultSwitches)).toEqual({
+      verdict: "quarantine",
+      reason: "unknown-name",
+      detail: "game.nope"
+    });
+  });
+
+  // Catches a field the schema does not know, and a field of the wrong type, being stored.
+  it("6: an unknown field and a known field of the wrong type end the pass", () => {
+    const quarantineFields: Switches = { ...defaultSwitches, unknownField: "quarantine" };
+    expect(checkPacket(packetOf([spend({ color: 3 })]), schema, quarantineFields)).toEqual({
+      verdict: "quarantine",
+      reason: "unknown-field",
+      detail: "economy.spend.color"
+    });
+    expect(checkPacket(packetOf([spend({ sum: "25" })]), schema, defaultSwitches)).toEqual({
+      verdict: "quarantine",
+      reason: "wrong-type",
+      detail: "economy.spend.sum"
+    });
+  });
+
+  // The privacy rule: catches text typed by a person passing as a list value, and text from code
+  // refused instead of cut.
+  it("7: a string no list allows is a wrong type, and text from code is cut, never refused", () => {
+    const freeText = record("game.album.packOpened", { rarity: "hello from Anna" });
+    expect(checkPacket(packetOf([freeText]), schema, defaultSwitches)).toMatchObject({
+      verdict: "quarantine",
+      reason: "wrong-type",
+      detail: "game.album.packOpened.rarity"
+    });
+
+    const long = record("error.exception", {
+      type: "T".repeat(200),
+      message: "m".repeat(400),
+      stack: "s".repeat(5000)
+    });
+    const a = okOf(checkPacket(packetOf([long]), schema, defaultSwitches)).packet.records[0]?.a;
+    expect(a).toMatchObject({
+      type: "T".repeat(120),
+      message: "m".repeat(300),
+      stack: "s".repeat(2000)
+    });
+  });
+
+  // Catches a trail that carries a bad record into storage, and a bad trail record that throws
+  // the whole error away.
+  it("8: a bad record inside a trail is dropped from the trail, and the trail keeps 50", () => {
+    const good = record("session.resume");
+    const nested = record("error.flow", { trail: [good] });
+    const trail = [good, { name: "session.resume" }, record("game.nope"), nested];
+    const error = { ...record("error.exception", { type: "TypeError" }), a: { trail } };
+    const kept = okOf(checkPacket(rawPacketOf([error]), schema, defaultSwitches));
+    expect(kept.packet.records[0]?.a.trail).toEqual([good, record("error.flow")]);
+
+    const sixty = Array.from({ length: 60 }, (_, index) => record("session.resume", {}, index));
+    const cut = okOf(
+      checkPacket(packetOf([record("error.flow", { trail: sixty })]), schema, defaultSwitches)
+    );
+    expect(cut.packet.records[0]?.a.trail).toEqual(sixty.slice(10));
+  });
+
+  // Catches facts computed from the raw body instead of the cleaned packet, and envelope keys the
+  // contract does not list travelling into storage.
+  it("9: the cleaned packet goes to factsOf, without keys the contract does not list", () => {
+    const raw = rawPacketOf([spend({ color: 3 })]);
+    raw.note = "free text";
+    (raw.from as Record<string, unknown>).email = "a@b.c";
+    const result = okOf(checkPacket(raw, schema, defaultSwitches));
+    expect(result.packet).not.toHaveProperty("note");
+    expect(result.packet.from).not.toHaveProperty("email");
+    expect(result.packet.records[0]?.a).not.toHaveProperty("color");
+    const expected = factsOf(result.packet, schema);
+    expect(result.facts).toEqual(expected.facts);
+    expect(result.facts).toContainEqual(["economy.spend", "crystals", "shop.deal", 1, 25]);
+  });
+});
+
+describe("checkPacket: the three switches in each position", () => {
+  const unknownName = packetOf([record("game.nope", { x: 1 }), record("session.resume")]);
+  const unknownField = packetOf([spend({ color: 3, label: "blue" })]);
+  const wrongType = packetOf([spend({ sum: "25" })]);
+
+  // Catches a switch position that does the work of another one, or a counter that is not
+  // moved.
+  it.each([
+    [
+      "unknownName",
+      "accept",
+      unknownName,
+      { droppedRecords: 0, droppedFields: 0, records: 2, a: {} }
+    ],
+    ["unknownName", "drop-field", unknownName, { droppedRecords: 1, droppedFields: 0, records: 1 }],
+    [
+      "unknownField",
+      "accept",
+      unknownField,
+      { droppedFields: 1, records: 1, a: { color: 3, sum: 25 } }
+    ],
+    ["unknownField", "drop-field", unknownField, { droppedFields: 2, records: 1, a: { sum: 25 } }],
+    ["wrongType", "accept", wrongType, { droppedFields: 1, records: 1, a: {} }],
+    ["wrongType", "drop-field", wrongType, { droppedFields: 1, records: 1, a: {} }]
+  ] as const)("%s %s", (key, position, packet, expected) => {
+    const result = okOf(checkPacket(packet, schema, { ...defaultSwitches, [key]: position }));
+    expect(result.droppedFields).toBe(expected.droppedFields);
+    expect(result.packet.records).toHaveLength(expected.records);
+    if ("droppedRecords" in expected) expect(result.droppedRecords).toBe(expected.droppedRecords);
+    if ("a" in expected) {
+      const a = result.packet.records[0]?.a ?? {};
+      for (const field of ["color", "label", "sum", "x"]) {
+        expect(a[field], field).toEqual((expected.a as Record<string, unknown>)[field]);
+      }
+    }
+  });
+
+  it.each([
+    ["unknownName", unknownName, "unknown-name", "game.nope"],
+    ["unknownField", unknownField, "unknown-field", "economy.spend.color"],
+    ["wrongType", wrongType, "wrong-type", "economy.spend.sum"]
+  ] as const)("%s quarantine", (key, packet, reason, detail) => {
+    const switches: Switches = {
+      unknownName: "drop-field",
+      unknownField: "drop-field",
+      wrongType: "drop-field",
+      [key]: "quarantine"
+    };
+    expect(checkPacket(packet, schema, switches)).toEqual({
+      verdict: "quarantine",
+      reason,
+      detail
+    });
+  });
+});
+
+describe("checkPacket: a 21-character player id is not-a-packet", () => {
+  // Catches a player id check that takes any string, or a player block with extra keys.
+  it("refuses a 21-character id, a bad character and an extra key in player", () => {
+    for (const player of [
+      { id: "Qm3x0c1bq7yJfT2aV9dKz" },
+      { id: "Qm3x0c1bq7yJfT2aV9dK+A" },
+      { id: "Qm3x0c1bq7yJfT2aV9dKzA", device: "x" }
+    ]) {
+      const raw = rawPacketOf();
+      raw.player = player;
+      expect(checkPacket(raw, schema, defaultSwitches).verdict, JSON.stringify(player)).toBe(
+        "refuse"
+      );
+    }
+    expect(checkPacket(rawPacketOf(), schema, defaultSwitches).verdict).toBe("ok");
+  });
+});
+
+describe("checkPacket: a sample the id does not match is quarantined", () => {
+  const ids = Array.from({ length: 50 }, (_, index) =>
+    base64url(sha256(utf8(`id ${index}`))).slice(0, 22)
+  );
+
+  // Catches a packet that claims a sampling its player was not kept at, which would multiply
+  // its counts by 5.
+  it("quarantines sample 5 for an id keptAt rejects, and accepts one it keeps", () => {
+    const rejected = ids.find(id => !keptAt(id, 5)) ?? "";
+    const kept = ids.find(id => keptAt(id, 5)) ?? "";
+    const session = { id: "s-1", sample: 5 };
+    expect(
+      checkPacket(packetOf([], { player: { id: rejected }, session }), schema, defaultSwitches)
+    ).toEqual({
+      verdict: "quarantine",
+      reason: "malformed",
+      detail: "sample"
+    });
+    expect(
+      checkPacket(packetOf([], { player: { id: kept }, session }), schema, defaultSwitches).verdict
+    ).toBe("ok");
+  });
+});
+
+describe("flags: a crashed end and a purchase", () => {
+  // Catches a crash or a payment not marked on the player's day, and a flag set by the wrong
+  // record.
+  it.each([
+    [[record("session.end", { status: "crashed" })], { crashed: true, paid: false }],
+    [[record("session.end", { status: "abnormal" })], { crashed: true, paid: false }],
+    [[record("purchase.done", { product: "pack.small" })], { crashed: false, paid: true }],
+    [
+      [
+        record("session.end", { status: "unhandled" }),
+        record("purchase.started", { product: "pack.small" })
+      ],
+      { crashed: false, paid: false }
+    ]
+  ])("case %#", (records, flags) => {
+    expect(okOf(checkPacket(packetOf(records), schema, defaultSwitches)).flags).toEqual(flags);
+  });
+});
+
+describe("isPacket: a three-letter region is not-a-packet", () => {
+  // Catches a region check that takes any text: a region is two capital letters or nothing.
+  it.each([
+    ["UA", true],
+    ["", true],
+    ["UAH", false],
+    ["ua", false]
+  ])("region %j", (region, expected) => {
+    const raw = rawPacketOf();
+    (raw.from as Record<string, unknown>).region = region;
+    expect(isPacket(raw)).toBe(expected);
+  });
+
+  // The privacy rule for the envelope: catches a junk or free-text version multiplying rows.
+  it("refuses a 65-character version and a version with a character outside the alphabet", () => {
+    for (const version of ["1".repeat(65), "1.0 <script>"]) {
+      const raw = rawPacketOf();
+      (raw.from as Record<string, unknown>).version = version;
+      expect(isPacket(raw), version).toBe(false);
+    }
+  });
+});
