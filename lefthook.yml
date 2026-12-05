@@ -1,0 +1,15 @@
+pre-commit:
+  skip:
+    - run: test ! -d node_modules
+  jobs:
+    - name: build-and-validate
+      run: bun run build && bun run validate
+    - name: biome-format
+      glob: "*.{ts,js,mjs,cjs,json,jsonc}"
+      run: bunx biome check --write --no-errors-on-unmatched --files-ignore-unknown=true --colors=off {staged_files}
+      stage_fixed: true
+    - name: oxlint-check
+      glob: "*.{ts,js,mjs,cjs}"
+      run: bunx oxlint --no-error-on-unmatched-pattern {staged_files}
+    - name: test-all
+      run: bun run test:unit && bun run test:integration

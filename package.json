@@ -1,0 +1,80 @@
+{
+  "name": "@moku-labs/analytics",
+  "version": "0.0.0",
+  "description": "Moku Analytics: anonymous telemetry, errors, sessions, logs, a server clock and purchase-receipt checks for games on @moku-labs/game, with a Cloudflare server plugin for @moku-labs/worker.",
+  "keywords": [
+    "moku",
+    "analytics",
+    "telemetry",
+    "errors",
+    "sessions",
+    "game",
+    "cloudflare",
+    "plugin",
+    "typescript"
+  ],
+  "homepage": "https://github.com/moku-labs/analytics#readme",
+  "bugs": {
+    "url": "https://github.com/moku-labs/analytics/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/moku-labs/analytics.git"
+  },
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=24.0.0",
+    "bun": ">=1.4.3"
+  },
+  "scripts": {
+    "lint": "biome check . && oxlint",
+    "lint:fix": "biome check --write . && oxlint --fix",
+    "format": "biome format --write .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
+    "test:coverage": "vitest run --project unit --project integration --coverage",
+    "build": "tsdown",
+    "validate": "publint && attw --pack . --profile node16",
+    "release:setup": "moku-release setup",
+    "release:doctor": "moku-release doctor",
+    "release": "moku-release"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "0.18.3",
+    "@arethetypeswrong/core": "0.18.3",
+    "@biomejs/biome": "2.4.16",
+    "@moku-labs/ci": "1.5.12",
+    "@types/bun": "1.4.2",
+    "@vitest/coverage-istanbul": "4.0.18",
+    "eslint-plugin-jsdoc": "65.1.0",
+    "eslint-plugin-unicorn": "63.0.0",
+    "lefthook": "2.1.1",
+    "oxlint": "1.86.0",
+    "publint": "0.3.21",
+    "tsdown": "0.23.0",
+    "typescript": "7.0.2",
+    "vitest": "4.0.18"
+  }
+}
