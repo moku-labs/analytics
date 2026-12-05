@@ -3,6 +3,7 @@
  * shapes the read API takes and answers (spec 02 "Config", "State", "API", as changed by spec 04;
  * contract 03 as changed by 07 to 09). Plain types; no runtime code.
  */
+import type { EnvApi, LogApi } from "@moku-labs/common";
 import type { Server, WorkerEnv, WorkerPluginCtx } from "@moku-labs/worker";
 import type {
   Packet,
@@ -201,10 +202,17 @@ export type State = {
   pending: Map<string, Record<string, number>>;
   /** Rows `players.unique` read today per project in this isolate (spec 04). */
   uniqueRead: Map<string, { day: string; rows: number }>;
+  /** Quarantine rows this isolate wrote today per project, held under `limits.quarantineRows`. */
+  quarantine: Map<string, { day: string; rows: number }>;
+  /** The warnings already logged once in this isolate (no shared database, no time key, …). */
+  warned: Set<string>;
+  /** The last `received_at` this isolate gave; each request gets a later one (see `receivedAt`). */
+  lastReceived: number;
 };
 
 /**
- * The context every module factory takes: the worker plugin context with `require` and `has`.
+ * The context every module factory takes: the worker plugin context with `require` and `has`,
+ * and the `log` and `env` core plugins the worker framework puts on every plugin's context.
  *
  * @example
  * const database = ctx.require(d1Plugin).use(ctx.config.shared);
@@ -214,6 +222,10 @@ export type ServerContext = WorkerPluginCtx<Config, State> & {
   require: Server.RequireFn;
   /** Whether an optional plugin (`storage`) is in the app. */
   has: (name: string) => boolean;
+  /** The worker app's log; never given a packet body, an address or a player id. */
+  log: LogApi;
+  /** The worker app's resolved environment, for the secrets (`ANALYTICS_TIME_KEY`). */
+  env: EnvApi;
 };
 
 /**

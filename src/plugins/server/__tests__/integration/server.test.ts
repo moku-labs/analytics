@@ -20,9 +20,6 @@ describe("server plugin in a worker app", () => {
     expectTypeOf<ReturnType<typeof consoleApp>["analytics"]>().toEqualTypeOf<Api>();
   });
 
-  it.todo("row accounting on a local D1: 2 rows a packet, 0 for a repeat or a refusal (stage 2)");
-  it.todo("each refusal of contract 02 with its code, in order (stage 2)");
-  it.todo("a D1 that throws answers 200 counted and the handler does not throw (stage 2)");
   it.todo("rollup.hourly twice over the same packets changes the metrics once (stage 4)");
   it.todo("every read route answers its shape, checks the role and writes an audit row (stage 6)");
 });

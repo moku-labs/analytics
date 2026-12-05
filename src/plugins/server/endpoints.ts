@@ -2,9 +2,10 @@
  * @file The endpoint lists the console spreads into its server table, and the cron strings
  * (contract 06). A route exists only once its module is built: stage 2 adds ingest, time and the
  * daily cron; 4 the hourly cron and the first read routes; 5 source maps; 6 the rest of read; 7
- * receipts. In the skeleton every list is empty.
+ * receipts. A list holds only the routes built so far.
  */
-import type { GuardedEndpointFactory, Server } from "@moku-labs/worker";
+import { endpoint, type GuardedEndpointFactory, type Server } from "@moku-labs/worker";
+import { analyticsPlugin } from "./index";
 import type { Actor } from "./types";
 
 /**
@@ -26,7 +27,14 @@ export const crons: readonly ["17 * * * *", "23 3 * * *"] = ["17 * * * *", "23 3
  * createApp({ pluginConfigs: { server: { endpoints: [...gameEndpoints()] } } });
  */
 export function gameEndpoints(): Server.Endpoint[] {
-  return [];
+  return [
+    endpoint("/v1/ingest/{project}").post(({ env, exec, request, require }) =>
+      require(analyticsPlugin).ingest.accept(env, exec, request)
+    ),
+    endpoint("/v1/time/{project}").get(({ env, request, require }) =>
+      require(analyticsPlugin).time.answer(env, request)
+    )
+  ];
 }
 
 /**
@@ -52,5 +60,9 @@ export function readEndpoints(
  * createApp({ pluginConfigs: { server: { endpoints: [...scheduledEndpoints()] } } });
  */
 export function scheduledEndpoints(): Server.Endpoint[] {
-  return [];
+  return [
+    endpoint(crons[1]).all(async ({ env, require }) =>
+      Response.json(await require(analyticsPlugin).rollup.daily(env))
+    )
+  ];
 }

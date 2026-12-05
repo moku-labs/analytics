@@ -3,6 +3,7 @@
  * stage 2). Each takes its inputs as an object and an `io` seam; a failure is a returned
  * `{ ok: false, error }`.
  */
+import { defaultSwitches } from "../protocol";
 import type {
   CliIo,
   CliResult,
@@ -11,8 +12,392 @@ import type {
   DeleteProjectInput,
   ListedProject,
   ListProjectsInput,
-  RegisterSchemaInput
+  RegisterSchemaInput,
+  Registry,
+  RegistryEntry
 } from "./types";
+
+/**
+ * Databases an account may hold on the Free plan (Cloudflare's D1 limits page). Each project costs
+ * one per stage, next to one shared database per stage.
+ *
+ * @example
+ * if (held + 1 > freePlanDatabases) return { ok: false, error: `the account holds ${held} databases` };
+ */
+export const freePlanDatabases = 10;
+
+/**
+ * `retention.maxBytes` per plan (N4): 80 % of the plan's database limit, 500 MB Free and 10 GB
+ * Paid.
+ *
+ * @example
+ * const retention = { hotDays: 30, months: 13, archive: false, maxBytes: planBytes.free, auditDays: 90 };
+ */
+export const planBytes = { free: 400_000_000, paid: 8_000_000_000 } as const;
+
+/**
+ * The migration files of the package, applied in this order: the game database's, then the
+ * shared one's.
+ *
+ * @example
+ * const path = `${migrationsFolder}/${migrationFiles.game[0]}`;
+ */
+export const migrationFiles = { game: ["game/0001_init.sql"], shared: ["shared/0001_init.sql"] };
+
+const migrationsFolder = "node_modules/@moku-labs/analytics/migrations";
+
+/** One step of `createProject`: what it is, for the failure message, and its work (`""` when done). */
+type Step = { what: string; run: () => Promise<string> };
+
+/** The values `createProject` makes; the build key is printed once and kept nowhere. */
+type Made = {
+  entry: RegistryEntry;
+  key: string;
+  buildKey: string;
+  buildKeyHash: string;
+  timeKey: string;
+  privateTimeKey: string | undefined;
+};
+
+/**
+ * Bytes as base64.
+ *
+ * @param bytes - The bytes.
+ * @returns Standard base64 with padding.
+ */
+function base64(bytes: Uint8Array): string {
+  return btoa(String.fromCodePoint(...bytes));
+}
+
+/**
+ * Bytes as base64url without padding.
+ *
+ * @param bytes - The bytes.
+ * @returns The text.
+ */
+function base64Url(bytes: Uint8Array): string {
+  return base64(bytes).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+/**
+ * Random bytes as base64url.
+ *
+ * @param length - Bytes of randomness.
+ * @returns The text.
+ */
+function randomText(length: number): string {
+  return base64Url(crypto.getRandomValues(new Uint8Array(length)));
+}
+
+/**
+ * The name of a resource in a stage, as `@moku-labs/worker` deploys it: the base name in
+ * `production`, else `<base>-<stage>`.
+ *
+ * @param base - The base name.
+ * @param stage - The deploy stage.
+ * @returns The stage's name.
+ */
+function stageName(base: string, stage: string): string {
+  return stage === "production" ? base : `${base}-${stage}`;
+}
+
+/**
+ * A text as an SQL literal.
+ *
+ * @param value - The text.
+ * @returns The quoted literal.
+ */
+function sqlText(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+/**
+ * The registry file, or an empty registry when there is none yet.
+ *
+ * @param io - The seam.
+ * @param path - The registry path.
+ * @returns The registry, or the reason it cannot be read.
+ */
+async function readRegistry(io: CliIo, path: string): Promise<Registry | string> {
+  let text: string;
+  try {
+    text = await io.read(path);
+  } catch {
+    return { projects: [], timeKeys: {} };
+  }
+  try {
+    const parsed = JSON.parse(text) as Partial<Registry>;
+    return { projects: parsed.projects ?? [], timeKeys: parsed.timeKeys ?? {} };
+  } catch {
+    return `${path} is not JSON`;
+  }
+}
+
+/**
+ * Refuses a new database past the Free plan's limit, from `wrangler d1 list --json`.
+ *
+ * @param io - The seam.
+ * @returns The reason, or `undefined` when there is room.
+ */
+async function databaseRoom(io: CliIo): Promise<string | undefined> {
+  const listed = await io.run("wrangler", ["d1", "list", "--json"]);
+  if (listed.code !== 0) return "wrangler d1 list failed";
+  const held = (JSON.parse(listed.stdout) as unknown[]).length;
+  if (held + 1 <= freePlanDatabases) return undefined;
+  return `the account holds ${held} databases; the Free plan allows ${freePlanDatabases}`;
+}
+
+/**
+ * The registry entry of a new project: a fresh id, the d1 key and binding from the name.
+ *
+ * @param name - The slug.
+ * @param registry - The registry, so the id is new.
+ * @returns The entry, with no stage yet.
+ */
+function newEntry(name: string, registry: Registry): RegistryEntry {
+  let project = randomText(6);
+  while (registry.projects.some(entry => entry.project === project)) project = randomText(6);
+  const database = name.replaceAll(/-(\w)/g, (_, letter: string) => letter.toUpperCase());
+  const binding = `DB_${name.toUpperCase().replaceAll("-", "_")}`;
+  return { project, name, database, d1: { name, binding }, stages: [] };
+}
+
+/**
+ * The ECDSA P-256 pair that signs the server time.
+ *
+ * @returns The public key as SPKI base64 and the private key as PKCS#8 base64.
+ */
+async function timePair(): Promise<{ timeKey: string; privateTimeKey: string }> {
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+    "sign",
+    "verify"
+  ]);
+  const spki = await crypto.subtle.exportKey("spki", pair.publicKey);
+  const pkcs8 = await crypto.subtle.exportKey("pkcs8", pair.privateKey);
+  return { timeKey: base64(new Uint8Array(spki)), privateTimeKey: base64(new Uint8Array(pkcs8)) };
+}
+
+/**
+ * Makes the values of a project: its entry, the project key, the build key and its hash, and the
+ * stage's time key pair when the registry has none.
+ *
+ * @param input - The project to create.
+ * @param registry - The registry.
+ * @param place - The stage, or `local`.
+ * @returns The values.
+ */
+async function makeValues(
+  input: CreateProjectInput,
+  registry: Registry,
+  place: string
+): Promise<Made> {
+  const entry = registry.projects.find(known => known.name === input.name);
+  const buildKey = randomText(32);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(buildKey));
+  const known = registry.timeKeys[place];
+  const pair = known ? { timeKey: known, privateTimeKey: undefined } : await timePair();
+  return {
+    entry: entry ?? newEntry(input.name, registry),
+    key: randomText(32),
+    buildKey,
+    buildKeyHash: base64Url(new Uint8Array(digest)),
+    ...pair
+  };
+}
+
+/**
+ * The insert of the `projects` row: keys, the build key's hash, budget, default control and
+ * switches, retention and the limits (N1 to N3, N26, N35).
+ *
+ * @param input - The project to create.
+ * @param made - The values.
+ * @returns The SQL.
+ */
+function projectRowSql(input: CreateProjectInput, made: Made): string {
+  const day = new Date().toISOString().slice(0, 10);
+  const { budget } = input;
+  const percent = Math.floor(budget / 100);
+  const limits = {
+    quarantineRows: Math.max(10, percent),
+    metricsRows: budget,
+    receipts: Math.max(100, percent),
+    uniqueRows: 1_000_000,
+    funnelRead: 1_000_000
+  };
+  const retention = {
+    hotDays: 30,
+    months: 13,
+    archive: false,
+    maxBytes: planBytes[input.plan],
+    auditDays: input.auditDays
+  };
+  const values = [
+    sqlText(made.entry.project),
+    sqlText(input.name),
+    sqlText("active"),
+    sqlText(made.entry.database),
+    sqlText(JSON.stringify([{ key: made.key, createdAt: day }])),
+    sqlText(made.buildKeyHash),
+    String(budget),
+    sqlText(JSON.stringify({ collect: true, sample: 1, off: [] })),
+    sqlText(JSON.stringify(defaultSwitches)),
+    sqlText(JSON.stringify(retention)),
+    sqlText(JSON.stringify(limits)),
+    sqlText(day)
+  ];
+  return `INSERT INTO projects (project, name, status, database, keys, build_key_hash, budget, control, switches, retention, limits, created_at) VALUES (${values.join(", ")})`;
+}
+
+/**
+ * A step that runs Wrangler.
+ *
+ * @param io - The seam.
+ * @param what - What the step does.
+ * @param args - Wrangler's arguments.
+ * @param input - Standard input, for a secret.
+ * @returns The step.
+ */
+function wrangler(io: CliIo, what: string, args: string[], input?: string): Step {
+  return {
+    what,
+    run: async () => {
+      const { code } = await io.run("wrangler", args, input);
+      return code === 0 ? "" : `exit ${code}`;
+    }
+  };
+}
+
+/**
+ * The step that writes the registry with the project in its stage and the stage's time key.
+ *
+ * @param io - The seam.
+ * @param input - The project to create.
+ * @param registry - The registry as read.
+ * @param made - The values.
+ * @param place - The stage, or `local`.
+ * @returns The step.
+ */
+function registryStep(
+  io: CliIo,
+  input: CreateProjectInput,
+  registry: Registry,
+  made: Made,
+  place: string
+): Step {
+  const entry = { ...made.entry, stages: [...made.entry.stages, place] };
+  const others = registry.projects.filter(known => known.name !== input.name);
+  const written: Registry = {
+    projects: [...others, entry],
+    timeKeys: { ...registry.timeKeys, [place]: made.timeKey }
+  };
+  return {
+    what: "write the registry",
+    run: async () => {
+      await io.write(input.registry, `${JSON.stringify(written, undefined, 2)}\n`);
+      return "";
+    }
+  };
+}
+
+/**
+ * The steps on Cloudflare: the database in the EU, the registry, the `projects` row, and the
+ * private time key as the Worker secret when the pair is new.
+ *
+ * @param io - The seam.
+ * @param input - The project to create.
+ * @param made - The values.
+ * @returns The steps before the registry and after it.
+ */
+function remoteSteps(io: CliIo, input: CreateProjectInput, made: Made): [Step[], Step[]] {
+  const { stage } = input;
+  const database = stageName(made.entry.d1.name, stage);
+  const shared = stageName(input.shared, stage);
+  const after = [
+    wrangler(io, "insert the projects row", [
+      "d1",
+      "execute",
+      shared,
+      "--remote",
+      "--command",
+      projectRowSql(input, made)
+    ])
+  ];
+  if (made.privateTimeKey !== undefined) {
+    const name = input.worker === undefined ? [] : ["--name", stageName(input.worker, stage)];
+    const args = ["secret", "put", "ANALYTICS_TIME_KEY", ...name];
+    after.push(wrangler(io, "store the time key", args, made.privateTimeKey));
+  }
+  const create = ["d1", "create", database, "--jurisdiction=eu"];
+  return [[wrangler(io, "create the database", create)], after];
+}
+
+/**
+ * The steps on the local D1 of `wrangler dev`: both migration folders, then the `projects` row.
+ *
+ * @param io - The seam.
+ * @param input - The project to create.
+ * @param made - The values.
+ * @returns The steps before the registry and after it.
+ */
+function localSteps(io: CliIo, input: CreateProjectInput, made: Made): [Step[], Step[]] {
+  const folder = input.migrations ?? migrationsFolder;
+  const apply = (database: string, files: string[]) =>
+    files.map(file =>
+      wrangler(io, `apply ${file}`, [
+        "d1",
+        "execute",
+        database,
+        "--local",
+        "--file",
+        `${folder}/${file}`
+      ])
+    );
+  const insert = ["d1", "execute", input.shared, "--local", "--command"];
+  return [
+    [
+      ...apply(made.entry.d1.name, migrationFiles.game),
+      ...apply(input.shared, migrationFiles.shared),
+      wrangler(io, "insert the projects row", [...insert, projectRowSql(input, made)])
+    ],
+    []
+  ];
+}
+
+/**
+ * Runs the steps in order; the first failure stops them and says what was already done.
+ *
+ * @param steps - The steps.
+ * @returns The failure, or `undefined`.
+ */
+async function runSteps(steps: Step[]): Promise<string | undefined> {
+  const done: string[] = [];
+  for (const step of steps) {
+    // oxlint-disable-next-line no-await-in-loop -- each step needs the one before it
+    const error = await step.run();
+    if (error !== "") {
+      return `${step.what} failed (${error}); done: ${done.join(", ") || "nothing"}`;
+    }
+    done.push(step.what);
+  }
+  return undefined;
+}
+
+/**
+ * Prints the four values, the build key once, and for a new pair where the private time key goes.
+ *
+ * @param io - The seam.
+ * @param made - The values.
+ * @param local - Whether the run is local.
+ */
+function printValues(io: CliIo, made: Made, local: boolean): void {
+  io.print(`project   ${made.entry.project}`);
+  io.print(`key       ${made.key}`);
+  io.print(`time key  ${made.timeKey}`);
+  io.print(`build key ${made.buildKey}`);
+  if (made.privateTimeKey === undefined) return;
+  if (local) io.print(`ANALYTICS_TIME_KEY=${made.privateTimeKey}`);
+  else io.print("the private time key is stored as the Worker secret ANALYTICS_TIME_KEY");
+}
 
 /**
  * Creates a game project: refuses a name the registry has for the stage and a database past the
@@ -22,17 +407,33 @@ import type {
  * no Cloudflare call: it applies both migration folders and inserts the rows through
  * `wrangler d1 execute --local`, and prints the private time key as a line for `.dev.vars`.
  *
- * @param _input - The project to create.
- * @param _io - The command, file and print seam.
- * @throws {Error} Always, until build stage 2.
+ * @param input - The project to create.
+ * @param io - The command, file and print seam.
+ * @returns The project id, the project key and the public time key; the build key is only printed.
  * @example
- * await createProject({ name: "memory-missing", stage: "production", budget: 30000, plan: "free", auditDays: 90, registry: "analytics.projects.json" }, io);
+ * await createProject({ name: "memory-missing", stage: "production", budget: 30000, plan: "free", auditDays: 90, registry: "analytics.projects.json", shared: "console" }, io);
  */
-export function createProject(
-  _input: CreateProjectInput,
-  _io: CliIo
+export async function createProject(
+  input: CreateProjectInput,
+  io: CliIo
 ): Promise<CliResult<CreatedProject>> {
-  throw new Error("not implemented");
+  const local = input.local === true;
+  const place = local ? "local" : input.stage;
+  const registry = await readRegistry(io, input.registry);
+  if (typeof registry === "string") return { ok: false, error: registry };
+  const known = registry.projects.find(entry => entry.name === input.name);
+  if (known?.stages.includes(place)) {
+    return { ok: false, error: `${input.name} already exists in ${place}` };
+  }
+  const full = local || input.plan !== "free" ? undefined : await databaseRoom(io);
+  if (full !== undefined) return { ok: false, error: full };
+  const made = await makeValues(input, registry, place);
+  const [before, after] = local ? localSteps(io, input, made) : remoteSteps(io, input, made);
+  const steps = [...before, registryStep(io, input, registry, made, place), ...after];
+  const failed = await runSteps(steps);
+  if (failed !== undefined) return { ok: false, error: failed };
+  printValues(io, made, local);
+  return { ok: true, value: { project: made.entry.project, key: made.key, timeKey: made.timeKey } };
 }
 
 /**

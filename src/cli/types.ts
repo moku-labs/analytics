@@ -15,8 +15,15 @@ import type { Platform, Schema } from "../protocol";
  * };
  */
 export type CliIo = {
-  /** Runs a command with its arguments and resolves its exit code and standard output. */
-  run(command: string, args: readonly string[]): Promise<{ code: number; stdout: string }>;
+  /**
+   * Runs a command with its arguments, writes `input` to its standard input when given, and
+   * resolves its exit code and standard output.
+   */
+  run(
+    command: string,
+    args: readonly string[],
+    input?: string
+  ): Promise<{ code: number; stdout: string }>;
   /** Reads a text file. */
   read(path: string): Promise<string>;
   /** Writes a text file. */
@@ -56,7 +63,7 @@ export type CliResult<T> = { ok: true; value: T } | { ok: false; error: string }
  * @example
  * const input: CreateProjectInput = {
  *   name: "memory-missing", stage: "production", budget: 30000, plan: "free",
- *   auditDays: 90, registry: "analytics.projects.json"
+ *   auditDays: 90, registry: "analytics.projects.json", shared: "console"
  * };
  */
 export type CreateProjectInput = {
@@ -72,8 +79,48 @@ export type CreateProjectInput = {
   auditDays: number;
   /** Path of the registry file `analytics.projects.json`. */
   registry: string;
+  /** The base name of the console's shared D1 database; a stage other than `production` adds `-<stage>`. */
+  shared: string;
+  /** The base name of the console worker, for `wrangler secret put --name`; absent: Wrangler's config decides. */
+  worker?: string;
+  /** The folder of the package's migrations; default `node_modules/@moku-labs/analytics/migrations`. */
+  migrations?: string;
   /** `true`: no Cloudflare call, the local D1 of `wrangler dev` only. */
   local?: boolean;
+};
+
+/**
+ * One project of the registry file `analytics.projects.json` (contract 05, path and shape open
+ * point C2). Holds no secret.
+ *
+ * @example
+ * const entry: RegistryEntry = { project: "Xk2f9QaL", name: "memory-missing", database: "memoryMissing", d1: { name: "memory-missing", binding: "DB_MEMORY_MISSING" }, stages: ["production"] };
+ */
+export type RegistryEntry = {
+  /** The project id, the same in every stage. */
+  project: string;
+  /** The project's slug. */
+  name: string;
+  /** The key of the game's d1 instance in `pluginConfigs.d1`. */
+  database: string;
+  /** The base D1 database name and its binding. */
+  d1: { name: string; binding: string };
+  /** The stages the project was created in; `local` for `--local`. */
+  stages: string[];
+};
+
+/**
+ * The registry file: the projects, and the public time key of each stage (the pair belongs to
+ * the deployment).
+ *
+ * @example
+ * const registry: Registry = { projects: [entry], timeKeys: { production: "MFkwEwYH…" } };
+ */
+export type Registry = {
+  /** The projects. */
+  projects: RegistryEntry[];
+  /** The public time key per stage, SPKI base64. */
+  timeKeys: Record<string, string>;
 };
 
 /**

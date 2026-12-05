@@ -3,64 +3,95 @@
  * an answer carries, and the metric rows a run may still write (contract 02 "Budget steps").
  */
 import type { Control } from "../../../protocol";
+import { hoursToMidnight } from "../ingest/answer";
 import type { BudgetStep, DayRow, ProjectControl, ProjectLimits } from "../types";
 
 /**
- * The shares of the day's budget where the step changes: sampling from 70 %, errors only from
- * 90 %, closed at 100 % (§15).
+ * The shares of the day's budget where the step changes, in tenths: sampling from 70 %, errors
+ * only from 90 %, closed at 100 % (§15). Whole tenths keep the comparisons free of float error.
  *
  * @example
- * if (used >= budgetShares.closed * budget) return "closed";
+ * if (used * 10 >= budget * budgetTenths.closed) return "closed";
  */
-export const budgetShares = Object.freeze({
+export const budgetTenths = Object.freeze({
   /** From here `sample` is 2 or 5. */
-  sampled: 0.7,
+  sampled: 7,
   /** From here only errors and session ends are taken. */
-  errorsOnly: 0.9,
+  errorsOnly: 9,
   /** From here nothing is stored until the next UTC midnight. */
-  closed: 1
+  closed: 10
 });
+
+/**
+ * The record names and families still taken at the `errors-only` step (contract 02).
+ *
+ * @example
+ * controlOf(project, "errors-only", now).only; // ["error", "session.end"]
+ */
+export const errorsOnly: readonly string[] = Object.freeze(["error", "session.end"]);
 
 /**
  * The step for today's count: between 70 % and 90 % the smaller of 2 and 5 for which
  * `used + (used / dayFraction - used) / sample <= 0.9 * budget`, else 5.
  *
- * @param _used - Packets accepted today.
- * @param _budget - Packets a day.
- * @param _dayFraction - The share of the UTC day gone, above 0.
- * @throws {Error} Always, until build stage 2.
+ * @param used - Packets accepted today.
+ * @param budget - Packets a day.
+ * @param dayFraction - The share of the UTC day gone, above 0.
+ * @returns The step in force.
  * @example
  * stepOf(13_980, 20_000, 0.5); // "full": 69.9 % of the budget
  */
-export function stepOf(_used: number, _budget: number, _dayFraction: number): BudgetStep {
-  throw new Error("not implemented");
+export function stepOf(used: number, budget: number, dayFraction: number): BudgetStep {
+  const tenths = used * 10;
+  if (tenths >= budget * budgetTenths.closed) return "closed";
+  if (tenths >= budget * budgetTenths.errorsOnly) return "errors-only";
+  if (tenths < budget * budgetTenths.sampled) return "full";
+  const rest = used / dayFraction - used;
+  return (used + rest / 2) * 10 <= budget * budgetTenths.errorsOnly ? "sample-2" : "sample-5";
 }
+
+/** What each step changes in the project's own control. */
+const overlays: Readonly<Record<BudgetStep, (control: Control, now: number) => Control>> = {
+  full: control => control,
+  "sample-2": control => ({ ...control, sample: Math.max(control.sample, 2) }),
+  "sample-5": control => ({ ...control, sample: Math.max(control.sample, 5) }),
+  "errors-only": control => ({ ...control, only: [...errorsOnly] }),
+  closed: (control, now) => ({ ...control, quietHours: hoursToMidnight(now) })
+};
 
 /**
  * The `control` of an answer: the project's own settings overlaid by the step. `errors-only` sets
  * `only: ["error", "session.end"]`; `closed` sets `quietHours` to the next 00:00 UTC. The project's
- * `collect: false` survives every step.
+ * `collect: false`, its `off` and a sample above the step's survive every step.
  *
- * @param _project - The project's collection settings.
- * @param _step - Today's step.
- * @param _now - The moment, ms since the epoch.
- * @throws {Error} Always, until build stage 2.
+ * @param project - The project's collection settings.
+ * @param step - Today's step.
+ * @param now - The moment, ms since the epoch.
+ * @returns The control of contract 02.
  * @example
  * controlOf({ collect: true, sample: 1, off: [] }, "full", now); // { collect: true, sample: 1, only: null, off: [], quietHours: 0 }
  */
-export function controlOf(_project: ProjectControl, _step: BudgetStep, _now: number): Control {
-  throw new Error("not implemented");
+export function controlOf(project: ProjectControl, step: BudgetStep, now: number): Control {
+  const base: Control = {
+    collect: project.collect,
+    sample: project.sample,
+    // oxlint-disable-next-line unicorn/no-null -- the protocol type `Control.only` is `string[] | null`
+    only: null,
+    off: [...project.off],
+    quietHours: 0
+  };
+  return overlays[step](base, now);
 }
 
 /**
  * How many metric rows a run may still write today.
  *
- * @param _day - Today's `days` row.
- * @param _limits - The project's limits.
- * @throws {Error} Always, until build stage 2.
+ * @param day - Today's `days` row.
+ * @param limits - The project's limits.
+ * @returns The rows left, at least 0.
  * @example
  * allowance({ day: "2026-12-05", firstId: 1, metricsRows: 19_000, detail: "none", raw: "2026-11-06", estimated: false }, limits); // 1000 with metricsRows 20 000
  */
-export function allowance(_day: DayRow, _limits: ProjectLimits): number {
-  throw new Error("not implemented");
+export function allowance(day: DayRow, limits: ProjectLimits): number {
+  return Math.max(0, limits.metricsRows - day.metricsRows);
 }

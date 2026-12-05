@@ -1,7 +1,12 @@
 /**
- * @file Composes the module factories into the `Api` of the server plugin. In the skeleton no
- * module is switched on: every method throws "not implemented" until its build stage.
+ * @file Composes the module factories into the `Api` of the server plugin. Stage 2 switches on
+ * ingest, time and the daily run; every other method throws "not implemented" until its stage.
  */
+import { createIngestApi } from "./ingest/api";
+import { createProjectsApi } from "./projects/api";
+import { createRetentionApi } from "./retention/api";
+import { createRollupApi } from "./rollup/api";
+import { createTimeApi } from "./time/api";
 import type { Api, ServerContext } from "./types";
 
 /**
@@ -17,14 +22,16 @@ function notBuilt(): never {
  * Builds the API of the server plugin: ingest, time, the scheduled runs, source maps, receipts,
  * the read API and the audit log. Each build stage replaces its methods with its module factory.
  *
- * @param _ctx - The plugin context.
- * @returns The full `Api` shape; every method throws until its stage.
+ * @param ctx - The plugin context.
+ * @returns The full `Api` shape; a method not built yet throws.
  */
-export function createApi(_ctx: ServerContext): Api {
+export function createApi(ctx: ServerContext): Api {
+  const projects = createProjectsApi(ctx);
+  const time = createTimeApi(ctx, projects);
   return {
-    ingest: { accept: notBuilt },
-    time: { answer: notBuilt },
-    rollup: { hourly: notBuilt, daily: notBuilt },
+    ingest: createIngestApi(ctx, { projects, time }),
+    time: { answer: time.answer },
+    rollup: createRollupApi(ctx, createRetentionApi(ctx, projects)),
     sourcemaps: { put: notBuilt },
     receipts: { check: notBuilt },
     read: {

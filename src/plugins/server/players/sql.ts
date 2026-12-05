@@ -1,7 +1,7 @@
 /**
- * @file The statements of the player tables (spec 04 "Ingest, step 7"): the four writes an accepted
+ * @file The statements of the player tables (spec 04 "Ingest, step 7"): the writes an accepted
  * packet adds to its batch, each gated on the row this very request wrote, so a repeat writes
- * nothing.
+ * nothing, and each idempotent, so a statement that changes nothing writes no row.
  */
 
 /**
@@ -38,18 +38,75 @@ export type PlayerFacts = {
 };
 
 /**
+ * The gate of every player statement: the packet row this very request wrote. Its three values
+ * are bound last, in this order: packet, `received_at`, player.
+ *
+ * @example
+ * database.prepare(`UPDATE players SET … WHERE player = ? AND ${gate}`).bind(player, ...gateOf(facts));
+ */
+export const gate =
+  "EXISTS (SELECT 1 FROM packets WHERE packet = ? AND received_at = ? AND player = ?)";
+
+/**
+ * The values of the gate.
+ *
+ * @param facts - The packet's player facts.
+ * @returns Packet, `received_at`, player.
+ * @example
+ * statement.bind(...values, ...gateOf(facts));
+ */
+export function gateOf(facts: PlayerFacts): [string, number, string] {
+  return [facts.packet, facts.receivedAt, facts.player];
+}
+
+/**
+ * The statement that sets one flag of the player's day once.
+ *
+ * @param database - The game database.
+ * @param facts - The packet's player facts.
+ * @param flag - The column, `crashed` or `paid`.
+ * @returns The statement.
+ */
+function flagStatement(
+  database: D1Database,
+  facts: PlayerFacts,
+  flag: "crashed" | "paid"
+): D1PreparedStatement {
+  return database
+    .prepare(
+      `UPDATE player_days SET ${flag} = 1 WHERE day = ? AND player = ? AND ${flag} = 0 AND ${gate}`
+    )
+    .bind(facts.day, facts.player, ...gateOf(facts));
+}
+
+/**
  * The player statements of one accepted packet, in batch order: insert the player, move its last
  * month, insert its day, then set `crashed` and `paid` when the flags say so.
  *
- * @param _database - The game database of the request.
- * @param _facts - The packet's player facts.
- * @throws {Error} Always, until build stage 2.
+ * @param database - The game database of the request.
+ * @param facts - The packet's player facts.
+ * @returns The statements.
  * @example
  * playerStatements(database, facts).length; // 3 without flags, 5 with a crash and a purchase
  */
-export function playerStatements(
-  _database: D1Database,
-  _facts: PlayerFacts
-): D1PreparedStatement[] {
-  throw new Error("not implemented");
+export function playerStatements(database: D1Database, facts: PlayerFacts): D1PreparedStatement[] {
+  const { player, day, week, month, version, platform, country, sample } = facts;
+  const statements = [
+    database
+      .prepare(
+        `INSERT OR IGNORE INTO players (player, first_day, first_week, version, platform, country, last_month) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${gate}`
+      )
+      .bind(player, day, week, version, platform, country, month, ...gateOf(facts)),
+    database
+      .prepare(`UPDATE players SET last_month = ? WHERE player = ? AND last_month < ? AND ${gate}`)
+      .bind(month, player, month, ...gateOf(facts)),
+    database
+      .prepare(
+        `INSERT OR IGNORE INTO player_days (day, player, version, platform, country, sample) SELECT ?, ?, ?, ?, ?, ? WHERE ${gate}`
+      )
+      .bind(day, player, version, platform, country, sample, ...gateOf(facts))
+  ];
+  if (facts.crashed) statements.push(flagStatement(database, facts, "crashed"));
+  if (facts.paid) statements.push(flagStatement(database, facts, "paid"));
+  return statements;
 }

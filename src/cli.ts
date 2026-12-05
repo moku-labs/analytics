@@ -15,6 +15,8 @@ export type {
   ListedProject,
   ListProjectsInput,
   RegisterSchemaInput,
+  Registry,
+  RegistryEntry,
   UploadIo,
   UploadMapsInput
 } from "./cli/types";

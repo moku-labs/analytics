@@ -3,7 +3,9 @@
  * only): the scheduled runs. No counting happens in JavaScript: a cron invocation has 10 ms of CPU
  * on the Free plan, so every count is SQL in one `batch()`.
  */
-import type { RollupApi, ServerContext } from "../types";
+import type { WorkerEnv } from "@moku-labs/worker";
+import type { RetentionModule } from "../retention/api";
+import type { RollupApi, RunReport, ServerContext } from "../types";
 
 /**
  * Packets one hourly run takes at most, and the packets of one nightly chunk.
@@ -79,11 +81,50 @@ export function stepDown(_rowsLeft: number, _needs: RunNeeds): RunPlan {
 }
 
 /**
- * Builds the rollup module: `hourly` and `daily` over every configured game.
+ * The daily run of one game: retention only until stage 4. A failing game is reported in its
+ * note and does not stop the others.
  *
- * @param _ctx - The plugin context.
- * @throws {Error} Always, until build stage 2.
+ * @param ctx - The plugin context.
+ * @param retention - The retention module.
+ * @param env - The cron's bindings.
+ * @param project - The project id.
+ * @returns The game's entry of the report.
  */
-export function createRollupApi(_ctx: ServerContext): RollupApi {
-  throw new Error("not implemented");
+async function dailyOf(
+  ctx: ServerContext,
+  retention: RetentionModule,
+  env: WorkerEnv,
+  project: string
+): Promise<RunReport["games"][number]> {
+  try {
+    const report = await retention.run(env, project, Date.now());
+    return { project, packets: report.deleted, rows: report.rows, note: "" };
+  } catch (error) {
+    const note = error instanceof Error ? error.message : "failed";
+    ctx.log.warn("analytics:daily-failed", { project, note });
+    return { project, packets: 0, rows: 0, note };
+  }
+}
+
+/**
+ * Builds the rollup module: `daily` runs retention over every configured game, one after the
+ * other; `hourly` comes with stage 4.
+ *
+ * @param ctx - The plugin context.
+ * @param retention - The retention module.
+ * @returns The rollup API.
+ * @example
+ * const rollup = createRollupApi(ctx, createRetentionApi(ctx, projects));
+ */
+export function createRollupApi(ctx: ServerContext, retention: RetentionModule): RollupApi {
+  return {
+    hourly: () => Promise.reject(new Error("not implemented")),
+    daily: async env => {
+      const games: RunReport["games"] = [];
+      for (const project of Object.keys(ctx.config.projects)) {
+        games.push(await dailyOf(ctx, retention, env, project));
+      }
+      return { kind: "daily", games };
+    }
+  };
 }
