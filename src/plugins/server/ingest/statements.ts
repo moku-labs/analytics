@@ -4,7 +4,7 @@
  * count. Every statement is `INSERT OR IGNORE` or gated, so a repeat writes no row.
  */
 import type { CheckResult } from "../../../protocol";
-import { gate, gateOf, type PlayerFacts, playerStatements } from "../players/sql";
+import { gate, gateOf, type PlayerFacts, pairStatements, playerStatements } from "../players/sql";
 import { storeColumn } from "../store/api";
 import { pendingStatement } from "./pending";
 
@@ -89,6 +89,11 @@ export function packetStatements(database: D1Database, input: PacketInput): D1Pr
       )
       .bind(facts.day),
     ...playerStatements(database, facts),
+    ...pairStatements(
+      database,
+      input.clean.errors.map(entry => entry.raw),
+      facts
+    ),
     ...(pending ? [pendingStatement(database, pending, gate, gateOf(facts))] : []),
     database
       .prepare(

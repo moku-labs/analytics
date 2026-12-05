@@ -2,11 +2,18 @@
 // plugin, a counter of `meta.rows_written` over every statement the plugin runs, and packet helpers.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { createApp, d1Plugin } from "@moku-labs/worker";
+import { createApp, d1Plugin, storagePlugin } from "@moku-labs/worker";
 import { Miniflare } from "miniflare";
 import { afterAll, afterEach, vi } from "vitest";
 import type { Packet, PacketRecord } from "../../../../protocol";
-import { defaultSwitches, defineSchema, schemaData, sign } from "../../../../protocol";
+import {
+  base64url,
+  defaultSwitches,
+  defineSchema,
+  schemaData,
+  sha256,
+  sign
+} from "../../../../protocol";
 import { gameEndpoints, scheduledEndpoints } from "../../endpoints";
 import { analyticsPlugin } from "../../index";
 import type { ProjectLimits, ProjectRetention } from "../../types";
@@ -112,8 +119,33 @@ export async function timeKeys(): Promise<TimeKeys> {
 const miniflare = new Miniflare({
   modules: true,
   script: "export default { fetch() { return new Response('ok'); } }",
-  d1Databases: { SHARED: "shared-test", GAME: "game-test" }
+  d1Databases: { SHARED: "shared-test", GAME: "game-test" },
+  r2Buckets: { MAPS: "maps-test" }
 });
+
+/** One `get` the plugin made on the bucket, with its range. */
+export type BucketRead = { key: string; range: R2Range | undefined };
+
+/** An R2 binding that records every `get` with its options. */
+function recordingBucket(bucket: R2Bucket, reads: BucketRead[]): R2Bucket {
+  const outer = {
+    get: (key: string, options?: R2GetOptions) => {
+      reads.push({ key, range: options?.range as R2Range | undefined });
+      return bucket.get(key, options);
+    },
+    put: (key: string, value: ArrayBuffer | Uint8Array | string | null) => bucket.put(key, value),
+    head: (key: string) => bucket.head(key),
+    delete: (keys: string | string[]) => bucket.delete(keys),
+    list: (options?: R2ListOptions) => bucket.list(options)
+  };
+  return outer as unknown as R2Bucket;
+}
+
+/** Deletes every object of the test bucket. */
+async function emptiedBucket(bucket: R2Bucket): Promise<void> {
+  const listed = await bucket.list();
+  if (listed.objects.length > 0) await bucket.delete(listed.objects.map(object => object.key));
+}
 
 afterAll(async () => {
   await miniflare.dispose();
@@ -154,13 +186,25 @@ export type BenchOptions = {
   /** The time key; `undefined` leaves the secret out. */
   keys?: TimeKeys;
   status?: "active" | "paused";
+  /** Sets `config.bucket` to the test bucket; without it the plugin has no storage. */
+  bucket?: boolean;
+  /** The build key whose hash the project row holds. */
+  buildKey?: string;
 };
+
+/** The hash of a build key as `project:create` stores it: base64url of its SHA-256. */
+export function buildKeyHash(key: string): string {
+  return base64url(sha256(new TextEncoder().encode(key)));
+}
 
 /** One fresh bench: empty databases with the migrations, a project row, an app. */
 export async function bench(options: BenchOptions = {}) {
   const { shared, game } = await databases();
+  // Miniflare types its bucket with Node's fetch types; the plugin sees the workers' R2Bucket.
+  const maps = (await miniflare.getR2Bucket("MAPS")) as unknown as R2Bucket;
   await emptied(shared);
   await emptied(game);
+  await emptiedBucket(maps);
   await migrate(shared, "shared/0001_init.sql");
   await migrate(game, "game/0001_init.sql");
   const budget = options.budget ?? 20_000;
@@ -183,12 +227,13 @@ export async function bench(options: BenchOptions = {}) {
   };
   await shared
     .prepare(
-      "INSERT INTO projects (project, name, status, database, keys, build_key_hash, budget, control, switches, retention, limits, created_at) VALUES (?, 'memory-missing', ?, 'game', ?, 'h', ?, ?, ?, ?, ?, '2026-11-01')"
+      "INSERT INTO projects (project, name, status, database, keys, build_key_hash, budget, control, switches, retention, limits, created_at) VALUES (?, 'memory-missing', ?, 'game', ?, ?, ?, ?, ?, ?, ?, '2026-11-01')"
     )
     .bind(
       project,
       options.status ?? "active",
       JSON.stringify([{ key: projectKey, createdAt: "2026-11-01" }]),
+      options.buildKey === undefined ? "h" : buildKeyHash(options.buildKey),
       budget,
       JSON.stringify({ collect: true, sample: 1, off: [] }),
       JSON.stringify(defaultSwitches),
@@ -202,16 +247,18 @@ export async function bench(options: BenchOptions = {}) {
     .run();
   const tally: Tally = { written: 0, read: 0, fail: false };
   const allow = options.allow;
+  const reads: BucketRead[] = [];
   const env: Record<string, unknown> = {
     DB_SHARED: counting(shared, tally),
     DB_GAME: counting(game, tally),
+    MAPS: recordingBucket(maps, reads),
     ...(allow ? { LIMITER: { limit: async () => ({ success: allow() }) } } : {})
   };
   const secret = options.keys?.pkcs8;
   const newApp = (sharedKey = "shared") =>
     createApp({
       config: { name: "console", compatibilityDate: "2026-12-05" },
-      plugins: [d1Plugin, analyticsPlugin],
+      plugins: [d1Plugin, storagePlugin, analyticsPlugin],
       pluginConfigs: {
         log: { mode: "test" },
         env: {
@@ -221,11 +268,13 @@ export async function bench(options: BenchOptions = {}) {
           shared: { name: "shared", binding: "DB_SHARED" },
           game: { name: "game", binding: "DB_GAME" }
         },
+        storage: { maps: { name: "maps", binding: "MAPS" } },
         server: { endpoints: [...gameEndpoints(), ...scheduledEndpoints()] },
         analytics: {
           shared: sharedKey,
           projects: { [project]: { database: "game" } },
-          ...(allow ? { rateLimit: "LIMITER" } : {})
+          ...(allow ? { rateLimit: "LIMITER" } : {}),
+          ...(options.bucket ? { bucket: "maps" } : {})
         }
       }
     });
@@ -234,7 +283,7 @@ export async function bench(options: BenchOptions = {}) {
     passThroughOnException: () => {},
     props: {}
   } as unknown as ExecutionContext;
-  return { app: newApp(), newApp, env, exec, tally, shared, game };
+  return { app: newApp(), newApp, env, exec, tally, shared, game, maps, reads };
 }
 
 export type Bench = Awaited<ReturnType<typeof bench>>;

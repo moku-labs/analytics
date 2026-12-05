@@ -6,6 +6,7 @@
  */
 import { allowance } from "../budget/api";
 import { dayOf } from "../calendar";
+import type { PacketWindow } from "../issues/sql";
 import type { ProjectLimits } from "../types";
 import { runPackets } from "./bounds";
 import { hourlyStatements, rowsWritten } from "./sql";
@@ -36,16 +37,16 @@ type Mark = { mark: number | null; top: number | null; used: number | null };
  * @param limits - The project's limits.
  * @param now - Server time, ms.
  * @param chunkPackets - Packets a run takes at most; `runPackets` but in tests.
- * @returns What the run did.
+ * @returns What the run did, and the packet ids of its batch when the batch ran.
  * @example
- * await hourlyRun(database, row.limits, Date.now()); // { packets: 1200, rows: 340, note: "" }
+ * await hourlyRun(database, row.limits, Date.now()); // { packets: 1200, rows: 340, note: "", window: { after: 0, through: 1200 } }
  */
 export async function hourlyRun(
   database: D1Database,
   limits: ProjectLimits,
   now: number,
   chunkPackets = runPackets
-): Promise<GameRun> {
+): Promise<GameRun & { window?: PacketWindow }> {
   const read = await database
     .prepare(
       "SELECT (SELECT value FROM cursors WHERE name = 'hourly') AS mark, (SELECT MAX(id) FROM packets) AS top, (SELECT metrics_rows FROM days ORDER BY day DESC LIMIT 1) AS used"
@@ -60,5 +61,10 @@ export async function hourlyRun(
   const results = await database.batch(
     hourlyStatements(database, { after, through, day: dayOf(now) })
   );
-  return { packets: through - after, rows: rowsWritten(results), note: "" };
+  return {
+    packets: through - after,
+    rows: rowsWritten(results),
+    note: "",
+    window: { after, through }
+  };
 }

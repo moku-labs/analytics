@@ -7,6 +7,9 @@
  */
 import type { WorkerEnv } from "@moku-labs/worker";
 import { stepOf } from "../budget/api";
+import type { IssuesModule } from "../issues/api";
+import { resolveLimit } from "../issues/fingerprint";
+import type { PacketWindow } from "../issues/sql";
 import type { ProjectsModule } from "../projects/api";
 import type { RetentionModule } from "../retention/api";
 import type { RollupApi, RunReport, ServerContext } from "../types";
@@ -64,32 +67,47 @@ async function writeBudgetDay(
 }
 
 /**
- * The hourly run of one game.
+ * The hourly run of one game: the batch, then the raw fingerprints it may still resolve. A failed
+ * resolution keeps the batch's report and says so in the note; the raw fingerprints wait.
  *
  * @param ctx - The plugin context.
- * @param projects - The projects module.
+ * @param modules - The projects and issues modules.
+ * @param modules.projects - The projects module.
+ * @param modules.issues - The issues module.
  * @param env - The cron's bindings.
- * @param project - The project id.
- * @returns The game's entry of the report.
+ * @param input - The project id and the raw fingerprints the run may still resolve.
+ * @param input.project - The project id.
+ * @param input.left - Raw fingerprints left of the run's bound.
+ * @returns The game's entry of the report, and the raw fingerprints resolved.
  */
 async function hourlyOf(
   ctx: ServerContext,
-  projects: ProjectsModule,
+  modules: { projects: ProjectsModule; issues: IssuesModule },
   env: WorkerEnv,
-  project: string
-): Promise<GameReport> {
+  input: { project: string; left: number }
+): Promise<{ report: GameReport; resolved: number }> {
+  const { project, left } = input;
+  const { projects, issues } = modules;
+  let report: GameReport;
+  let window: PacketWindow | undefined;
   try {
     const found = await projects.lookup(env, project);
-    if (!found) return { project, packets: 0, rows: 0, note: "unknown" };
+    if (!found) return { report: { project, packets: 0, rows: 0, note: "unknown" }, resolved: 0 };
     const run = await hourlyRun(projects.db(project).prepare(env), found.row.limits, Date.now());
-    return { project, ...run };
+    const { window: batch, ...game } = run;
+    report = { project, ...game };
+    window = batch;
   } catch (error) {
-    return {
-      project,
-      packets: 0,
-      rows: 0,
-      note: failed(ctx, "analytics:hourly-failed", project, error)
-    };
+    const note = failed(ctx, "analytics:hourly-failed", project, error);
+    return { report: { project, packets: 0, rows: 0, note }, resolved: 0 };
+  }
+  if (!window) return { report, resolved: 0 };
+  try {
+    const done = await issues.resolve(env, project, left, window);
+    return { report: { ...report, rows: report.rows + done.rows }, resolved: done.resolved };
+  } catch (error) {
+    const note = failed(ctx, "analytics:issues-failed", project, error);
+    return { report: { ...report, note }, resolved: 0 };
   }
 }
 
@@ -155,22 +173,29 @@ async function dailyOf(
  * other.
  *
  * @param ctx - The plugin context.
- * @param projects - The projects module.
- * @param retention - The retention module.
+ * @param modules - The projects, retention and issues modules.
+ * @param modules.projects - The projects module.
+ * @param modules.retention - The retention module.
+ * @param modules.issues - The issues module.
  * @returns The rollup API.
  * @example
- * const rollup = createRollupApi(ctx, projects, createRetentionApi(ctx, projects));
+ * const rollup = createRollupApi(ctx, { projects, retention, issues });
  */
 export function createRollupApi(
   ctx: ServerContext,
-  projects: ProjectsModule,
-  retention: RetentionModule
+  modules: { projects: ProjectsModule; retention: RetentionModule; issues: IssuesModule }
 ): RollupApi {
+  const { projects, retention, issues } = modules;
   const games = () => Object.keys(ctx.config.projects);
   return {
     hourly: async env => {
       const reports: GameReport[] = [];
-      for (const project of games()) reports.push(await hourlyOf(ctx, projects, env, project));
+      let left = resolveLimit(games().length);
+      for (const project of games()) {
+        const run = await hourlyOf(ctx, { projects, issues }, env, { project, left });
+        reports.push(run.report);
+        left -= run.resolved;
+      }
       return { kind: "hourly", games: reports };
     },
     daily: async env => {

@@ -4,6 +4,7 @@
  * cells, the watermark and the count of the day's metric rows. Every count is SQL; JavaScript only
  * binds values. A statement that changes nothing writes no row.
  */
+import { issueStatements } from "../issues/sql";
 
 /**
  * The id window of one hourly run: the packets above the watermark, at most `runPackets` of them.
@@ -243,8 +244,10 @@ export function setStatus(
 
 /**
  * The statements of one hourly run of one game, in batch order: today's player cells, the fact
- * cells of the window (without `dist.*`), each counted into `days.metrics_rows`, then the new
- * watermark. One transaction: a failed run changes nothing and the next one repeats it.
+ * cells of the window (without `dist.*`) and the window's error rows of the attached issues
+ * (`issues`, `issue_days`, `issue_raw`, the players of `issue_raw` and `issues`), each counted
+ * into `days.metrics_rows`, then the new watermark. One transaction: a failed run changes
+ * nothing and the next one repeats it.
  *
  * @param database - The game database.
  * @param window - The id window; with `through` equal to `after` only the player cells run.
@@ -257,7 +260,10 @@ export function hourlyStatements(database: D1Database, window: IdWindow): D1Prep
   if (window.through <= window.after) return players;
   return [
     ...players,
-    ...counting(database, [factCells(database, window, false)]),
+    ...counting(database, [
+      factCells(database, window, false),
+      ...issueStatements(database, window)
+    ]),
     setCursor(database, "hourly", window.through)
   ];
 }

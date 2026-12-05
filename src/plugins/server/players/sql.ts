@@ -3,6 +3,7 @@
  * packet adds to its batch, each gated on the row this very request wrote, so a repeat writes
  * nothing, and each idempotent, so a statement that changes nothing writes no row.
  */
+import { issuePlayersCap } from "../issues/fingerprint";
 
 /**
  * What the player statements of one accepted packet need.
@@ -77,6 +78,42 @@ function flagStatement(
       `UPDATE player_days SET ${flag} = 1 WHERE day = ? AND player = ? AND ${flag} = 0 AND ${gate}`
     )
     .bind(facts.day, facts.player, ...gateOf(facts));
+}
+
+/**
+ * Errors of one packet that write an issue-player pair (N29): the bound of the rows a packet of
+ * invented errors can cost.
+ *
+ * @example
+ * const raws = clean.errors.slice(0, pairErrors).map(entry => entry.raw);
+ */
+export const pairErrors = 3;
+
+/**
+ * The issue-player pairs of one accepted packet (spec 04 "Players per issue"): one
+ * `INSERT OR IGNORE` per distinct raw fingerprint of the first `pairErrors` error entries, gated
+ * on the row this request wrote and skipped once the raw fingerprint counts `issuePlayersCap`
+ * players.
+ *
+ * @param database - The game database of the request.
+ * @param raws - The raw fingerprints of the packet's error entries, in order.
+ * @param facts - The packet's player facts.
+ * @returns The statements: at most `pairErrors`.
+ * @example
+ * pairStatements(database, clean.errors.map(entry => entry.raw), facts).length; // 3 for 4 distinct errors
+ */
+export function pairStatements(
+  database: D1Database,
+  raws: readonly string[],
+  facts: PlayerFacts
+): D1PreparedStatement[] {
+  return [...new Set(raws.slice(0, pairErrors))].map(raw =>
+    database
+      .prepare(
+        `INSERT OR IGNORE INTO issue_players (raw, player, month) SELECT ?, ?, ? WHERE ${gate} AND COALESCE((SELECT players FROM issue_raw WHERE raw = ?), 0) < ?`
+      )
+      .bind(raw, facts.player, facts.month, ...gateOf(facts), raw, issuePlayersCap)
+  );
 }
 
 /**

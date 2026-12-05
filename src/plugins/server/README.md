@@ -28,6 +28,11 @@ export const server = createApp({
 
 `crons` are the strings of the two scheduled runs, for the deploy triggers.
 
+Source maps need `storagePlugin` of `@moku-labs/worker` with an R2 bucket, and `analytics.bucket`
+set to its key (for example `storage: { maps: { name: "maps", binding: "MAPS" } }` and
+`bucket: "maps"`). Without them the upload answers `503` `no-storage` and every issue is grouped
+unmapped, by type and message.
+
 ## Modules
 
 | Folder | Holds | Stage |
@@ -38,8 +43,8 @@ export const server = createApp({
 | `players/` | player rows, unique counts, export and delete by id | 2, 4, 5, 6 |
 | `budget/` | the budget step and the `control` of an answer | 2 |
 | `time/` | the signed server time | 2 |
-| `retention/` | deletion by term and by size | 2 |
-| `rollup/` | the hourly and the daily run | 2, 4 |
+| `retention/` | deletion by term and by size | 2, 5 |
+| `rollup/` | the hourly and the daily run | 2, 4, 5 |
 | `audit/` | the audit log | 4, 6 |
 | `read/` | the read API, its role table and the under-5 rule | 4, 6 |
 | `issues/` | grouping errors into issues | 5 |

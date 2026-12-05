@@ -123,6 +123,35 @@ async function heldOf(database: D1Database, firstHotDay: string): Promise<Held |
 }
 
 /**
+ * The issue rows past `months` (spec 04 "Players per issue"): pairs whose month is more than
+ * `months` back and the pairs of raw fingerprints last seen before then, then those raw
+ * fingerprints once no pair is left. Both statements together delete at most `rows` (N27).
+ *
+ * @param database - The game database.
+ * @param firstMonth - The first month that stays, `YYYY-MM`.
+ * @param rows - The rows the night may delete.
+ * @returns The statements.
+ */
+function issueTermStatements(
+  database: D1Database,
+  firstMonth: string,
+  rows: number
+): D1PreparedStatement[] {
+  return [
+    database
+      .prepare(
+        "DELETE FROM issue_players WHERE (raw, player) IN (SELECT ip.raw, ip.player FROM issue_players ip LEFT JOIN issue_raw r ON r.raw = ip.raw WHERE ip.month < ?1 OR r.last_day < ?2 LIMIT ?3)"
+      )
+      .bind(firstMonth, `${firstMonth}-01`, rows),
+    database
+      .prepare(
+        "DELETE FROM issue_raw WHERE raw IN (SELECT r.raw FROM issue_raw r WHERE r.last_day < ?1 AND NOT EXISTS (SELECT 1 FROM issue_players ip WHERE ip.raw = r.raw) LIMIT MAX(0, ?2 - changes()))"
+      )
+      .bind(`${firstMonth}-01`, rows)
+  ];
+}
+
+/**
  * The statements past the packets: quarantine and counters past `hotDays`, metrics past
  * `months`, `player_days` past 32 days (at most 3 days of them), `players` past `months` (at most
  * a tenth of the budget), and `days.raw`.
@@ -159,6 +188,7 @@ function termStatements(
         "DELETE FROM players WHERE player IN (SELECT player FROM players WHERE last_month < ? LIMIT ?)"
       )
       .bind(firstMonth, Math.floor(row.budget / playersBudgetShare)),
+    ...issueTermStatements(database, firstMonth, Math.floor(row.budget / playersBudgetShare)),
     database.prepare(
       "UPDATE days SET raw = (SELECT day FROM days WHERE first_id <= (SELECT MIN(id) FROM packets) ORDER BY first_id DESC LIMIT 1) WHERE day = (SELECT MAX(day) FROM days) AND raw IS NOT (SELECT day FROM days WHERE first_id <= (SELECT MIN(id) FROM packets) ORDER BY first_id DESC LIMIT 1)"
     )

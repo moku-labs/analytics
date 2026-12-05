@@ -132,6 +132,9 @@ CREATE TABLE IF NOT EXISTS issues (
   last_day TEXT NOT NULL,
   first_version TEXT NOT NULL,
   last_version TEXT NOT NULL,
+  -- The highest build number the issue was seen in; `last_version` is that build's version. A
+  -- fixed issue seen in a higher build becomes `returned` (versions are text with no order).
+  last_build INTEGER NOT NULL DEFAULT 0,
   sessions INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'new',
   sample_packet INTEGER,
