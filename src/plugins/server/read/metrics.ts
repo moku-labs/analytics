@@ -1,35 +1,34 @@
 /**
- * @file The `metrics` group of the read API (build stage 4): one metric over a range from `metrics`
- * or `metrics_detail`, the player values of `metric_players`, the funnel of `funnel_players`, and
- * percentiles from the summed buckets of the `dist.*` cells.
+ * @file The `metrics` group of the read API (build stage 4): one metric over a range, read from
+ * the tables the scheduled runs fill and never from raw packets. Each metric is read the way
+ * `read/roles.ts` names: its cells (`cells.ts`), its summed buckets (`dist.ts`) or its install
+ * weeks (`cohort.ts`).
  */
-import type { ReadMetricsApi, ServerContext } from "../types";
+import { dayOf } from "../calendar";
+import type { MetricsAnswer, MetricsQuery } from "../types";
+import { queryCells } from "./cells";
+import { queryCohort, queryRetention } from "./cohort";
+import { queryDistribution } from "./dist";
+import { shapeOf } from "./roles";
 
 /**
- * A percentile from summed bucket counts: the bucket that holds the rank, then the geometric middle
- * of its edges. Within a quarter of the value at 2 buckets per doubling, within a half at 1.
+ * Answers one checked `metrics.query` from the game database.
  *
- * @param _counts - Count per bucket, index = bucket.
- * @param _share - The rank as a share, `0.5` for the median.
- * @param _perDoubling - Buckets per doubling of the metric.
- * @throws {Error} Always, until build stage 4.
+ * @param database - The game database.
+ * @param query - The query, checked by `isMetricsQuery`.
+ * @param now - Server time, ms; its day is "today".
+ * @returns The answer.
  * @example
- * percentile(loadCounts, 0.9, 2); // the 90th percentile of the time to the first screen, ms
+ * await queryMetric(database, { project: "mm7k2", metric: "economy.spend", range }, Date.now());
  */
-export function percentile(
-  _counts: readonly number[],
-  _share: number,
-  _perDoubling: number
-): number {
-  throw new Error("not implemented");
-}
-
-/**
- * Builds the `metrics` group of the read API.
- *
- * @param _ctx - The plugin context.
- * @throws {Error} Always, until build stage 4.
- */
-export function createReadMetricsApi(_ctx: ServerContext): ReadMetricsApi {
-  throw new Error("not implemented");
+export function queryMetric(
+  database: D1Database,
+  query: MetricsQuery,
+  now: number
+): Promise<MetricsAnswer> {
+  const shape = shapeOf(query.metric);
+  if (shape.kind === "dist") return queryDistribution(database, query, shape);
+  if (shape.kind === "cohort") return queryCohort(database, query);
+  if (shape.kind === "retention") return queryRetention(database, query);
+  return queryCells(database, query, shape, dayOf(now));
 }

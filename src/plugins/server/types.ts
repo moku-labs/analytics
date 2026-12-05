@@ -179,7 +179,9 @@ export type DayRow = {
   /** A packet of the day had `sample > 1`. */
   estimated: boolean;
   /** The players-per-cell count of the day; absent until the nightly run has tried it. */
-  players?: "full" | "raw-cut" | "allowance";
+  players?: "full" | "part" | "raw-cut" | "allowance";
+  /** `B / done` of a `part` day: what the read API multiplies its player values by. */
+  playersScale?: number;
   /** The distributions of the day; absent until counted. */
   dist?: "full" | "raw-cut" | "allowance";
   /** The funnel count of the night; absent until counted. */
@@ -267,6 +269,9 @@ export type AuditActor = {
 
 /**
  * The answer of a read method: a value, or a refusal with its status. Read methods never throw.
+ * The codes (contract 10 §11): `400` `bad-input` (or `range` for a range that is too long), `403`
+ * `forbidden`, `404` `not-found`, `503` `stale` (the database refused the read) or
+ * `not-configured`.
  *
  * @example
  * const refused: ReadResult<MetricsAnswer> = { ok: false, status: 403, error: "forbidden" };
@@ -450,16 +455,19 @@ export type ProjectView = {
 };
 
 /**
- * A value of a metric row: a group key, a number, a hidden number, or `null`.
+ * A value of a metric row: a group key, a number, a hidden number, or `null`. No boolean
+ * (contract 10 §11, N14).
  *
  * @example
  * const value: CellValue = { value: null, suppressed: true };
  */
-export type CellValue = string | number | boolean | null | Suppressed;
+export type CellValue = string | number | null | Suppressed;
 
 /**
- * One row of `metrics.query`: `day` (absent when the range is folded), the group keys of `by`, the
- * metric's values, `sessions` (packets behind the cell), `players` and `playersWhy`.
+ * One row of `metrics.query`: `day`, the group keys of `by`, the metric's values, `sessions`
+ * (packets behind the cell), `players` and `playersWhy`. A `dist.*` row asked with a `by` without
+ * `"day"` covers the whole range and has no `day`. The keys of each metric are listed in contract
+ * 10 §12, generated from `read/roles.ts`.
  *
  * @example
  * const row: MetricRow = { day: "2026-12-01", currency: "crystals", where: "starBank", count: 412, sum: 10_300, sessions: 380, players: 210, playersWhy: null };
@@ -521,10 +529,10 @@ export type HealthBy = "day" | "version" | "device" | "ramGb" | "screen";
 export type HealthQuery = ProjectInput & {
   /** The days. */
   range: Range;
-  /** The filters. */
+  /** The filters; `country` and `installWeek` are not applied and come back in `ignored`. */
   filters?: Filters;
-  /** The groups: one, or `["day", "version"]`. */
-  by: HealthBy[];
+  /** The groups: one, or exactly `["day", "version"]` (contract 10 §11, D10). */
+  by: [HealthBy] | ["day", "version"];
 };
 
 /**
@@ -547,7 +555,13 @@ export type StatusCounts = {
 };
 
 /**
- * One row of `sessions.health`. Which values are present depends on `by` (spec 02, spec 04).
+ * One row of `sessions.health`. Which values are present depends on `by` (spec 02, spec 04,
+ * contract 10 §11 X7a and §12): rows by `day` or `version` carry `status`, `crashFree`, the means,
+ * the percentiles, `crashedPlayers` and `crashFreePlayers`; rows by `device` or `ramGb` carry
+ * `status`, `firstScreenMs`, `fps`, `slowShare`, `textureMb` and `crashedPlayers`, and a `device`
+ * row also the `ramGb` most of its sessions reported; rows by `screen` carry `status` and
+ * `crashedPlayers`. A row of fewer than 5 sessions has its group keys, `sessions` hidden,
+ * `players` and `playersWhy` only.
  *
  * @example
  * const row: HealthRow = { version: "1.0.3", sessions: 5210, status, crashFree: 0.974, firstScreenMs: 3100, fps: 57.8, peakMb: 604, players: 1210, playersWhy: null };
@@ -559,7 +573,7 @@ export type HealthRow = {
   version?: string;
   /** The phone model, with `by` of `device`. */
   device?: string;
-  /** Memory in GB, with `by` of `ramGb`. */
+  /** Memory in GB as text (`"4"`, `""` unknown), with `by` of `ramGb`; on a `device` row the size most of its sessions reported. */
   ramGb?: string;
   /** The screen, with `by` of `screen`. */
   screen?: string;
@@ -623,6 +637,17 @@ export type RangeInput = ProjectInput & {
   range: Range;
   /** The cursor of the next page, for paged methods. */
   cursor?: string;
+};
+
+/**
+ * The input of `quality.summary`: a project and a range, no cursor (contract 10 §11, D22).
+ *
+ * @example
+ * const input: SummaryInput = { project: "mm7k2", range: { from: "2026-12-01", to: "2026-12-05" } };
+ */
+export type SummaryInput = ProjectInput & {
+  /** The days. */
+  range: Range;
 };
 
 /**
@@ -1378,19 +1403,27 @@ export type ReadProjectsApi = {
  */
 export type ReadMetricsApi = {
   /**
-   * Answers one metric over a range, grouped by `by`. All roles. A cell of fewer than 5 sessions
-   * is `{ value: null, suppressed: true }`; a player value exists per completed day only.
+   * Answers one metric over a range from the metric tables only, grouped by `by`. All roles; every
+   * call leaves one audit row. A cell of fewer than 5 sessions is `{ value: null, suppressed: true }`.
+   * `players` is a number only for a completed day whose row is exactly one stored players cell
+   * (no `country` or `installWeek`, at most one version and one platform, grouped by both keys of
+   * the metric or its first alone); else `null` with `playersWhy`. A `part` day's players are
+   * multiplied by its scale and the answer is `estimated`. `dist.*` answers `p50`, `p90`, `count`
+   * from the days whose distribution is counted; the days left out are in `detail.folded`.
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
-   * @param input - The metric, the range, the filters and the groups.
-   * @returns The rows, or `400`, `403`, `404`, `503` `stale`.
+   * @param input - The metric, the range, the filters, the groups and, for `players.active`, the window.
+   * @returns The rows, or `400` `bad-input`, `403` `forbidden`, `404` `not-found`, `503` `stale`.
    * @example
    * ```ts
+   * // The economy screen of the console, spend by currency and place over five days:
    * const spend = await app.analytics.read.metrics.query(env, actor, {
-   *   project: "mm7k2", metric: "economy.spend", range: { from: "2026-12-01", to: "2026-12-05" }, by: ["currency", "where"]
+   *   project: "mm7k2", metric: "economy.spend", range: { from: "2026-12-03", to: "2026-12-05" }, by: ["currency", "where"]
    * });
-   * spend; // { ok: true, value: { metric: "economy.spend", rows: [{ day: "2026-12-01", currency: "crystals", where: "starBank", count: 412, sum: 10300, … }], … } }
+   * spend; // { ok: true, value: { metric: "economy.spend", estimated: false, detail: { through: "2026-12-04", folded: [] }, ignored: [],
+   * //   rows: [{ day: "2026-12-04", currency: "gold", where: "shop", count: 8, sum: 80, sessions: 8, players: 8, playersWhy: null },
+   * //          { day: "2026-12-05", currency: "gold", where: "shop", count: { value: null, suppressed: true }, …, players: null, playersWhy: "today" }] } }
    * ```
    */
   query(env: WorkerEnv, actor: Actor, input: MetricsQuery): Promise<ReadResult<MetricsAnswer>>;
@@ -1406,16 +1439,21 @@ export type ReadMetricsApi = {
  */
 export type ReadSessionsApi = {
   /**
-   * Answers session health by day, version, device, memory or screen. All roles.
+   * Answers session health by day, version, device, memory or screen, or by day and version, from
+   * the metric tables only. All roles; every call leaves one audit row. `crashFree` counts what
+   * `isCrash` of the protocol counts. Percentiles come from the days whose distribution is counted,
+   * `null` for a day not yet counted. `country` and `installWeek` are not applied (`ignored`).
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
    * @param input - The range, the filters and the groups.
-   * @returns The rows, or `400`, `403`, `404`, `503` `stale`.
+   * @returns The rows, or `400` `bad-input`, `403` `forbidden`, `404` `not-found`, `503` `stale`.
    * @example
    * ```ts
-   * const health = await app.analytics.read.sessions.health(env, actor, { project: "mm7k2", range: { from: "2026-12-01", to: "2026-12-05" }, by: ["version"] });
-   * health; // { ok: true, value: { rows: [{ version: "1.0.3", sessions: 5210, crashFree: 0.974, … }], … } }
+   * // The phones screen: how each model loads and ends its sessions on one day.
+   * const health = await app.analytics.read.sessions.health(env, actor, { project: "mm7k2", range: { from: "2026-12-04", to: "2026-12-04" }, by: ["device"] });
+   * health; // { ok: true, value: { rows: [{ device: "SM-A266B", ramGb: "4", sessions: 5, status: { ok: 0, exited: 3, unhandled: 0, crashed: 1, abnormal: 1 },
+   * //   firstScreenMs: 3000, fps: 40, slowShare: 0.3, textureMb: 400, crashedPlayers: 2, players: null, playersWhy: "filter" }], … } }
    * ```
    */
   health(env: WorkerEnv, actor: Actor, input: HealthQuery): Promise<ReadResult<HealthAnswer>>;
@@ -1436,15 +1474,17 @@ export type ReadQualityApi = {
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
-   * @param input - The project and the range.
-   * @returns The summary, or `400`, `403`, `404`, `503` `stale`.
+   * @param input - The project and the range; no cursor.
+   * @returns The summary, or `400` `bad-input`, `403` `forbidden`, `404` `not-found`, `503` `stale`.
    * @example
    * ```ts
-   * const quality = await app.analytics.read.quality.summary(env, actor, { project: "mm7k2", range: { from: "2026-12-01", to: "2026-12-05" } });
-   * quality; // { ok: true, value: { packets: { accepted: 41200, duplicate: 310, … }, approximate: ["duplicate", "quarantined", "counted"], … } }
+   * // The data-quality screen of the console:
+   * const quality = await app.analytics.read.quality.summary(env, actor, { project: "mm7k2", range: { from: "2026-12-03", to: "2026-12-05" } });
+   * quality; // { ok: true, value: { packets: { accepted: 13, duplicate: 3, quarantined: 7, counted: 1 }, retention: { lastRun: "2026-12-05", deletedPackets: 0 },
+   * //   approximate: ["duplicate", "quarantined", "counted"], … } }
    * ```
    */
-  summary(env: WorkerEnv, actor: Actor, input: RangeInput): Promise<ReadResult<QualitySummary>>;
+  summary(env: WorkerEnv, actor: Actor, input: SummaryInput): Promise<ReadResult<QualitySummary>>;
   /**
    * Quarantine rows of the range, newest first, with a cursor. Admin, dev.
    *

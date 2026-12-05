@@ -1,9 +1,13 @@
 /**
- * @file Composes the module factories into the `Api` of the server plugin. Stage 2 switches on
- * ingest, time and the daily run; every other method throws "not implemented" until its stage.
+ * @file Composes the module factories into the `Api` of the server plugin. Built: ingest, time,
+ * the scheduled runs, `audit.record` and the read methods of build stage 4 (`metrics.query`,
+ * `sessions.health`, `quality.summary`); every other method throws "not implemented" until its
+ * stage.
  */
+import { createAuditApi } from "./audit/api";
 import { createIngestApi } from "./ingest/api";
 import { createProjectsApi } from "./projects/api";
+import { createReadApi } from "./read/api";
 import { createRetentionApi } from "./retention/api";
 import { createRollupApi } from "./rollup/api";
 import { createTimeApi } from "./time/api";
@@ -28,6 +32,8 @@ function notBuilt(): never {
 export function createApi(ctx: ServerContext): Api {
   const projects = createProjectsApi(ctx);
   const time = createTimeApi(ctx, projects);
+  const audit = createAuditApi(ctx, projects);
+  const read = createReadApi(ctx, { projects, audit });
   return {
     ingest: createIngestApi(ctx, { projects, time }),
     time: { answer: time.answer },
@@ -45,13 +51,13 @@ export function createApi(ctx: ServerContext): Api {
         retireKey: notBuilt,
         registerSchema: notBuilt
       },
-      metrics: { query: notBuilt },
-      sessions: { health: notBuilt },
-      quality: { summary: notBuilt, quarantine: notBuilt },
+      metrics: read.metrics,
+      sessions: read.sessions,
+      quality: { summary: read.quality.summary, quarantine: notBuilt },
       issues: { list: notBuilt, get: notBuilt, setStatus: notBuilt },
       records: { search: notBuilt, session: notBuilt },
       players: { unique: notBuilt, get: notBuilt, export: notBuilt, delete: notBuilt }
     },
-    audit: { record: notBuilt, list: notBuilt }
+    audit
   };
 }

@@ -1,0 +1,375 @@
+/**
+ * @file `metrics.query` over the cells of `metrics`, or of `metrics_detail` when a `country` or
+ * `installWeek` filter or group asks for it (spec 02 "read", spec 04 "Players per metric cell"):
+ * one grouped `SELECT` per call, the under-5 rule on every value, and a player value only where a
+ * row is exactly one stored row of `metric_players`. Unique counts are never added up: any other
+ * row is `null` with `"filter"`.
+ */
+import { rowsOf } from "../projects/api";
+import type { Filters, MetricRow, MetricsAnswer, MetricsQuery, PlayersWhy } from "../types";
+import { type DayState, dayStatements, daysOf, dayWhy, detailOf, sampled, scaleOf } from "./days";
+import { listOf } from "./input";
+import type { MetricShape } from "./roles";
+import { missing, none, type PlayersValue, playersOf, suppress } from "./suppress";
+
+/**
+ * One group of `by` besides `day`, with its SQL over the stored row.
+ *
+ * @example
+ * const group: Group = { name: "currency", column: "k1" };
+ */
+export type Group = {
+  /** The name in `by` and in the row. */
+  name: string;
+  /** Its SQL. */
+  column: string;
+};
+
+/** A grouped cell: the day, the group values `g0`, `g1`, … and the sums. */
+type Grouped = {
+  day: string;
+  count: number;
+  sum: number;
+  sessions: number;
+  [group: `g${number}`]: string;
+};
+
+/** One row of `metric_players`. */
+type PlayerCell = {
+  day: string;
+  version: string;
+  platform: string;
+  k1: string;
+  k2: string;
+  players: number;
+  behind: number;
+};
+
+/** The stored columns of the place filters and groups. */
+const placeColumns: Readonly<Record<string, string>> = Object.freeze({
+  version: "version",
+  platform: "platform",
+  country: "country",
+  installWeek: "install_week"
+});
+
+/** The windows of `players.active` and the cells that hold them. */
+const windowMetrics: Readonly<Record<string, string>> = Object.freeze({
+  week: "players.activeWeek",
+  month: "players.activeMonth"
+});
+
+/** The place filters, in the order their SQL is written. */
+const placeFilters = ["version", "platform", "country", "installWeek"] as const;
+
+/**
+ * The groups of `by` besides `day`, each once, in the order given.
+ *
+ * @param shape - The metric's shape.
+ * @param by - The names asked for.
+ * @returns The groups.
+ * @example
+ * groupsOf(shapeOf("economy.spend"), ["day", "currency"]); // [{ name: "currency", column: "k1" }]
+ */
+export function groupsOf(shape: MetricShape, by: readonly string[] = []): Group[] {
+  const groups: Group[] = [];
+  for (const name of by) {
+    if (groups.some(group => group.name === name)) continue;
+    const index = shape.keys.indexOf(name);
+    const column = index === -1 ? placeColumns[name] : shape.columns[index];
+    if (column !== undefined && name !== "day") groups.push({ name, column });
+  }
+  return groups;
+}
+
+/**
+ * The SQL of the place filters to apply, as `IN` lists bound as JSON from `?first` on.
+ *
+ * @param filters - The filters.
+ * @param applied - The filter names to apply.
+ * @param first - The number of the first placeholder.
+ * @returns The `AND …` text and its values.
+ * @example
+ * whereOf({ version: "1.0.3" }, ["version"], 4); // { sql: " AND version IN (SELECT value FROM json_each(?4))", values: ['["1.0.3"]'] }
+ */
+export function whereOf(
+  filters: Filters | undefined,
+  applied: readonly string[],
+  first: number
+): { sql: string; values: string[] } {
+  let sql = "";
+  const values: string[] = [];
+  for (const name of placeFilters) {
+    const list = listOf<string>(filters?.[name]);
+    if (list.length === 0 || !applied.includes(name)) continue;
+    values.push(JSON.stringify(list));
+    sql += ` AND ${placeColumns[name]} IN (SELECT value FROM json_each(?${first + values.length - 1}))`;
+  }
+  return { sql, values };
+}
+
+/**
+ * The filters given that the answer did not apply, by name.
+ *
+ * @param filters - The filters.
+ * @param names - The names that are not applied.
+ * @returns The names given among them.
+ * @example
+ * ignoredOf({ version: "1.0.3" }, ["version"]); // ["version"]
+ */
+export function ignoredOf(
+  filters: Filters | undefined,
+  names: readonly (keyof Filters)[]
+): string[] {
+  return names.filter(name => listOf(filters?.[name]).length > 0);
+}
+
+/**
+ * The grouped `SELECT` of one metric's cells over the range.
+ *
+ * @param database - The game database.
+ * @param source - The table, the stored metric name and the filters to apply.
+ * @param source.table - `metrics` or `metrics_detail`.
+ * @param source.metric - The stored metric name.
+ * @param source.applied - The filter names to apply.
+ * @param query - The query.
+ * @param groups - The groups.
+ * @returns The statement.
+ */
+function cellsStatement(
+  database: D1Database,
+  source: { table: string; metric: string; applied: readonly string[] },
+  query: MetricsQuery,
+  groups: readonly Group[]
+): D1PreparedStatement {
+  const where = whereOf(query.filters, source.applied, 4);
+  const columns = groups.map((group, index) => `${group.column} AS g${index}, `).join("");
+  const order = ["day", ...groups.map((_group, index) => `g${index}`)].join(", ");
+  return database
+    .prepare(
+      `SELECT day, ${columns}SUM(count) AS count, SUM(sum) AS sum, SUM(sessions) AS sessions
+       FROM ${source.table} WHERE metric = ?1 AND day >= ?2 AND day <= ?3${where.sql}
+       GROUP BY ${order} ORDER BY ${order}`
+    )
+    .bind(source.metric, query.range.from, query.range.to, ...where.values);
+}
+
+/**
+ * Why no row of the query can be one stored row of `metric_players`, or `undefined` when each
+ * can: a metric without players per cell, the detail table, a list of versions or platforms, or a
+ * `by` that is neither both keys of the metric nor its first alone.
+ *
+ * @param shape - The metric's shape.
+ * @param query - The query.
+ * @param groups - The groups.
+ * @param detail - Whether the cells come from `metrics_detail`.
+ * @returns `"filter"`, or `undefined`.
+ */
+function fitOf(
+  shape: MetricShape,
+  query: MetricsQuery,
+  groups: readonly Group[],
+  detail: boolean
+): PlayersWhy | undefined {
+  if (!shape.players || detail) return "filter";
+  const filters = query.filters;
+  if (listOf(filters?.version).length > 1 || listOf(filters?.platform).length > 1) return "filter";
+  const grouped = shape.keys.filter(key => groups.some(group => group.name === key));
+  const firstAlone = grouped.length === 1 && grouped[0] === shape.keys[0];
+  return grouped.length === shape.keys.length || firstAlone ? undefined : "filter";
+}
+
+/**
+ * The value of a group in a grouped cell.
+ *
+ * @param cell - The cell.
+ * @param groups - The groups.
+ * @param name - The group name.
+ * @returns Its value, or `undefined` when not grouped by it.
+ */
+function groupValue(cell: Grouped, groups: readonly Group[], name: string): string | undefined {
+  const index = groups.findIndex(group => group.name === name);
+  return index === -1 ? undefined : cell[`g${index}`];
+}
+
+/**
+ * The keys of the stored `metric_players` rows one row may be, best first: the level of the
+ * version and the platform, `k1`, and `k2` (`'*'` for a metric grouped by its first key alone,
+ * then `''` for a metric that has no second key).
+ *
+ * @param shape - The metric's shape.
+ * @param query - The query.
+ * @param groups - The groups.
+ * @param cell - The row's cell.
+ * @returns The keys.
+ */
+function playerKeysOf(
+  shape: MetricShape,
+  query: MetricsQuery,
+  groups: readonly Group[],
+  cell: Grouped
+): string[] {
+  const level = (name: "version" | "platform") =>
+    groupValue(cell, groups, name) ?? listOf<string>(query.filters?.[name])[0] ?? "*";
+  const [first, ...rest] = shape.keys.map(key => groupValue(cell, groups, key));
+  const whole = rest.every(value => value !== undefined);
+  const seconds = shape.keys.length < 2 ? [""] : ["*", ""];
+  const k2 = whole && rest.length > 0 ? [rest.join(":")] : seconds;
+  const base = [cell.day, level("version"), level("platform"), first ?? ""];
+  return k2.map(second => [...base, second].join("\u001F"));
+}
+
+/**
+ * The player value of one row.
+ *
+ * @param context - What the rows share.
+ * @param cell - The row's cell.
+ * @returns The value, and whether a `part` day's scale multiplied it.
+ */
+function playersOfRow(context: RowContext, cell: Grouped): PlayersValue & { scaled: boolean } {
+  const state = context.days.get(cell.day);
+  const why = context.fit ?? dayWhy(state, cell.day, context.today);
+  if (why) return { ...missing(why), scaled: false };
+  const keys = playerKeysOf(context.shape, context.query, context.groups, cell);
+  const stored = keys.map(key => context.players.get(key)).find(found => found !== undefined);
+  if (!stored) return { ...missing("filter"), scaled: false };
+  const scale = scaleOf(state);
+  return { ...playersOf(Math.round(stored.players * scale), stored.behind), scaled: scale !== 1 };
+}
+
+/** What every row of one answer shares. */
+type RowContext = {
+  shape: MetricShape;
+  query: MetricsQuery;
+  groups: Group[];
+  fit: PlayersWhy | undefined;
+  today: string;
+  days: Map<string, DayState>;
+  players: Map<string, PlayerCell>;
+  active: Map<string, number>;
+};
+
+/**
+ * The key of a grouped cell: its day and group values.
+ *
+ * @param cell - The cell.
+ * @param groups - The groups.
+ * @returns The key.
+ */
+function cellKey(cell: Grouped, groups: readonly Group[]): string {
+  return [cell.day, ...groups.map((_group, index) => cell[`g${index}`])].join("\u001F");
+}
+
+/**
+ * The values of one row, each hidden when its cell is small.
+ *
+ * @param context - What the rows share.
+ * @param cell - The row's cell.
+ * @returns The value keys of the metric.
+ */
+function valuesOf(context: RowContext, cell: Grouped): MetricRow {
+  const values: MetricRow = {};
+  const shown = (value: number) => suppress(value, cell.sessions);
+  for (const key of context.shape.values) {
+    if (key === "count") values.count = shown(cell.count);
+    if (key === "sum") values.sum = shown(cell.sum);
+    if (key === "seconds") values.seconds = cell.count > 0 ? shown(cell.sum / cell.count) : none;
+    if (key === "perPlayer") values.perPlayer = perPlayerOf(context, cell);
+  }
+  return values;
+}
+
+/**
+ * Starts per active player of the same group; never added up from unique counts.
+ *
+ * @param context - What the rows share.
+ * @param cell - The row's cell.
+ * @returns The value, hidden when the cell is small; `null` with no active player.
+ */
+function perPlayerOf(context: RowContext, cell: Grouped): MetricRow[string] {
+  const active = context.active.get(cellKey(cell, context.groups)) ?? 0;
+  return active > 0 ? suppress(cell.count / active, cell.sessions) : none;
+}
+
+/**
+ * Builds one row: `day`, the groups, the values, `sessions`, `players` and `playersWhy`.
+ *
+ * @param context - What the rows share.
+ * @param cell - The row's cell.
+ * @returns The row, and whether its player value was scaled.
+ */
+function rowOf(context: RowContext, cell: Grouped): { row: MetricRow; scaled: boolean } {
+  const row: MetricRow = { day: cell.day };
+  for (const [index, group] of context.groups.entries()) row[group.name] = cell[`g${index}`] ?? "";
+  const { scaled, ...players } = playersOfRow(context, cell);
+  const values = valuesOf(context, cell);
+  return {
+    row: { ...row, ...values, sessions: suppress(cell.sessions, cell.sessions), ...players },
+    scaled
+  };
+}
+
+/**
+ * Answers `metrics.query` from the cells, in one `batch()`: the cells, the days of the range,
+ * `through`, the stored players of the metric and, for `perPlayer`, the `players.active` cells
+ * grouped the same way.
+ *
+ * @param database - The game database.
+ * @param query - A checked query.
+ * @param shape - The metric's shape.
+ * @param today - Today, UTC.
+ * @returns The answer.
+ * @example
+ * await queryCells(database, query, shapeOf(query.metric), dayOf(Date.now()));
+ */
+export async function queryCells(
+  database: D1Database,
+  query: MetricsQuery,
+  shape: MetricShape,
+  today: string
+): Promise<MetricsAnswer> {
+  const groups = groupsOf(shape, query.by);
+  const windowed =
+    query.metric === "players.active" ? (windowMetrics[query.window ?? "day"] ?? "") : "";
+  const metric = windowed || query.metric;
+  const place: (keyof Filters)[] = ["country", "installWeek"];
+  const byPlace = groups.some(group => group.name === "country" || group.name === "installWeek");
+  const detail = shape.detail && (ignoredOf(query.filters, place).length > 0 || byPlace);
+  const applied = [windowed ? "" : "version", "platform", ...(detail ? place : [])];
+  const table = detail ? "metrics_detail" : "metrics";
+  const statements = [
+    cellsStatement(database, { table, metric, applied }, query, groups),
+    ...dayStatements(database, query.range),
+    database
+      .prepare(
+        "SELECT day, version, platform, k1, k2, players, behind FROM metric_players WHERE metric = ?1 AND day >= ?2 AND day <= ?3"
+      )
+      .bind(metric, query.range.from, query.range.to),
+    cellsStatement(database, { table, metric: "players.active", applied }, query, groups)
+  ];
+  const [cells, days, through, stored, active] = await database.batch(statements);
+  const known = daysOf(days, through);
+  const context: RowContext = {
+    shape,
+    query,
+    groups,
+    fit: fitOf(shape, query, groups, detail),
+    today,
+    days: new Map(known.days.map(day => [day.day, day])),
+    players: new Map(
+      rowsOf<PlayerCell>(stored).map(cell => [
+        [cell.day, cell.version, cell.platform, cell.k1, cell.k2].join("\u001F"),
+        cell
+      ])
+    ),
+    active: new Map(rowsOf<Grouped>(active).map(cell => [cellKey(cell, groups), cell.count]))
+  };
+  const built = rowsOf<Grouped>(cells).map(cell => rowOf(context, cell));
+  return {
+    metric: query.metric,
+    estimated: sampled(known.days) || built.some(entry => entry.scaled),
+    detail: detailOf(known.days, known.through),
+    ignored: windowed ? ignoredOf(query.filters, ["version"]) : [],
+    rows: built.map(entry => entry.row)
+  };
+}
