@@ -47,6 +47,19 @@ export const defaultTransport: TransportSettings = {
 };
 
 /**
+ * A global object the page may have, read by name so that it type-checks whether the program has
+ * the DOM types or only the workers types (which declare `crypto`, `navigator` and `performance`
+ * as plain constants, not as members of `globalThis`).
+ *
+ * @param name - The global's name.
+ * @returns The global, or `undefined` when it is missing or not an object.
+ */
+function pageGlobal<T extends object>(name: string): Partial<T> | undefined {
+  const value: unknown = Reflect.get(globalThis, name);
+  return typeof value === "object" && value !== null ? (value as Partial<T>) : undefined;
+}
+
+/**
  * The page's `localStorage`, or `undefined` where the page has none or refuses it.
  *
  * @returns The storage, if any.
@@ -66,8 +79,9 @@ function pageStorage(): Storage | undefined {
  */
 function randomBytes(): Uint8Array {
   const bytes = new Uint8Array(16);
-  if (typeof globalThis.crypto?.getRandomValues === "function") {
-    return globalThis.crypto.getRandomValues(bytes);
+  const pageCrypto = pageGlobal<Crypto>("crypto");
+  if (typeof pageCrypto?.getRandomValues === "function") {
+    return pageCrypto.getRandomValues(bytes);
   }
   return bytes.map(() => Math.floor(Math.random() * 256));
 }
@@ -82,7 +96,7 @@ function randomBytes(): Uint8Array {
  */
 async function verifySignature(key: string, text: string, signature: string): Promise<boolean> {
   try {
-    const subtle = globalThis.crypto?.subtle;
+    const subtle = pageGlobal<Crypto>("crypto")?.subtle;
     const keyBytes = fromBase64url(key);
     const signed = fromBase64url(signature);
     if (subtle === undefined || keyBytes === undefined || signed === undefined) return false;
@@ -170,7 +184,8 @@ function fromAgent(agent: string): Pick<Device, "platform" | "os" | "device"> {
  * @returns The device.
  */
 function readDevice(): Device {
-  const page: Partial<Navigator> & { deviceMemory?: unknown } = globalThis.navigator ?? {};
+  const page: Partial<Navigator> & { deviceMemory?: unknown } =
+    pageGlobal<Navigator>("navigator") ?? {};
   const memory = page.deviceMemory;
   return {
     ...fromAgent(page.userAgent ?? ""),
@@ -220,7 +235,7 @@ export const realSeams: Seams = {
     remove: key => pageStorage()?.removeItem(keyPrefix + key)
   },
   now: () => Date.now(),
-  ticks: () => globalThis.performance?.now() ?? Date.now(),
+  ticks: () => pageGlobal<Performance>("performance")?.now?.() ?? Date.now(),
   random: () => base64url(randomBytes()),
   verify: verifySignature,
   device: readDevice
