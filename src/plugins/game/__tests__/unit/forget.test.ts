@@ -88,12 +88,12 @@ function boot(
   const scope: Scope = { ...parts.scope, host };
   const kit = createKit(scope);
   if (options.start !== false) {
-    parts.state.started = true;
+    parts.state.core.started = true;
     kit.transport.load();
     kit.forget.load();
   }
   if (options.begin !== false) {
-    parts.state.consent = true;
+    parts.state.core.consent = true;
     kit.sessions.begin();
   }
   return { ...parts, scope, kit, emitted };
@@ -125,8 +125,8 @@ function apiOf(fake: Fake) {
   } as unknown as GameContext;
   const kit = createKit(createScope(ctx));
   const api = createApi(ctx);
-  state.started = true;
-  state.consent = true;
+  state.core.started = true;
+  state.core.consent = true;
   kit.transport.load();
   kit.forget.load();
   kit.sessions.begin();
@@ -140,21 +140,21 @@ describe("forget", () => {
       const fake = fakeSeams();
       fake.reply = forgetReply(answer({ taken: true }));
       const { kit, state, emitted } = hosted(fake);
-      const id = state.player ?? "";
+      const id = state.identity.player ?? "";
       kit.sessions.announce();
       kit.transport.pack();
-      expect(state.queue).toHaveLength(1);
-      if (mode === "consent") state.consent = false;
-      else state.control = { ...state.control, collect: false };
+      expect(state.transport.queue).toHaveLength(1);
+      if (mode === "consent") state.core.consent = false;
+      else state.transport.control = { ...state.transport.control, collect: false };
 
       kit.forget.request();
 
-      expect(state.queue).toEqual([]);
+      expect(state.transport.queue).toEqual([]);
       expect(fake.stored.get("queue")).toBe("[]");
       // With the switch off no id is made; with it on, the new session runs under a new one.
       expect(fake.stored.get("player") ?? "").not.toContain(id);
-      expect(state.player).not.toBe(id);
-      expect(state.player === undefined).toBe(mode === "consent");
+      expect(state.identity.player).not.toBe(id);
+      expect(state.identity.player === undefined).toBe(mode === "consent");
       kit.transport.rest();
       await drain();
       const [sent] = forgetsOf(fake);
@@ -172,18 +172,18 @@ describe("forget", () => {
   it("forget: with consent left on, forget() itself opens a session under a new id before any edge, and the old request stays pending", () => {
     const fake = fakeSeams();
     const { kit, state } = hosted(fake);
-    const old = state.player;
-    const oldSession = state.session?.id;
+    const old = state.identity.player;
+    const oldSession = state.sessions.session?.id;
 
     kit.forget.request();
 
-    expect(state.session).toBeDefined();
-    expect(state.session?.id).not.toBe(oldSession);
-    expect(state.session?.player).toBeDefined();
-    expect(state.session?.player).not.toBe(old);
-    expect(state.player).toBe(state.session?.player);
-    expect(JSON.parse(fake.stored.get("player") ?? "{}").id).toBe(state.player);
-    expect(state.forget?.id).toBe(old);
+    expect(state.sessions.session).toBeDefined();
+    expect(state.sessions.session?.id).not.toBe(oldSession);
+    expect(state.sessions.session?.player).toBeDefined();
+    expect(state.sessions.session?.player).not.toBe(old);
+    expect(state.identity.player).toBe(state.sessions.session?.player);
+    expect(JSON.parse(fake.stored.get("player") ?? "{}").id).toBe(state.identity.player);
+    expect(state.forget.forget?.id).toBe(old);
     expect(storedRequest(fake)?.id).toBe(old);
     expect(fake.requests).toHaveLength(0);
   });
@@ -194,23 +194,25 @@ describe("forget", () => {
     const old = idOf(90);
     fake.stored.set("player", JSON.stringify({ id: old, month: "2026-12" }));
     const parts = boot(fake, {}, { start: false, begin: false });
-    parts.state.consent = true;
+    parts.state.core.consent = true;
 
     parts.kit.forget.request();
 
-    expect(parts.state.session).toBeUndefined();
+    expect(parts.state.sessions.session).toBeUndefined();
     expect(fake.stored.has("player")).toBe(false);
     expect(storedRequest(fake)?.id).toBe(old);
     expect(forgotten(parts.emitted)).toEqual([]);
 
-    parts.state.started = true;
+    parts.state.core.started = true;
     parts.kit.transport.load();
     parts.kit.forget.load();
     parts.kit.sessions.begin();
-    expect(parts.state.session?.player).toMatch(/^[\w-]{22}$/);
-    expect(parts.state.session?.player).not.toBe(old);
-    expect(JSON.parse(fake.stored.get("player") ?? "{}").id).toBe(parts.state.session?.player);
-    expect(parts.state.forget?.id).toBe(old);
+    expect(parts.state.sessions.session?.player).toMatch(/^[\w-]{22}$/);
+    expect(parts.state.sessions.session?.player).not.toBe(old);
+    expect(JSON.parse(fake.stored.get("player") ?? "{}").id).toBe(
+      parts.state.sessions.session?.player
+    );
+    expect(parts.state.forget.forget?.id).toBe(old);
   });
 
   // Bug: a game without a project gets another reason, or a request is stored that nothing can send.
@@ -221,7 +223,7 @@ describe("forget", () => {
     expect(noId.fake.stored.has("forget")).toBe(false);
 
     const withId = boot(fakeSeams(), { project: "" });
-    expect(withId.state.player).toBeDefined();
+    expect(withId.state.identity.player).toBeDefined();
     withId.kit.forget.request();
     expect(forgotten(withId.emitted)).toEqual([{ taken: false, reason: "no-project" }]);
     expect(withId.fake.stored.has("forget")).toBe(false);
@@ -236,25 +238,27 @@ describe("forget", () => {
       fake.stored.delete(key);
     };
     const first = boot(fake);
-    const old = first.state.player;
+    const old = first.state.identity.player;
 
     first.kit.forget.request();
 
-    expect(first.state.session?.player).not.toBe(old);
-    expect(JSON.parse(fake.stored.get("player") ?? "{}").id).toBe(first.state.session?.player);
+    expect(first.state.sessions.session?.player).not.toBe(old);
+    expect(JSON.parse(fake.stored.get("player") ?? "{}").id).toBe(
+      first.state.sessions.session?.player
+    );
 
     // The app dies and starts again with the old key back in place.
     fake.stored.set("player", JSON.stringify({ id: old, month: "2026-12" }));
     const second = boot(fake);
-    expect(second.state.session?.player).toBeDefined();
-    expect(second.state.session?.player).not.toBe(old);
+    expect(second.state.sessions.session?.player).toBeDefined();
+    expect(second.state.sessions.session?.player).not.toBe(old);
   });
 
   // Bug: the dev log line of the request names the id, or the request leaves a dev page.
   it("forget: the dev log line of a request holds no id", async () => {
     const fake = fakeSeams();
     const { kit, state, log, emitted } = hosted(fake, { transport: { dev: "log" } });
-    const id = state.player ?? "";
+    const id = state.identity.player ?? "";
 
     kit.forget.request();
     kit.transport.rest();
@@ -265,7 +269,7 @@ describe("forget", () => {
     expect(logged(log)).not.toContain(id);
     expect(fake.requests).toHaveLength(0);
     expect(fake.stored.has("forget")).toBe(false);
-    expect(state.forget).toBeUndefined();
+    expect(state.forget.forget).toBeUndefined();
     expect(forgotten(emitted)).toEqual([{ taken: false, reason: "dev" }]);
   });
 
@@ -285,7 +289,7 @@ describe("forget", () => {
       await drain();
       expect(forgetsOf(fake)).toHaveLength(1);
       expect(storedRequest(fake)?.quietUntil).toBe(noon + wait);
-      expect(first.state.network.quietUntil).toBe(0);
+      expect(first.state.transport.network.quietUntil).toBe(0);
 
       first.kit.transport.rest();
       await drain();
@@ -316,7 +320,7 @@ describe("forget", () => {
     kit.transport.rest();
     await drain();
     expect(forgetsOf(fake)).toHaveLength(1);
-    expect(state.network.last.sent).toBe(0);
+    expect(state.transport.network.last.sent).toBe(0);
 
     kit.sessions.announce();
     kit.transport.flush();
@@ -326,7 +330,7 @@ describe("forget", () => {
       true,
       false
     ]);
-    expect(state.network.last.sent).toBe(1);
+    expect(state.transport.network.last.sent).toBe(1);
   });
 
   // Bug: a request that was answered but could not be removed is lost, or its event is not heard again.
@@ -342,7 +346,7 @@ describe("forget", () => {
     first.kit.transport.rest();
     await drain();
     expect(forgotten(first.emitted)).toEqual([{ taken: true }]);
-    expect(first.state.forget).toBeUndefined();
+    expect(first.state.forget.forget).toBeUndefined();
     expect(fake.stored.has("forget")).toBe(true);
 
     const second = boot(fake);
@@ -402,18 +406,18 @@ describe("forget", () => {
     const fake = fakeSeams();
     fake.reply = forgetReply(answer({ taken: true }));
     const { kit, state } = hosted(fake);
-    const old = state.player ?? "";
+    const old = state.identity.player ?? "";
     kit.records.track({ name: "album.packOpened", fields: { rarity: "rare", fresh: true } });
     kit.sessions.announce();
     kit.transport.pack();
     kit.records.track({ name: "album.packOpened", fields: { rarity: "common", fresh: false } });
-    expect(state.queue).toHaveLength(1);
-    expect(state.buffer).toHaveLength(1);
+    expect(state.transport.queue).toHaveLength(1);
+    expect(state.records.buffer).toHaveLength(1);
 
     kit.forget.request();
 
-    expect(state.buffer).toEqual([]);
-    expect(state.queue).toEqual([]);
+    expect(state.records.buffer).toEqual([]);
+    expect(state.transport.queue).toEqual([]);
     kit.records.track({ name: "album.packOpened", fields: { rarity: "common", fresh: true } });
     kit.transport.rest();
     kit.transport.flush();
@@ -423,7 +427,9 @@ describe("forget", () => {
     expect(packets.length).toBeGreaterThan(0);
     for (const packet of packets) {
       expect(packet.body).not.toContain(old);
-      expect((JSON.parse(packet.body) as { player: { id: string } }).player.id).toBe(state.player);
+      expect((JSON.parse(packet.body) as { player: { id: string } }).player.id).toBe(
+        state.identity.player
+      );
     }
     expect(JSON.parse(forgetsOf(fake)[0]?.body ?? "{}")).toEqual({ v: 1, player: old });
   });
@@ -441,7 +447,7 @@ describe("forget", () => {
       const fake = fakeSeams();
       fake.reply = forgetReply(reply);
       const { kit, state, emitted } = hosted(fake);
-      const id = state.player ?? "";
+      const id = state.identity.player ?? "";
       kit.forget.request();
       kit.transport.rest();
       await drain();
@@ -449,7 +455,7 @@ describe("forget", () => {
       await drain();
       expect(forgotten(emitted)).toEqual([event(id)]);
       expect(fake.stored.has("forget")).toBe(false);
-      expect(state.forget).toBeUndefined();
+      expect(state.forget.forget).toBeUndefined();
       expect(forgetsOf(fake)).toHaveLength(1);
     }
 
@@ -487,7 +493,7 @@ describe("forget", () => {
       await drain();
       expect(forgotten(emitted)).toEqual([]);
       expect(fake.stored.has("forget")).toBe(true);
-      expect(state.forget).toBeDefined();
+      expect(state.forget.forget).toBeDefined();
     }
     const dead = fakeSeams();
     dead.reply = () => "reject";
@@ -496,7 +502,7 @@ describe("forget", () => {
     lost.kit.transport.rest();
     await drain();
     expect(forgotten(lost.emitted)).toEqual([]);
-    expect(lost.state.forget).toBeDefined();
+    expect(lost.state.forget.forget).toBeDefined();
   });
 
   // Bug: the term is counted from the id's month or off by one, so a live request is dropped or an old one is kept.
@@ -522,9 +528,9 @@ describe("forget", () => {
     made.reply = forgetReply(answer({ taken: true }));
     made.stored.set("player", JSON.stringify({ id: idOf(62), month: "2025-12" }));
     const twelve = boot(made);
-    expect(twelve.state.player).toBe(idOf(62));
+    expect(twelve.state.identity.player).toBe(idOf(62));
     twelve.kit.forget.request();
-    expect(twelve.state.forget?.since).toBe("2026-12-05");
+    expect(twelve.state.forget.forget?.since).toBe("2026-12-05");
     twelve.kit.transport.rest();
     await drain();
     expect(JSON.parse(forgetsOf(made)[0]?.body ?? "{}")).toEqual({ v: 1, player: idOf(62) });
@@ -536,7 +542,7 @@ describe("forget", () => {
     const refused = fakeSeams();
     refused.reply = forgetReply(answer({}, 401));
     const one = hosted(refused);
-    const id = one.state.player ?? "";
+    const id = one.state.identity.player ?? "";
     one.kit.forget.request();
     one.kit.transport.rest();
     await drain();
@@ -554,7 +560,7 @@ describe("forget", () => {
       const fake = fakeSeams();
       fake.reply = forgetReply(reply);
       const parts = hosted(fake);
-      const own = parts.state.player ?? "";
+      const own = parts.state.identity.player ?? "";
       parts.kit.forget.request();
       parts.kit.forget.request();
       parts.kit.transport.rest();
@@ -564,14 +570,14 @@ describe("forget", () => {
     }
 
     const dev = hosted(fakeSeams(), { transport: { dev: "log" } });
-    const devId = dev.state.player ?? "";
+    const devId = dev.state.identity.player ?? "";
     dev.kit.forget.request();
     expect(JSON.stringify(forgotten(dev.emitted))).not.toContain(devId);
     expect(logged(dev.log)).not.toContain(devId);
 
     const full = fakeSeams();
     const refusing = hosted(full);
-    const fullId = refusing.state.player ?? "";
+    const fullId = refusing.state.identity.player ?? "";
     full.seams.storage.set = () => {
       throw new Error("the storage is full");
     };
@@ -625,11 +631,11 @@ describe("forget", () => {
 
     const { kit, state } = boot(fake);
 
-    expect(state.queue).toEqual([]);
+    expect(state.transport.queue).toEqual([]);
     expect(fake.stored.get("queue")).toBe("[]");
-    expect(state.buffer).toEqual([]);
-    expect(state.session?.player).not.toBe(old);
-    expect(JSON.parse(fake.stored.get("player") ?? "{}").id).toBe(state.session?.player);
+    expect(state.records.buffer).toEqual([]);
+    expect(state.sessions.session?.player).not.toBe(old);
+    expect(JSON.parse(fake.stored.get("player") ?? "{}").id).toBe(state.sessions.session?.player);
     kit.transport.rest();
     await drain();
     expect(fake.requests.filter(request => request.url.includes("/v1/ingest/"))).toEqual([]);
@@ -655,14 +661,14 @@ describe("forget", () => {
     );
     fake.stored.set("queue", JSON.stringify([{ day: "2026-12-05", body: '{"packet":"p-1"}' }]));
     const { kit, state, emitted } = boot(fake);
-    expect(state.network.held).toBe(true);
+    expect(state.transport.network.held).toBe(true);
 
     kit.transport.rest();
     await drain();
 
     expect(fake.requests.map(request => request.url.includes("/v1/forget/"))).toEqual([true]);
     expect(forgotten(emitted)).toEqual([{ taken: true }]);
-    expect(state.network.pause).toEqual({ length: 4, left: 1 });
+    expect(state.transport.network.pause).toEqual({ length: 4, left: 1 });
   });
 
   // Bug: a reason is missing or wrong, a request is stored that cannot be sent, or a refused store loses half the local part.
@@ -681,17 +687,17 @@ describe("forget", () => {
 
     const refusing = fakeSeams();
     const full = boot(refusing);
-    const before = { session: full.state.session, player: full.state.player };
+    const before = { session: full.state.sessions.session, player: full.state.identity.player };
     refusing.seams.storage.set = (key, value) => {
       if (key === "forget") throw new Error("the storage is full");
       refusing.stored.set(key, value);
     };
     full.kit.sessions.announce();
     full.kit.transport.pack();
-    expect(full.state.queue).toHaveLength(1);
+    expect(full.state.transport.queue).toHaveLength(1);
     full.kit.forget.request();
     // The packet waits as it did: the local part was not done.
-    expect(full.state.queue).toHaveLength(1);
+    expect(full.state.transport.queue).toHaveLength(1);
     full.kit.transport.rest();
     await drain();
 
@@ -701,12 +707,12 @@ describe("forget", () => {
     expect(forgotten(full.emitted)).toEqual([{ taken: false, reason: "storage" }]);
     for (const parts of [noId, noProject, dev, full]) {
       expect(forgetsOf(parts.fake)).toEqual([]);
-      expect(parts.state.forget).toBeUndefined();
+      expect(parts.state.forget.forget).toBeUndefined();
     }
     for (const parts of [noId, noProject, dev]) expect(parts.fake.requests).toEqual([]);
     // Nothing of the local part was done when the request could not be stored.
-    expect(full.state.session).toBe(before.session);
-    expect(full.state.player).toBe(before.player);
+    expect(full.state.sessions.session).toBe(before.session);
+    expect(full.state.identity.player).toBe(before.player);
     expect(refusing.stored.has("player")).toBe(true);
   });
 
@@ -716,22 +722,22 @@ describe("forget", () => {
     fake.reply = forgetReply(answer({ taken: true }));
     const { api, kit, state, emitted } = apiOf(fake);
     expect(api.status().forget).toBe("none");
-    const old = state.player;
+    const old = state.identity.player;
 
     api.forget();
-    const request = state.forget;
+    const request = state.forget.forget;
     const text = fake.stored.get("forget");
-    const player = state.player;
-    const session = state.session;
+    const player = state.identity.player;
+    const session = state.sessions.session;
     expect(api.status().forget).toBe("pending");
 
     api.forget();
 
     expect(forgotten(emitted)).toEqual([{ taken: false, reason: "pending" }]);
-    expect(state.forget).toBe(request);
+    expect(state.forget.forget).toBe(request);
     expect(fake.stored.get("forget")).toBe(text);
-    expect(state.player).toBe(player);
-    expect(state.session).toBe(session);
+    expect(state.identity.player).toBe(player);
+    expect(state.sessions.session).toBe(session);
     expect(request?.id).toBe(old);
     expect(api.status().forget).toBe("pending");
 
@@ -751,8 +757,8 @@ describe("forget", () => {
     await drain();
     expect(forgetsOf(fake)).toHaveLength(1);
     expect(storedRequest(fake)?.pause).toEqual({ length: 1, left: 0 });
-    expect(first.state.network.pause).toEqual({ length: 0, left: 0 });
-    expect(first.state.network.held).toBe(false);
+    expect(first.state.transport.network.pause).toEqual({ length: 0, left: 0 });
+    expect(first.state.transport.network.held).toBe(false);
 
     const second = boot(fake);
     second.kit.transport.rest();
@@ -771,7 +777,7 @@ describe("forget", () => {
     await drain();
     expect(forgetsOf(fake)).toHaveLength(3);
     expect(storedRequest(fake)?.pause).toEqual({ length: 4, left: 3 });
-    expect(fourth.state.network.pause).toEqual({ length: 0, left: 0 });
+    expect(fourth.state.transport.network.pause).toEqual({ length: 0, left: 0 });
     expect(fake.stored.has("control")).toBe(false);
   });
 
@@ -782,8 +788,8 @@ describe("forget", () => {
     const { api, kit, state, emitted } = apiOf(fake);
     kit.sessions.announce();
     kit.transport.pack();
-    const old = state.player;
-    state.failures = 3;
+    const old = state.identity.player;
+    state.guard.failures = 3;
 
     api.forget();
     kit.transport.rest();
@@ -791,9 +797,9 @@ describe("forget", () => {
 
     expect(old).toBeDefined();
     expect(fake.stored.get("player")).not.toContain(old);
-    expect(state.player).not.toBe(old);
-    expect(state.session).toBeUndefined();
-    expect(state.queue).toEqual([]);
+    expect(state.identity.player).not.toBe(old);
+    expect(state.sessions.session).toBeUndefined();
+    expect(state.transport.queue).toEqual([]);
     expect(storedRequest(fake)?.id).toBe(old);
     expect(fake.requests).toEqual([]);
     expect(forgotten(emitted)).toEqual([]);

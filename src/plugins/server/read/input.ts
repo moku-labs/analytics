@@ -23,6 +23,8 @@ import type {
   RangeInput,
   RecordsQuery,
   RetentionInput,
+  RunInput,
+  RunKind,
   SchemaRegistration,
   SummaryInput,
   UniqueQuery
@@ -45,6 +47,7 @@ const issueSorts: ReadonlySet<unknown> = new Set(["last", "sessions", "first"]);
 const rowIdPattern = /^\d{1,16}$/;
 const lowestSeverities: ReadonlySet<unknown> = new Set(["warn", "error"]);
 const uniqueGroups: ReadonlySet<unknown> = new Set(["platform", "country"]);
+const runKinds: ReadonlySet<unknown> = new Set<RunKind>(["hourly", "daily", "retention", "forget"]);
 
 /**
  * Whether a value is a plain object whose fields can be read.
@@ -268,6 +271,21 @@ export function isControlInput(input: unknown): input is ControlInput {
  */
 export function isBudgetInput(input: unknown): input is BudgetInput {
   return isProjectInput(input) && "budget" in input && isCount(input.budget);
+}
+
+/**
+ * Whether the input is a `projects.run`: `kinds` a list of one to four distinct run kinds.
+ *
+ * @param input - The input.
+ * @returns Whether it is.
+ * @example
+ * isRunInput({ project: "mm7k2", kinds: ["forget", "retention", "daily", "hourly"] }); // true
+ */
+export function isRunInput(input: unknown): input is RunInput {
+  if (!isProjectInput(input) || !("kinds" in input)) return false;
+  const kinds: unknown = input.kinds;
+  if (!Array.isArray(kinds) || kinds.length === 0) return false;
+  return kinds.every(kind => runKinds.has(kind)) && new Set(kinds).size === kinds.length;
 }
 
 /**

@@ -30,9 +30,9 @@ export function createClockApi(scope: Scope, guard: GuardApi): ClockApi {
   // A tick counter that went back means the page was reloaded or the counter was reset: the sample
   // no longer says anything, and the device clock is the source again.
   const live = (): ClockState | undefined => {
-    const sample = state.clock;
+    const sample = state.clock.clock;
     if (sample === undefined || elapsed(sample) >= 0) return sample;
-    state.clock = undefined;
+    state.clock.clock = undefined;
     emitTime(scope, { now: seams.now(), source: "device" });
     return undefined;
   };
@@ -43,7 +43,7 @@ export function createClockApi(scope: Scope, guard: GuardApi): ClockApi {
   };
 
   const take = (time: SignedTime, taken: number) => {
-    state.clock = { source: "server", serverNow: time.now, atTicks: taken };
+    state.clock.clock = { source: "server", serverNow: time.now, atTicks: taken };
     emitTime(scope, { now: now(), source: "server" });
   };
 
@@ -51,7 +51,7 @@ export function createClockApi(scope: Scope, guard: GuardApi): ClockApi {
     const taken = seams.ticks();
     if (!Number.isFinite(taken)) return;
     const genuine = await verifyTime(scope, time, nonce);
-    if (genuine && state.started && !blown(state)) take(time, taken);
+    if (genuine && state.core.started && !blown(state)) take(time, taken);
   });
 
   const sample = (time: SignedTime, nonce: string) => {
@@ -60,11 +60,14 @@ export function createClockApi(scope: Scope, guard: GuardApi): ClockApi {
 
   // One time request a start, only on an open network, with no packet on the wire and no sample.
   const cannotAsk = () =>
-    !state.network.open || state.timeAsked || state.sending || state.clock !== undefined;
+    !state.transport.network.open ||
+    state.clock.timeAsked ||
+    state.transport.sending ||
+    state.clock.clock !== undefined;
 
   const ask = guard.wrap("clock", () => {
     if (cannotAsk()) return;
-    state.timeAsked = true;
+    state.clock.timeAsked = true;
 
     // The nonce the signed time must carry: base64url characters of the seam's random text.
     const nonce = seams
@@ -87,7 +90,7 @@ export function createClockApi(scope: Scope, guard: GuardApi): ClockApi {
     if (event.reason !== "background") return;
     const current = live();
     if (event.action !== "push" || current?.source !== "server") return;
-    state.clock = { ...current, source: "counter" };
+    state.clock.clock = { ...current, source: "counter" };
     emitTime(scope, { now: now(), source: "counter" });
   };
 

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { compileMap } from "../../../../cli/sourcemaps";
 import type { Packet } from "../../../../protocol";
 import { buildKey, errorRecord, fixtureMap, upload, uploadRequest } from "./errors-kit";
-import { at, type Bench, bench, packet, record, rows, send } from "./harness";
+import { at, type Bench, bench, nightsDone, packet, record, rows, send } from "./harness";
 
 const start = record("session.start", { firstScreenMs: 2100, clock: "server" }, 0);
 
@@ -61,6 +61,8 @@ describe("issues", () => {
         errorRecord("RangeError", "bad length", ["r (https://g.test/vendor.v2.js:7:9)"])
       ])
     );
+    // Yesterday's night is done: the run keeps no calls for it and resolves every raw fingerprint.
+    await nightsDone(test.game, "2026-12-04");
     const report = await test.app.analytics.rollup.hourly(test.env);
     expect(report.games[0]?.note).toBe("");
 

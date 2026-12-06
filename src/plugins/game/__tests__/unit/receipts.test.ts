@@ -117,8 +117,8 @@ describe("receipts", () => {
     );
     const everything = JSON.stringify([
       [...fake.stored.values()],
-      state.queue,
-      state.buffer,
+      state.transport.queue,
+      state.records.buffer,
       Object.values(log).map(spy => (spy as { mock?: { calls: unknown } }).mock?.calls)
     ]);
     expect(everything).not.toContain("PROOF-SECRET-7731");
@@ -127,9 +127,9 @@ describe("receipts", () => {
   // Bug: a player who switched the analytics off cannot have a purchase checked.
   it("receipts: a check is sent with consent off", async () => {
     const { kit, fake, state, emitted } = ready(verdictReply("valid"));
-    state.consent = false;
-    state.on = false;
-    state.control = { ...state.control, collect: false };
+    state.core.consent = false;
+    state.core.on = false;
+    state.transport.control = { ...state.transport.control, collect: false };
 
     kit.receipts.check(input);
     await drain();
@@ -153,11 +153,11 @@ describe("receipts", () => {
   // Bug: with no project or a blown fuse the call is silent, so a shop waits for an event.
   it("receipts: with no project and with a blown fuse the answer is unverified and nothing is sent", async () => {
     const off = ready(verdictReply("valid"));
-    off.state.started = false;
+    off.state.core.started = false;
     off.kit.receipts.check(input);
 
     const blown = ready(verdictReply("valid"));
-    blown.state.failures = 3;
+    blown.state.guard.failures = 3;
     blown.kit.receipts.check(input);
     await drain();
 
@@ -175,7 +175,7 @@ describe("receipts", () => {
     const { kit, state, emitted } = ready("stall");
 
     kit.receipts.check(input);
-    state.failures = 3;
+    state.guard.failures = 3;
     await vi.advanceTimersByTimeAsync(5000);
 
     expect(receiptsOf(emitted)).toEqual([{ purchase: "2000000123", verdict: "unverified" }]);
@@ -184,7 +184,7 @@ describe("receipts", () => {
   // Bug: a quiet period of the server is broken by a receipt call.
   it("receipts: during the quiet hours nothing is sent; after them it is", async () => {
     const { kit, fake, state, emitted } = ready(verdictReply("valid"));
-    state.network.quietUntil = noon + 3_600_000;
+    state.transport.network.quietUntil = noon + 3_600_000;
 
     kit.receipts.check(input);
     await drain();
@@ -241,6 +241,6 @@ describe("receipts", () => {
       throwing.receipts.check(input);
     }).not.toThrow();
     await drain();
-    expect(loud.state.failures).toBe(0);
+    expect(loud.state.guard.failures).toBe(0);
   });
 });

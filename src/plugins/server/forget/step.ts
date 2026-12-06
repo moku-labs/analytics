@@ -522,17 +522,20 @@ function isOverAllowance(head: Head, row: ProjectRow, tenth: number): boolean {
 /**
  * `forgetStep`: one step of a game's sweep, by the state it reads. Nothing past a day's allowance:
  * `deletes.read` at `limits.forgetRead`, or `deletes.rows` at a tenth of the budget while no request
- * is 7 days old (E). Throws what D1 throws; the caller ends the game's work then.
+ * is 7 days old (E); a step by hand passes both and still adds to them. Throws what D1 throws; the
+ * caller ends the game's work then.
  *
  * @param database - The game database.
  * @param row - The project row.
  * @param now - Server time, ms.
+ * @param byHand - An admin's run: past the day's allowances.
  * @returns What the step did.
  */
 export async function forgetStep(
   database: D1Database,
   row: ProjectRow,
-  now: number
+  now: number,
+  byHand = false
 ): Promise<StepOutcome> {
   // Read the cursor, today's counters and what the state needs, in one batch.
   const today = dayOf(now);
@@ -555,7 +558,7 @@ export async function forgetStep(
   };
   const work = workOf(database, input, was);
   if (!work) return { kind: "idle", ...quiet };
-  if (isOverAllowance(head, row, tenth)) return { kind: "allowance", ...quiet };
+  if (!byHand && isOverAllowance(head, row, tenth)) return { kind: "allowance", ...quiet };
 
   // Write the work batch, ending on the compare-and-set of the cursor.
   const statements = work.statements.map(step => step.statement);

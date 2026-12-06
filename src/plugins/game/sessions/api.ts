@@ -6,6 +6,7 @@ import { keptAt } from "../../../protocol";
 import { defaultBackgroundSeconds } from "../calendar";
 import { blown } from "../fuse";
 import type { IdentityApi, PerfApi, RecordsApi, SessionsApi, TransportApi } from "../modules";
+import { setOn } from "../state";
 import { clearTrail, readTrail, type Trail, writeTrail } from "../trail";
 import type { Scope, SessionState } from "../types";
 import { endStatusOf } from "./status";
@@ -46,31 +47,28 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
   });
 
   const save = () => {
-    if (state.session === undefined) return;
-    writeTrail(scope, trailOf(state.session));
-    state.trailAt = seams.ticks();
+    if (state.sessions.session === undefined) return;
+    writeTrail(scope, trailOf(state.sessions.session));
+    state.sessions.trailAt = seams.ticks();
   };
 
-  const announce = (firstScreen: boolean) => {
-    const session = state.session;
+  const announce = (firstScreen: boolean, put: RecordsApi["add"] = records.add) => {
+    const session = state.sessions.session;
     if (session === undefined || session.announced) return;
     session.announced = true;
-    const clock = state.clock?.source ?? "device";
+    const clock = state.clock.clock?.source ?? "device";
     const fields = firstScreen ? { firstScreenMs: Math.round(seams.ticks()), clock } : { clock };
-    records.add("session.start", "info", "session", fields);
+    put("session.start", "info", "session", fields);
   };
 
+  // A late `session.start` still goes first in the buffer.
   const announceLate: SessionsApi["announce"] = () => {
-    if (state.session === undefined || state.session.announced) return;
-    const before = state.buffer.length;
-    announce(false);
-    const start = state.buffer.length > before ? state.buffer.pop() : undefined;
-    if (start !== undefined) state.buffer.unshift(start);
+    announce(false, records.addFirst);
   };
 
   const open = (player: string, previous: Trail | undefined) => {
     // The new session: a random id, the player and the sampling of `control`.
-    const sample = state.control.sample;
+    const sample = state.transport.control.sample;
     const session: SessionState = {
       id: `s-${seams.random()}`.replaceAll(/[^\w-]/g, "").slice(0, 64),
       player,
@@ -84,8 +82,8 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
     };
 
     // Start collecting.
-    state.session = session;
-    state.on = true;
+    state.sessions.session = session;
+    setOn(state, true);
 
     // Close the session the trail left open, when both sessions are sampled in.
     if (previous?.kept && session.kept) {
@@ -96,16 +94,16 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
     }
 
     // Announce the start once the network is open, and write the trail.
-    if (state.network.open) announce(false);
+    if (state.transport.network.open) announce(false);
     save();
   };
 
   const begin: SessionsApi["begin"] = () => {
-    if (state.session !== undefined) return;
+    if (state.sessions.session !== undefined) return;
     const previous = readTrail(scope);
-    state.on = false;
-    const player = state.started && state.consent ? identity.player() : undefined;
-    if (player === undefined || blown(state) || !state.control.collect) {
+    setOn(state, false);
+    const player = state.core.started && state.core.consent ? identity.player() : undefined;
+    if (player === undefined || blown(state) || !state.transport.control.collect) {
       clearTrail(scope);
       return;
     }
@@ -113,23 +111,23 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
   };
 
   const end: SessionsApi["end"] = status => {
-    if (state.session === undefined) return;
-    if (state.on) {
+    if (state.sessions.session === undefined) return;
+    if (state.core.on) {
       announceLate();
       const fps = perf.fps();
       perf.summary();
-      const screen = state.screen === "" ? {} : { screen: state.screen };
+      const screen = state.core.screen === "" ? {} : { screen: state.core.screen };
       records.add("session.end", "info", "session", { status, fps, ...notReported, ...screen });
     }
     transport.pack();
     clearTrail(scope);
-    state.session = undefined;
+    state.sessions.session = undefined;
   };
 
   const background = (session: SessionState) => {
     if (session.background) return;
     session.background = true;
-    state.backgroundAt = seams.ticks();
+    state.sessions.backgroundAt = seams.ticks();
     announceLate();
     records.add("session.background", "info", "session", {});
     perf.summary();
@@ -140,8 +138,8 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
   const resume = (session: SessionState) => {
     if (!session.background) return;
     session.background = false;
-    const away = seams.ticks() - (state.backgroundAt ?? seams.ticks());
-    state.backgroundAt = undefined;
+    const away = seams.ticks() - (state.sessions.backgroundAt ?? seams.ticks());
+    state.sessions.backgroundAt = undefined;
     if (away <= (config.sessions?.backgroundSeconds ?? defaultBackgroundSeconds) * 1000) {
       records.add("session.resume", "info", "session", {});
       save();
@@ -152,7 +150,7 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
   };
 
   const changed: SessionsApi["changed"] = event => {
-    const session = state.session;
+    const session = state.sessions.session;
     if (event.reason !== "background" || session === undefined) return;
     if (event.action === "push") background(session);
     else resume(session);
@@ -164,12 +162,17 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
     rest: () => announce(true),
     announce: announceLate,
     changed,
+    discard: () => {
+      state.sessions.session = undefined;
+    },
     touch: () => {
-      if (state.session !== undefined && seams.ticks() - state.trailAt >= trailEveryMs) save();
+      // The tick counter is read only with a session open.
+      if (state.sessions.session === undefined) return;
+      if (seams.ticks() - state.sessions.trailAt >= trailEveryMs) save();
     },
     markError: () => {
-      if (state.session === undefined) return;
-      state.session.error = true;
+      if (state.sessions.session === undefined) return;
+      state.sessions.session.error = true;
       save();
     }
   };

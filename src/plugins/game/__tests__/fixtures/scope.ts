@@ -204,8 +204,8 @@ export function setup(fake: Fake = fakeSeams(), patch: Partial<Config> = {}) {
  */
 export function started(fake: Fake = fakeSeams(), patch: Partial<Config> = {}) {
   const parts = setup(fake, patch);
-  parts.state.started = true;
-  parts.state.consent = true;
+  parts.state.core.started = true;
+  parts.state.core.consent = true;
   parts.kit.transport.load();
   parts.kit.sessions.begin();
   return parts;

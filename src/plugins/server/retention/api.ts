@@ -1,8 +1,11 @@
 /**
- * @file The retention module (build stage 2), decision D12, spec 04: called by `rollup.daily` per
- * game. One read (the ids held, the database size, the day starts), then one `batch()` that cuts
- * by term and by size, at most 3 days of packets a night, deletes the rows past their terms,
- * writes a `runs` row and `days.raw`. Retention always deletes: the archive is not built in v1.
+ * @file The retention module (build stage 2), decision D12, spec 04, bounded by delta S1.1: called
+ * by `rollup.daily` per game, by the hourly run for a night the daily run did not reach, and by
+ * `projects.run`. One read (the ids held, the database size, the day starts), then a first
+ * `batch()` that cuts the packets by term and by size, at most 3 days of them a night, with the
+ * `runs` row; then a second that deletes the rows past their terms, at most `playerCallIds` rows a
+ * statement, and writes `days.raw`. A failure of the second never undoes the cut. What a bound
+ * leaves is found again by the next run. Retention always deletes: the archive is not built in v1.
  */
 import type { WorkerEnv } from "@moku-labs/worker";
 import {
@@ -13,7 +16,7 @@ import {
   playersBudgetShare
 } from "../bounds";
 import { addDays, addMonths, dayOf } from "../calendar";
-import { rowsOf } from "../sql";
+import { rowsOf, rowsWritten } from "../sql";
 import { warnOnce } from "../state";
 import { dropBelow, playerCallIds } from "../store";
 import type {
@@ -21,6 +24,7 @@ import type {
   ProjectsModule,
   RetentionModule,
   RetentionReport,
+  RunOptions,
   ServerContext
 } from "../types";
 
@@ -47,6 +51,9 @@ const dayMs = 86_400_000;
 /** The ids held and where the term and the 3-day bound cut, as one read gives them. */
 type Held = { low: number; high: number; size: number; term: number; bound: number };
 
+/** A delete with a row bound, and the bound it ran with: it says `more` when it took all of it. */
+type Bounded = { statement: D1PreparedStatement; bound: number };
+
 /**
  * The id below which packets are past the cut by size: bytes per packet is the database size over
  * the packets held, and the database may hold `maxBytes` over that many packets.
@@ -71,8 +78,8 @@ export function cutBySize(
 }
 
 /**
- * The read before the batch: the ids held with the database size, the first id inside `hotDays`
- * and the start of the day 3 days after the oldest held one.
+ * The read before the batches: the ids held with the database size, the first id inside
+ * `hotDays` and the start of the day 3 days after the oldest held one.
  *
  * @param database - The game database.
  * @param firstHotDay - The first day inside `hotDays`.
@@ -97,6 +104,56 @@ async function heldOf(database: D1Database, firstHotDay: string): Promise<Held |
   const [boundRow] = rowsOf<{ id: number }>(bound);
   const size = held?.meta.size_after ?? 0;
   return { low, high, size, term: termRow?.id ?? after, bound: boundRow?.id ?? after };
+}
+
+/**
+ * The months that bound a night's `players` deletes, and what the shared tenth leaves.
+ *
+ * @example
+ * const terms: PlayerTerms = { firstMonth: "2025-11", month25: "2024-11", rest: 130, term: 4 };
+ */
+export type PlayerTerms = {
+  /** The first month that stays by `last_month` (`retention.months` back). */
+  firstMonth: string;
+  /** Rows whose first day is in this month or earlier go (`playersMonthsAtMost` back). */
+  month25: string;
+  /** The rows of the tenth that `deletes.rows` of today leaves; by hand, `playerCallIds`. */
+  rest: number;
+  /** The rows the `last_month` delete will take, at most `rest`. */
+  term: number;
+};
+
+/**
+ * The read before the batches for the deletes of the shared tenth (delta spec A4, C): today's
+ * `deletes.rows`, and how many `players` rows past `months` (not already past 25 months) the
+ * rest of the tenth takes, counted with the statement's own limit. By hand the rest is
+ * `playerCallIds` whatever the counter holds.
+ *
+ * @param database - The game database.
+ * @param row - The project row.
+ * @param today - Server UTC day.
+ * @param byHand - Past the day's tenth.
+ * @returns The terms.
+ */
+async function playerTermsOf(
+  database: D1Database,
+  row: ProjectRow,
+  today: string,
+  byHand: boolean
+): Promise<PlayerTerms> {
+  const firstMonth = addMonths(today.slice(0, 7), -row.retention.months);
+  const month25 = addMonths(today.slice(0, 7), -playersMonthsAtMost);
+  const rest =
+    "MAX(0, ?5 - ?6 * COALESCE((SELECT value FROM counters WHERE day = ?1 AND name = ?2), 0))";
+  const share = byHand ? playerCallIds : Math.floor(row.budget / playersBudgetShare);
+  const found = await database
+    .prepare(
+      `SELECT ${rest} AS rest, (SELECT COUNT(*) FROM (SELECT 1 FROM players
+         WHERE last_month < ?3 AND substr(first_day, 1, 7) > ?4 LIMIT ${rest})) AS term`
+    )
+    .bind(today, deleteRowsName, firstMonth, month25, share, byHand ? 0 : 1)
+    .first<{ rest: number; term: number }>();
+  return { firstMonth, month25, rest: found?.rest ?? 0, term: found?.term ?? 0 };
 }
 
 /**
@@ -129,52 +186,6 @@ function issueTermStatements(
 }
 
 /**
- * The months that bound a night's `players` deletes, and what the shared tenth leaves.
- *
- * @example
- * const terms: PlayerTerms = { firstMonth: "2025-11", month25: "2024-11", rest: 130, term: 4 };
- */
-type PlayerTerms = {
-  /** The first month that stays by `last_month` (`retention.months` back). */
-  firstMonth: string;
-  /** Rows whose first day is in this month or earlier go (`playersMonthsAtMost` back). */
-  month25: string;
-  /** The rows of the tenth that `deletes.rows` of today leaves. */
-  rest: number;
-  /** The rows the `last_month` delete will take, at most `rest`. */
-  term: number;
-};
-
-/**
- * The read before the batch for the deletes of the shared tenth (delta spec A4, C): today's
- * `deletes.rows`, and how many `players` rows past `months` (not already past 25 months) the
- * rest of the tenth takes, counted with the statement's own limit.
- *
- * @param database - The game database.
- * @param row - The project row.
- * @param today - Server UTC day.
- * @returns The terms.
- */
-async function playerTermsOf(
-  database: D1Database,
-  row: ProjectRow,
-  today: string
-): Promise<PlayerTerms> {
-  const firstMonth = addMonths(today.slice(0, 7), -row.retention.months);
-  const month25 = addMonths(today.slice(0, 7), -playersMonthsAtMost);
-  const rest =
-    "MAX(0, ?5 - COALESCE((SELECT value FROM counters WHERE day = ?1 AND name = ?2), 0))";
-  const found = await database
-    .prepare(
-      `SELECT ${rest} AS rest, (SELECT COUNT(*) FROM (SELECT 1 FROM players
-         WHERE last_month < ?3 AND substr(first_day, 1, 7) > ?4 LIMIT ${rest})) AS term`
-    )
-    .bind(today, deleteRowsName, firstMonth, month25, Math.floor(row.budget / playersBudgetShare))
-    .first<{ rest: number; term: number }>();
-  return { firstMonth, month25, rest: found?.rest ?? 0, term: found?.term ?? 0 };
-}
-
-/**
  * The deletes of `players` and of issue rows (delta spec B, C): first every row whose first day is
  * 25 months back or more (a legal maximum, not held by the tenth, `playerCallIds` rows a night),
  * then the rows past `months` within the rest of the tenth, then the issue rows within what the
@@ -201,32 +212,92 @@ function playerTermStatements(database: D1Database, terms: PlayerTerms): D1Prepa
 }
 
 /**
- * The statements past the packets that are not delete work of the tenth: quarantine and counters
- * past `hotDays`, metrics past `months`, `player_days` past 32 days (at most 3 days of them), and
- * `days.raw`.
+ * Whether the player and issue deletes took a whole bound: the 25-month delete, the `last_month`
+ * delete, the issue pairs and the raw fingerprints (whose bound is what the pairs left).
+ *
+ * A delete whose bound is 0 (the tenth used up) ran with nothing to take and says nothing.
+ *
+ * @param terms - The months and the rest of the tenth.
+ * @param changes - The rows the four deletes removed, in their order.
+ * @returns `true` when one of them may have left rows behind.
+ * @example
+ * playersMore({ firstMonth: "2025-11", month25: "2024-11", rest: 0, term: 0 }, [0, 0, 0, 0]); // false
+ */
+export function playersMore(terms: PlayerTerms, changes: readonly number[]): boolean {
+  const [old = 0, idle = 0, pairs = 0, raws = 0] = changes;
+  const issueRows = Math.max(0, terms.rest - terms.term);
+  const bounds = [
+    { bound: playerCallIds, changed: old },
+    { bound: terms.rest, changed: idle },
+    { bound: issueRows, changed: pairs },
+    { bound: Math.max(0, issueRows - pairs), changed: raws }
+  ];
+  return bounds.some(({ bound, changed }) => bound > 0 && changed >= bound);
+}
+
+/** The tables deleted by term, with their primary key and the column the term reads. */
+const termTables = Object.freeze([
+  { table: "quarantine", key: "rowid", by: "day", cut: "hot" },
+  { table: "counters", key: "day, name", by: "day", cut: "hot" },
+  { table: "metrics", key: "day, metric, version, platform, k1, k2", by: "day", cut: "month" },
+  {
+    table: "metrics_detail",
+    key: "day, metric, version, platform, country, install_week, k1, k2",
+    by: "day",
+    cut: "month"
+  },
+  {
+    table: "metric_players",
+    key: "day, metric, version, platform, k1, k2",
+    by: "day",
+    cut: "month"
+  },
+  {
+    table: "issue_days",
+    key: "issue, day, version, platform, device, screen",
+    by: "day",
+    cut: "month"
+  },
+  { table: "funnel_players", key: "week, track, step", by: "week", cut: "week" }
+] as const);
+
+/**
+ * The deletes by term, each of at most `playerCallIds` rows by its primary key: quarantine and
+ * counters past `hotDays`, the metric tables and `issue_days` past `months`, the funnel's weeks
+ * past `months`.
  *
  * @param database - The game database.
  * @param row - The project row.
  * @param today - Server UTC day.
+ * @returns The bounded statements.
+ */
+function termDeletes(database: D1Database, row: ProjectRow, today: string): Bounded[] {
+  const firstMonth = addMonths(today.slice(0, 7), -row.retention.months);
+  const cuts = {
+    hot: addDays(today, 1 - row.retention.hotDays),
+    month: `${firstMonth}-01`,
+    week: firstMonth
+  };
+  return termTables.map(({ table, key, by, cut }) => ({
+    statement: database
+      .prepare(
+        `DELETE FROM ${table} WHERE (${key}) IN (SELECT ${key} FROM ${table} WHERE ${by} < ? LIMIT ?)`
+      )
+      .bind(cuts[cut], playerCallIds),
+    bound: playerCallIds
+  }));
+}
+
+/**
+ * The statements past the bounded deletes: `player_days` past 32 days (at most 3 days of them),
+ * and `days.raw`.
+ *
+ * @param database - The game database.
+ * @param today - Server UTC day.
  * @returns The statements.
  */
-function termStatements(
-  database: D1Database,
-  row: ProjectRow,
-  today: string
-): D1PreparedStatement[] {
-  const firstHotDay = addDays(today, 1 - row.retention.hotDays);
-  const firstMonth = addMonths(today.slice(0, 7), -row.retention.months);
-  const firstMonthDay = `${firstMonth}-01`;
-  const byDay = (table: string, cut: string) =>
-    database.prepare(`DELETE FROM ${table} WHERE day < ?`).bind(cut);
+function closingStatements(database: D1Database, today: string): D1PreparedStatement[] {
   return [
-    byDay("quarantine", firstHotDay),
-    byDay("counters", firstHotDay),
-    ...["metrics", "metrics_detail", "metric_players", "issue_days"].map(table =>
-      byDay(table, firstMonthDay)
-    ),
-    database.prepare("DELETE FROM funnel_players WHERE week < ?").bind(firstMonth),
     database
       .prepare(
         "DELETE FROM player_days WHERE day < ? AND day < (SELECT date(MIN(day), '+3 days') FROM player_days)"
@@ -282,20 +353,23 @@ function runStatement(
  * @param today - Server UTC day.
  * @param rest - The rows of the tenth that today's counter left before the night's batch.
  * @param written - The rows the four delete statements of the batch wrote, in their order.
- * @returns The rows written here: the receipts deleted and the counter's row.
+ * @returns The rows written here (the receipts deleted and the counter's row), and whether the
+ * receipts delete took its whole bound.
  */
 async function closeDeletes(
   database: D1Database,
   today: string,
   rest: number,
   written: readonly number[]
-): Promise<number> {
+): Promise<{ rows: number; more: boolean }> {
   const spent = written.slice(1).reduce((sum, rows) => sum + rows, 0);
-  const receipts = rest > spent ? await deleteOld(database, today, rest - spent).run() : undefined;
+  const bound = rest - spent;
+  const receipts = bound > 0 ? await deleteOld(database, today, bound).run() : undefined;
   const receiptRows = receipts?.meta.rows_written ?? 0;
   const deleted = written.reduce((sum, rows) => sum + rows, 0) + receiptRows;
   const counted = deleted > 0 ? await addDeleteRows(database, today, deleted).run() : undefined;
-  return receiptRows + (counted?.meta.rows_written ?? 0);
+  const more = bound > 0 && (receipts?.meta.changes ?? 0) >= bound;
+  return { rows: receiptRows + (counted?.meta.rows_written ?? 0), more };
 }
 
 /**
@@ -315,25 +389,67 @@ function cutOf(held: Held | undefined, maxBytes: number): { cut: number; left: n
 }
 
 /**
- * Deletes the project's audit rows past `auditDays` from the shared database.
+ * Deletes the project's audit rows past `auditDays` from the shared database, at most
+ * `playerCallIds` of them a call.
  *
  * @param projects - The projects module.
  * @param env - The worker bindings.
  * @param project - The project id.
- * @param now - Server time, ms.
- * @param auditDays - `retention.auditDays`.
- * @returns Resolves once the rows are deleted.
+ * @param before - Rows older than this time go, ms.
+ * @returns Whether the delete took its whole bound.
  */
 async function pruneAudit(
   projects: ProjectsModule,
   env: WorkerEnv,
   project: string,
-  now: number,
-  auditDays: number
-): Promise<void> {
-  await projects
+  before: number
+): Promise<boolean> {
+  const result = await projects
     .shared()
-    .run(env, "DELETE FROM audit WHERE project = ? AND at < ?", project, now - auditDays * dayMs);
+    .run(
+      env,
+      "DELETE FROM audit WHERE rowid IN (SELECT rowid FROM audit WHERE project = ? AND at < ? LIMIT ?)",
+      project,
+      before,
+      playerCallIds
+    );
+  return result.meta.changes >= playerCallIds;
+}
+
+/** What the second batch did: the rows it wrote, the rows of its four player deletes, `more`. */
+type TermsDone = { rows: number; work: number[]; more: boolean };
+
+/**
+ * The second batch: the bounded deletes by term, `player_days` and `days.raw`, then the player and
+ * issue deletes.
+ *
+ * @param database - The game database.
+ * @param row - The project row.
+ * @param today - Server UTC day.
+ * @param terms - The months and the rest of the tenth.
+ * @returns What it did; it rejects when the batch fails, which then changed nothing.
+ */
+async function termsBatch(
+  database: D1Database,
+  row: ProjectRow,
+  today: string,
+  terms: PlayerTerms
+): Promise<TermsDone> {
+  const bounded = termDeletes(database, row, today);
+  const work = playerTermStatements(database, terms);
+  const results = await database.batch([
+    ...bounded.map(each => each.statement),
+    ...closingStatements(database, today),
+    ...work
+  ]);
+  const changes = results.map(result => result.meta.changes);
+  const termsMore = bounded.some((each, index) => (changes[index] ?? 0) >= each.bound);
+  const workMore = playersMore(terms, changes.slice(-work.length));
+  return {
+    rows: rowsWritten(results),
+    work: results.slice(-work.length).map(result => result.meta.rows_written),
+    more: termsMore || workMore
+  };
 }
 
 /**
@@ -344,45 +460,71 @@ async function pruneAudit(
  * @returns The module.
  */
 export function createRetentionApi(ctx: ServerContext, projects: ProjectsModule): RetentionModule {
-  const run = async (env: WorkerEnv, project: string, now: number): Promise<RetentionReport> => {
+  /**
+   * The second batch, then the receipts, the counter and the audit rows. A failed batch is logged
+   * and answers `more` with no rows: the cut before it stays.
+   *
+   * @param env - The worker bindings.
+   * @param input - The project, its row, the day, the time and the player terms.
+   * @param input.project - The project id.
+   * @param input.row - The project row.
+   * @param input.today - Server UTC day.
+   * @param input.now - Server time, ms.
+   * @param input.terms - The months and the rest of the tenth.
+   * @returns The rows written and whether work is left.
+   */
+  const deleteTerms = async (
+    env: WorkerEnv,
+    input: { project: string; row: ProjectRow; today: string; now: number; terms: PlayerTerms }
+  ): Promise<{ rows: number; more: boolean }> => {
+    const { project, row, today, now, terms } = input;
+    const raw = projects.db(project).prepare(env);
+    let done: TermsDone;
+    try {
+      done = await termsBatch(raw, row, today, terms);
+    } catch (error) {
+      const note = error instanceof Error ? error.message : "failed";
+      ctx.log.warn("analytics:retention-failed", { project, note });
+      return { rows: 0, more: true };
+    }
+    const closing = await closeDeletes(raw, today, terms.rest, done.work);
+    const before = now - row.retention.auditDays * dayMs;
+    const auditMore = await pruneAudit(projects, env, project, before);
+    return { rows: done.rows + closing.rows, more: done.more || closing.more || auditMore };
+  };
+
+  const run = async (
+    env: WorkerEnv,
+    project: string,
+    now: number,
+    options?: RunOptions
+  ): Promise<RetentionReport> => {
     // Find the project; an unknown one has nothing to cut.
     const found = await projects.lookup(env, project);
-    if (!found) return { cut: 0, deleted: 0, left: 0, rows: 0 };
+    if (!found) return { cut: 0, deleted: 0, left: 0, rows: 0, more: false };
     const { row } = found;
     if (row.retention.archive) warnOnce(ctx, "analytics:archive-not-available");
     const today = dayOf(now);
-    const database = projects.db(project);
-    const raw = database.prepare(env);
+    const raw = projects.db(project).prepare(env);
 
     // Decide the cut of the packets by term, by size and by the 3-day bound.
     const held = await heldOf(raw, addDays(today, 1 - row.retention.hotDays));
     const { cut, left } = cutOf(held, row.retention.maxBytes);
+    const terms = await playerTermsOf(raw, row, today, options?.byHand === true);
 
-    // Run the night's batch: the packets, the `runs` row, the terms and the player deletes.
-    const terms = await playerTermsOf(raw, row, today);
-    const work = playerTermStatements(raw, terms);
+    // The first batch: the packets past the cut and the `runs` row, nothing else.
     const packets = dropBelow(raw, cut);
-    const results = await database.batch(env, [
+    const cutResults = await raw.batch([
       packets.empty,
       packets.drop,
-      runStatement(raw, now, left, terms),
-      ...termStatements(raw, row, today),
-      ...work
+      runStatement(raw, now, left, terms)
     ]);
+    const deleted = (cutResults[0]?.meta.changes ?? 0) + (cutResults[1]?.meta.changes ?? 0);
 
-    // Close the shared tenth's deletes, then prune the project's audit rows.
-    const written = results.slice(-work.length).map(result => result.meta.rows_written);
-    const closing = await closeDeletes(raw, today, terms.rest, written);
-    await pruneAudit(projects, env, project, now, row.retention.auditDays);
-
-    // Report the cut, the packets deleted, what is left and the rows written.
-    const rows = results.reduce((sum, result) => sum + result.meta.rows_written, 0) + closing;
-    return {
-      cut,
-      deleted: (results[0]?.meta.changes ?? 0) + (results[1]?.meta.changes ?? 0),
-      left,
-      rows
-    };
+    // The second batch, the terms, and what closes the night's deletes.
+    const rest = await deleteTerms(env, { project, row, today, now, terms });
+    const rows = rowsWritten(cutResults) + rest.rows;
+    return { cut, deleted, left, rows, more: left > 0 || rest.more };
   };
   return { run };
 }

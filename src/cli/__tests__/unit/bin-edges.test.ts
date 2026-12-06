@@ -31,6 +31,9 @@ function idleIo(patch: Partial<BinIo> = {}): BinIo {
     list: async () => [],
     put: async () => ({ status: 200 }),
     env: () => "bk",
+    run: async () => ({ code: 0, stdout: "" }),
+    write: async () => {},
+    load: async () => ({}),
     ...patch
   };
 }

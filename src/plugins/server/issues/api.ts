@@ -6,7 +6,7 @@
  */
 import type { WorkerEnv } from "@moku-labs/worker";
 import { cacheStatements, frameKey } from "../frames";
-import { type Attachment, afterAttach, attachStatements } from "../issue-statements";
+import { type Attachment, attachStatements } from "../issue-statements";
 import { counting, rowsWritten } from "../sql";
 import type {
   FrameAsk,
@@ -113,12 +113,7 @@ export function createIssuesApi(
     const results = await database.batch(
       counting(database, [
         ...cacheStatements(database, fresh),
-        ...attachments.flatMap(attach => attachStatements(database, attach)),
-        ...afterAttach(
-          database,
-          window,
-          attachments.map(attach => attach.raw)
-        )
+        ...attachStatements(database, attachments, window)
       ])
     );
     return { resolved: attachments.length, rows: rowsWritten(results) };

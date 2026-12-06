@@ -16,7 +16,7 @@ import { createRetentionApi } from "./retention/api";
 import { createRollupApi } from "./rollup/api";
 import { createSourcemapsApi } from "./sourcemaps/api";
 import { createTimeApi } from "./time/api";
-import type { Api, ServerContext } from "./types";
+import type { Api, RunsModule, ServerContext } from "./types";
 
 /**
  * Builds the API of the server plugin: ingest, time, the scheduled runs, source maps, receipts,
@@ -29,16 +29,26 @@ export function createApi(ctx: ServerContext): Api {
   const projects = createProjectsApi(ctx);
   const time = createTimeApi(ctx, projects);
   const audit = createAuditApi(ctx, projects);
-  const modules = { projects, audit, players: createPlayersApi() };
-  const read = createReadApi(ctx, modules);
+
+  // The scheduled runs first: `projects.run` of the read API starts their one-game runs.
   const sourcemaps = createSourcemapsApi(ctx, projects);
   const retention = createRetentionApi(ctx, projects);
   const issues = createIssuesApi(projects, sourcemaps);
+  const rollup = createRollupApi(ctx, { projects, retention, issues });
+  const forget = createForgetApi(ctx, projects);
+  const runs: RunsModule = {
+    hourlyOne: rollup.hourlyOne,
+    nightOne: rollup.nightOne,
+    retention: retention.run,
+    forget: forget.one
+  };
+  const modules = { projects, audit, players: createPlayersApi(), runs };
+  const read = createReadApi(ctx, modules);
   return {
     ingest: createIngestApi(ctx, { projects, time }),
-    forget: createForgetApi(ctx, projects),
+    forget: { accept: forget.accept, run: forget.run },
     time: { answer: time.answer },
-    rollup: createRollupApi(ctx, { projects, retention, issues }),
+    rollup: { hourly: rollup.hourly, daily: rollup.daily },
     sourcemaps: { put: sourcemaps.put },
     receipts: createReceiptsApi(ctx, projects),
     read,

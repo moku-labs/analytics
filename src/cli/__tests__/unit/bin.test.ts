@@ -24,7 +24,10 @@ function setup(env: Record<string, string> = {}) {
       puts.push(url);
       return { status: 200 };
     },
-    env: name => env[name]
+    env: name => env[name],
+    run: async () => ({ code: 0, stdout: "" }),
+    write: async () => {},
+    load: async () => ({})
   };
   return { out, errors, ui, io, puts };
 }

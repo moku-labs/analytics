@@ -26,7 +26,7 @@ const offerShown = { name: "offer.shown", fields: { offer: "starter", where: "ot
  */
 const restart = async (fake: Fake) => {
   const parts = setup(fake);
-  parts.state.started = true;
+  parts.state.core.started = true;
   parts.kit.transport.load();
   parts.kit.transport.rest();
   await drain();
@@ -90,10 +90,12 @@ const error = (t: number): PacketRecord => ({
  */
 const seed = (state: State) => {
   const start = { name: "session.start", t: 0, sev: "info", by: "app", a: {} } as const;
-  state.buffer = [start];
+  state.records.buffer = [start];
   for (let block = 0; block < 3; block += 1) {
-    for (let index = 0; index < 50; index += 1) state.buffer.push(ordinary(block * 100 + index));
-    state.buffer.push(error(block * 100 + 60));
+    for (let index = 0; index < 50; index += 1) {
+      state.records.buffer.push(ordinary(block * 100 + index));
+    }
+    state.records.buffer.push(error(block * 100 + 60));
   }
 };
 
@@ -107,12 +109,12 @@ const cut = (packetBytes: number) => {
   const parts = started(fakeSeams(), { transport: { dev: "send", packetBytes } });
   seed(parts.state);
   parts.kit.transport.pack();
-  const body = parts.state.queue[0]?.body ?? "";
+  const body = parts.state.transport.queue[0]?.body ?? "";
   const records = (JSON.parse(body) as { records: PacketRecord[] }).records;
   const errors = records.filter(record => record.name === "error.flow");
   return {
     body,
-    dropped: parts.state.dropped,
+    dropped: parts.state.core.dropped,
     ordinary: records.filter(record => record.name === "offer.shown").map(record => record.t),
     trails: errors.map(record => (record.a.trail as PacketRecord[]).length),
     stacks: errors.map(record => String(record.a.stack).length),
@@ -208,8 +210,8 @@ describe("transport", () => {
 
     const first = await restart(fake);
     expect(fake.requests).toHaveLength(1);
-    expect(first.state.queue).toHaveLength(2);
-    expect(first.state.dropped).toBe(1);
+    expect(first.state.transport.queue).toHaveLength(2);
+    expect(first.state.core.dropped).toBe(1);
 
     fake.clock.now = noon + day - 1;
     await restart(fake);
@@ -229,8 +231,8 @@ describe("transport", () => {
     const { state } = await restart(fake);
 
     expect(fake.requests).toHaveLength(2);
-    expect(state.queue).toHaveLength(0);
-    expect(state.control.off).toEqual(["offer"]);
+    expect(state.transport.queue).toHaveLength(0);
+    expect(state.transport.control.off).toEqual(["offer"]);
     expect(JSON.parse(fake.stored.get("last") ?? "")).toEqual({ day: "2026-12-05", sent: 2 });
     expect(JSON.parse(fake.stored.get("control") ?? "").control.off).toEqual(["offer"]);
   });
@@ -246,8 +248,8 @@ describe("transport", () => {
     const { state } = await restart(fake);
 
     expect(fake.requests).toHaveLength(2);
-    expect(state.queue).toHaveLength(0);
-    expect(state.dropped).toBe(2);
+    expect(state.transport.queue).toHaveLength(0);
+    expect(state.core.dropped).toBe(2);
   });
 
   // Bug: a budget-full server is asked again before quietHours ends, also after a restart.
@@ -257,7 +259,7 @@ describe("transport", () => {
     storeQueue(fake, 1);
 
     const first = await restart(fake);
-    expect(first.state.queue).toHaveLength(1);
+    expect(first.state.transport.queue).toHaveLength(1);
 
     fake.clock.now = noon + 2 * 3_600_000 - 1;
     await restart(fake);
@@ -282,8 +284,8 @@ describe("transport", () => {
     kit.transport.send();
 
     expect(fake.requests).toHaveLength(1);
-    expect(state.queue).toHaveLength(2);
-    expect(state.control).toEqual(openControl());
+    expect(state.transport.queue).toHaveLength(2);
+    expect(state.transport.control).toEqual(openControl());
   });
 
   // Bug: a stalled request blocks every later send, or the game waits for it.
@@ -295,15 +297,15 @@ describe("transport", () => {
     const parts = setup(fake);
     parts.kit.transport.load();
     parts.kit.transport.rest();
-    expect(parts.state.sending).toBe(true);
+    expect(parts.state.transport.sending).toBe(true);
 
     await vi.advanceTimersByTimeAsync(4999);
-    expect(parts.state.sending).toBe(true);
+    expect(parts.state.transport.sending).toBe(true);
     await vi.advanceTimersByTimeAsync(1);
 
-    expect(parts.state.sending).toBe(false);
-    expect(parts.state.network.held).toBe(true);
-    expect(parts.state.queue).toHaveLength(1);
+    expect(parts.state.transport.sending).toBe(false);
+    expect(parts.state.transport.network.held).toBe(true);
+    expect(parts.state.transport.queue).toHaveLength(1);
   });
 
   // Bug: two requests run at once, or a phone sends more than 30 packets a day.
@@ -319,7 +321,7 @@ describe("transport", () => {
 
     await drain();
     expect(fake.requests).toHaveLength(2);
-    expect(parts.state.queue).toHaveLength(1);
+    expect(parts.state.transport.queue).toHaveLength(1);
   });
 
   // Bug: the queue grows past its limits and fills the phone.

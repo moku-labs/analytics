@@ -18,7 +18,7 @@ const deviceLost = { name: "DeviceLost", message: "The GPU device was lost.", st
  */
 export function createFlowErrorHandler(scope: Scope, kit: Kit): GameHooks["flow:error"] {
   return kit.guard.wrap("errors", event => {
-    if (scope.state.started) kit.errors.record("error.flow", event.error, true);
+    if (scope.state.core.started) kit.errors.record("error.flow", event.error, true);
   });
 }
 
@@ -32,7 +32,8 @@ export function createFlowErrorHandler(scope: Scope, kit: Kit): GameHooks["flow:
  */
 export function createDeviceLostHandler(scope: Scope, kit: Kit): GameHooks["lifecycle:changed"] {
   return kit.guard.wrap("errors", event => {
-    if (!scope.state.started || event.reason !== "device-lost" || event.action !== "push") return;
+    const isLost = event.reason === "device-lost" && event.action === "push";
+    if (!scope.state.core.started || !isLost) return;
     kit.errors.record("error.gpu-lost", deviceLost, false);
   });
 }

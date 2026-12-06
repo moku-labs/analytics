@@ -6,10 +6,11 @@
  */
 import { createPlugin, d1Plugin } from "@moku-labs/worker";
 import { createApi } from "./api-root";
+import { subrequests } from "./bounds";
 import { createState } from "./state";
 import type { Config } from "./types";
 
-const defaultConfig: Config = { shared: "", bucket: "", rateLimit: "", projects: {} };
+const defaultConfig: Config = { shared: "", bucket: "", rateLimit: "", projects: {}, subrequests };
 
 /**
  * The analytics plugin for a worker app on `@moku-labs/worker`.

@@ -7,8 +7,9 @@
 import type { Packet, PacketFrom, Platform } from "../../../protocol";
 import { sign } from "../../../protocol";
 import { dayMs, dayOf, hourMs } from "../calendar";
-import type { ClockApi, GuardApi, TransportApi } from "../modules";
+import type { ClockApi, GuardApi, RecordsApi, TransportApi } from "../modules";
 import { doubledPause, isPause } from "../pause";
+import { drop, setOn } from "../state";
 import { isCount, isObject, readKey, writeKey } from "../store";
 import type { QueuedPacket, Scope, SessionState } from "../types";
 import { ingestUrl, post } from "../wire";
@@ -128,32 +129,34 @@ function packetIdOf(body: string): string {
  * @param scope - The module scope.
  * @param guard - The guard, for the request's timer and callbacks.
  * @param clock - The clock, which takes the signed time of an accepted answer.
+ * @param records - The records module, which hands over its buffer to be packed.
  * @returns The transport module.
  */
 export function createTransportApi(
   scope: Scope,
   guard: GuardApi,
-  clock: Pick<ClockApi, "sample">
+  clock: Pick<ClockApi, "sample">,
+  records: Pick<RecordsApi, "take">
 ): TransportApi {
   const { state, config, seams, transport } = scope;
-  const network = state.network;
+  const network = state.transport.network;
   const today = () => dayOf(seams.now());
   const devLog = () =>
     transport.dev === "log" || (transport.dev === "auto" && onDevelopmentPage(scope));
   const saveControl = () => {
     const { quietUntil, pause } = network;
-    writeKey(scope, "control", { control: state.control, quietUntil, pause });
+    writeKey(scope, "control", { control: state.transport.control, quietUntil, pause });
   };
   const keep = (queue: QueuedPacket[]) => {
     const trimmed = trimQueue(queue, transport, today());
-    state.queue = trimmed.queue;
-    state.dropped += trimmed.dropped;
-    writeQueue(scope, state.queue);
+    state.transport.queue = trimmed.queue;
+    drop(state, trimmed.dropped);
+    writeQueue(scope, state.transport.queue);
   };
   const remove = (entry: QueuedPacket, lost: boolean) => {
-    state.queue = state.queue.filter(queued => queued !== entry);
-    if (lost) state.dropped += 1;
-    writeQueue(scope, state.queue);
+    state.transport.queue = state.transport.queue.filter(queued => queued !== entry);
+    if (lost) drop(state, 1);
+    writeQueue(scope, state.transport.queue);
   };
   const quietFor = (ms: number) => {
     network.quietUntil = seams.now() + ms;
@@ -164,7 +167,7 @@ export function createTransportApi(
   const loadControl = () => {
     const stored = readKey(scope, "control");
     if (!isObject(stored)) return;
-    if (isControl(stored.control)) state.control = stored.control;
+    if (isControl(stored.control)) state.transport.control = stored.control;
     if (typeof stored.quietUntil === "number") network.quietUntil = stored.quietUntil;
     const pause = stored.pause;
     if (isPause(pause)) network.pause = { length: pause.length, left: pause.left };
@@ -180,8 +183,8 @@ export function createTransportApi(
 
     // The packets the last start left, cut to the limits.
     const trimmed = trimQueue(readQueue(scope), transport, today());
-    state.queue = trimmed.queue;
-    state.dropped += trimmed.dropped;
+    state.transport.queue = trimmed.queue;
+    drop(state, trimmed.dropped);
 
     // A pause of failed starts holds the sends and uses up one start.
     if (network.pause.left > 0) {
@@ -193,30 +196,30 @@ export function createTransportApi(
 
   const pack: TransportApi["pack"] = () => {
     // Nothing to send without a session and a record.
-    const session = state.session;
-    if (session === undefined || state.buffer.length === 0) return;
+    const session = state.sessions.session;
+    if (session === undefined || state.records.buffer.length === 0) return;
 
     // Take the buffer; a new one fills while this packet is fitted and queued.
     const from = fromOf(scope);
-    const records = state.buffer;
-    state.buffer = [];
+    const taken = records.take();
 
     // Build the packet and cut it under the byte cap.
-    const packet = buildPacket(scope, session, from, records);
-    const fitted = fitPacket(packet, transport.packetBytes, state.dropped - state.reported);
+    const packet = buildPacket(scope, session, from, taken);
+    const unreported = state.core.dropped - state.transport.reported;
+    const fitted = fitPacket(packet, transport.packetBytes, unreported);
     if (fitted === undefined) {
-      state.dropped += records.length;
+      drop(state, taken.length);
       return;
     }
-    state.dropped += fitted.cuts;
-    state.reported = state.dropped;
+    drop(state, fitted.cuts);
+    state.transport.reported = state.core.dropped;
 
     // A dev page logs the packet; any other page queues it.
     if (devLog()) {
       scope.log?.info("analytics:packet", fitted.body);
       return;
     }
-    keep([...state.queue, { day: today(), body: fitted.body }]);
+    keep([...state.transport.queue, { day: today(), body: fitted.body }]);
   };
 
   const retry = () => {
@@ -232,8 +235,8 @@ export function createTransportApi(
       return;
     }
     remove(entry, false);
-    state.control = answer.control;
-    if (!answer.control.collect) state.on = false;
+    state.transport.control = answer.control;
+    if (!answer.control.collect) setOn(state, false);
     if (answer.time !== undefined) clock.sample(answer.time, packetIdOf(entry.body));
     network.pause = { length: 0, left: 0 };
     network.quietUntil = seams.now() + answer.control.quietHours * hourMs;
@@ -262,7 +265,7 @@ export function createTransportApi(
 
   const settle = (entry: QueuedPacket, answer: { status: number; text: string } | undefined) => {
     // The request is over.
-    state.sending = false;
+    state.transport.sending = false;
 
     // Read the outcome: no answer is a retry.
     const text = answer?.text ?? "";
@@ -270,7 +273,7 @@ export function createTransportApi(
 
     // Act on it, then give a forget request that waited for this answer its turn.
     reactions[outcome](entry, text);
-    if (!state.sending) forgetSender.send();
+    if (!state.transport.sending) forgetSender.send();
   };
 
   const forgetSender = createForgetSender(scope, guard, { devLog, after: () => send() });
@@ -280,8 +283,8 @@ export function createTransportApi(
 
   const send: TransportApi["send"] = () => {
     // One request at a time, and a waiting forget request goes first.
-    if (state.sending || forgetSender.send()) return;
-    const entry = state.queue[0];
+    if (state.transport.sending || forgetSender.send()) return;
+    const entry = state.transport.queue[0];
     if (entry === undefined || isHeldBack()) return;
 
     // Stay inside the quiet period and the day's allowance.
@@ -294,7 +297,7 @@ export function createTransportApi(
     // Count the send, then post the packet signed with the project key.
     network.last = { day, sent: sent + 1 };
     writeKey(scope, "last", network.last);
-    state.sending = true;
+    state.transport.sending = true;
     const url = ingestUrl(config.endpoint, config.project, sign(config.key, entry.body));
     post(scope, guard, { url, body: entry.body, done: answer => settle(entry, answer) });
   };
@@ -312,9 +315,9 @@ export function createTransportApi(
       send();
     },
     clear: () => {
-      state.queue = [];
-      writeQueue(scope, state.queue);
+      state.transport.queue = [];
+      writeQueue(scope, state.transport.queue);
     },
-    queued: () => state.queue.length
+    queued: () => state.transport.queue.length
   };
 }

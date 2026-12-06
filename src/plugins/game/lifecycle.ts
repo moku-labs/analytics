@@ -36,17 +36,17 @@ export function createHooks(ctx: GameContext): GameHooks {
 
   return {
     "model:committed": wrap("committed", event => {
-      if (!state.started || event.cause === "edge") return;
+      if (!state.core.started || event.cause === "edge") return;
       watcher.sync();
-      if (event.cause === "load" && state.session === undefined) {
-        state.consent = readConsent(scope);
+      if (event.cause === "load" && state.sessions.session === undefined) {
+        state.core.consent = readConsent(scope);
         kit.sessions.begin();
       } else {
         applyConsent(scope, kit, readConsent(scope));
       }
     }),
     "flow:edge": wrap("edge", event => {
-      if (!state.started) return;
+      if (!state.core.started) return;
 
       // One read of the save serves the consent switch and the watcher: nothing between them
       // commits to the model.
@@ -55,13 +55,13 @@ export function createHooks(ctx: GameContext): GameHooks {
       watcher.edge(event, player);
 
       // The screen the player is on, for the records and the trail.
-      state.screen = event.next;
+      state.core.screen = event.next;
       kit.perf.screen(event.next);
       kit.sessions.touch();
     }),
     "flow:rest": wrap("rest", event => {
-      if (!state.started) return;
-      state.screen = event.path;
+      if (!state.core.started) return;
+      state.core.screen = event.path;
       kit.perf.screen(event.path);
       kit.sessions.rest();
       kit.transport.rest();
@@ -69,7 +69,7 @@ export function createHooks(ctx: GameContext): GameHooks {
     }),
     "flow:error": createFlowErrorHandler(scope, kit),
     "lifecycle:changed": wrap("lifecycle", event => {
-      if (!state.started) return;
+      if (!state.core.started) return;
       // The clock first, so a session that starts on resume reads the right source; on its own
       // guard, so a failure there leaves the session untouched.
       clockChanged(event);
@@ -90,7 +90,7 @@ export function start(ctx: GameContext): void {
   const scope = createScope(ctx);
   const kit = createKit(scope);
   const { state } = scope;
-  state.started = true;
+  state.core.started = true;
   const steps: [string, () => unknown][] = [
     ["load", kit.transport.load],
     ["forget", kit.forget.load],
@@ -102,7 +102,7 @@ export function start(ctx: GameContext): void {
   for (const [name, step] of steps) {
     kit.guard.wrap(name, () => {
       const remover = step();
-      if (typeof remover === "function") state.disposers.push(remover as () => void);
+      if (typeof remover === "function") state.core.disposers.push(remover as () => void);
     })();
   }
 }
@@ -115,12 +115,12 @@ export function start(ctx: GameContext): void {
  */
 export function stop(ctx: GameTeardownContext): void {
   const { state } = ctx;
-  if (!state.started) return;
+  if (!state.core.started) return;
   const kit = createKit(createScope(ctx));
   kit.guard.wrap("stop", () => {
     kit.sessions.end("ok");
     kit.transport.send();
   })();
   dispose(state);
-  state.started = false;
+  state.core.started = false;
 }

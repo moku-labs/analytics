@@ -47,7 +47,29 @@ export function readRequest(scope: Scope): ForgetRequest | undefined {
  * @returns Whether it was stored; a storage that refuses only loses the pause and the quiet time.
  */
 export function saveRequest(scope: Scope): boolean {
-  return scope.state.forget !== undefined && writeKey(scope, "forget", scope.state.forget);
+  return (
+    scope.state.forget.forget !== undefined && writeKey(scope, "forget", scope.state.forget.forget)
+  );
+}
+
+/**
+ * Holds the pending request for the rest of this start with a new pause or quiet time, and saves
+ * it: the write of the `forget` slice the sender in `transport/` makes after an answer.
+ *
+ * @param scope - The module scope.
+ * @param request - The pending request, `state.forget.forget`.
+ * @param change - Its doubled pause, or the moment its quiet time ends.
+ * @example
+ * holdRequest(scope, request, { quietUntil: seams.now() + hourMs }); // after a 429
+ */
+export function holdRequest(
+  scope: Scope,
+  request: ForgetRequest,
+  change: Pick<ForgetRequest, "pause"> | Pick<ForgetRequest, "quietUntil">
+): void {
+  Object.assign(request, change);
+  scope.state.forget.forgetHeld = true;
+  saveRequest(scope);
 }
 
 /**
@@ -58,7 +80,7 @@ export function saveRequest(scope: Scope): boolean {
  */
 export function endRequest(scope: Scope): void {
   removeKey(scope, "forget");
-  scope.state.forget = undefined;
+  scope.state.forget.forget = undefined;
 }
 
 /**

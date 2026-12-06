@@ -5,7 +5,7 @@
  * id.
  */
 import { countedQuietHours, notConfigured, projectOf } from "../http";
-import type { ForgetApi, ProjectsModule, ServerContext } from "../types";
+import type { ForgetApi, ProjectsModule, RunsModule, ServerContext } from "../types";
 import { forgetLayers, notTaken, takeRequest } from "./accept";
 import { createForgetRun } from "./run";
 
@@ -36,27 +36,30 @@ function failed(
 }
 
 /**
- * Builds the forget module.
+ * Builds the forget module: the public API, and the sweep of one game for `projects.run`.
  *
  * @param ctx - The plugin context.
  * @param projects - The projects module.
- * @returns The forget API.
+ * @returns The forget API, and `one` for the runs an admin starts.
  */
-export function createForgetApi(ctx: ServerContext, projects: ProjectsModule): ForgetApi {
-  const run = createForgetRun(ctx, projects);
+export function createForgetApi(
+  ctx: ServerContext,
+  projects: ProjectsModule
+): ForgetApi & { one: RunsModule["forget"] } {
+  const { run, one } = createForgetRun(ctx, projects);
   return {
     accept: async (env, exec, request) => {
       if (ctx.config.shared === "") return notConfigured(ctx);
       const project = projectOf(new URL(request.url), "forget");
       try {
         // Refuse a request that fails a layer.
-        const cachedBefore = projects.cached(project) !== undefined;
+        const knownBefore = projects.known(project);
         const passed = await forgetLayers(ctx, projects, env, request, project);
         if ("refused" in passed) return passed.refused;
 
         // Take it, and start a run when it began a deletion.
         const taken = await takeRequest(projects, env, passed);
-        const lookupCalls = cachedBefore ? 0 : 1;
+        const lookupCalls = knownBefore ? 0 : 1;
         const made = lookupCalls + acceptCalls;
         if (taken.started) exec.waitUntil(run(env, project, made));
         return taken.answer;
@@ -64,6 +67,7 @@ export function createForgetApi(ctx: ServerContext, projects: ProjectsModule): F
         return failed(ctx, projects, project, error);
       }
     },
-    run: env => run(env)
+    run: env => run(env),
+    one
   };
 }

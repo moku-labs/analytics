@@ -19,6 +19,7 @@ import type {
   ProjectInput,
   ProjectsModule,
   ReadResult,
+  RunsModule,
   ServerContext
 } from "../types";
 import { mayCall, type ReadMethod } from "./roles";
@@ -41,16 +42,17 @@ export const listPageRows = 100;
 export type ReadCall<I, T> = (env: WorkerEnv, actor: Actor, input: I) => Promise<ReadResult<T>>;
 
 /**
- * The modules a read method uses: the project rows and databases, the audit log, and the players
- * module for the `players` group.
+ * The modules a read method uses: the project rows and databases, the audit log, the players
+ * module for the `players` group, and the one-game runs of `projects.run`.
  *
  * @example
- * const modules: ReadModules = { projects, audit: createAuditApi(ctx, projects), players: createPlayersApi() };
+ * const modules: ReadModules = { projects, audit: createAuditApi(ctx, projects), players: createPlayersApi(), runs };
  */
 export type ReadModules = {
   projects: ProjectsModule;
   audit: Pick<AuditApi, "record">;
   players: PlayersModule;
+  runs: RunsModule;
 };
 
 /**

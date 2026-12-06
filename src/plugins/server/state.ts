@@ -12,6 +12,7 @@ import type { ServerContext, State } from "./types";
 export function createState(): State {
   return {
     projects: new Map(),
+    misses: new Map(),
     budget: new Map(),
     timeKey: undefined,
     pending: new Map(),

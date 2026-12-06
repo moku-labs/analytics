@@ -82,7 +82,11 @@ describe("rollup.hourly", () => {
         .prepare(
           "INSERT INTO player_days (day, player, version, platform, country, sample) VALUES ('2026-12-05', ?, '1.0.3', 'web', '', 1)"
         )
-        .bind(newPlayer)
+        .bind(newPlayer),
+      // The night of 2026-12-04 is done, so the run at 04:17 finishes no night (delta S1.2.6).
+      test.game.prepare(
+        "INSERT INTO cursors (name, value) VALUES ('night', '2026-12-04'), ('retention', '2026-12-04')"
+      )
     ]);
     at("2026-12-05T04:17:00Z");
     // Five cells change (active android, crashed, payers, active web, new web) and the day's

@@ -8,6 +8,11 @@ import { addDays } from "../calendar";
 import { rowsOf, rowsWritten } from "../sql";
 import type { RunNeeds } from "../types";
 import { maxFunnelChunks } from "./bounds";
+import type { NightMarks } from "./hourly";
+
+/** A marker that was never written. */
+// oxlint-disable-next-line unicorn/no-null -- a marker row that does not exist reads SQL NULL
+const unset = null;
 
 /**
  * One `days` row as the nightly run reads it.
@@ -72,8 +77,10 @@ export type Night = {
   low: number;
   /** The highest packet id; 0 without packets. */
   high: number;
-  /** The cursors of the nightly counts: `funnel:read`, `players:read`, `dist:<day>`, `players:<day>`. */
+  /** The cursors of the nightly counts: `funnel:read`, `funnel:work`, `players:read`, `dist:<day>`, `players:<day>`, and the two markers. */
   cursors: Map<string, number | string>;
+  /** The night markers, read with the cursors (no extra call). */
+  marks: NightMarks;
   /** Counts of D. */
   stats: NightStats;
 };
@@ -161,21 +168,35 @@ export async function readNight(database: D1Database, day: string): Promise<Nigh
       .bind(addDays(day, -entryDays)),
     database.prepare("SELECT MIN(id) AS low, MAX(id) AS high FROM packets"),
     database.prepare(
-      "SELECT name, value FROM cursors WHERE name = 'funnel:read' OR name LIKE 'dist:%' OR name LIKE 'players:%'"
+      "SELECT name, value FROM cursors WHERE name IN ('funnel:read', 'funnel:work', 'night', 'retention') OR name LIKE 'dist:%' OR name LIKE 'players:%'"
     ),
     ...countStatements(database, day)
   ]);
   const [held] = rowsOf<{ low: number | null; high: number | null }>(ids);
   const high = held?.high ?? 0;
   const open = rowsOf<{ name: string; value: number | string }>(cursors);
+  const map = new Map(open.map(cursor => [cursor.name, cursor.value]));
   return {
     day,
     entries: rowsOf<DayEntry>(entries),
     low: held?.low ?? high + 1,
     high,
-    cursors: new Map(open.map(cursor => [cursor.name, cursor.value])),
+    cursors: map,
+    marks: { night: markOf(map, "night"), retention: markOf(map, "retention") },
     stats: statsOf(counts)
   };
+}
+
+/**
+ * A night marker from the cursors read, `null` before its first write.
+ *
+ * @param cursors - The cursors read.
+ * @param name - `night` or `retention`.
+ * @returns The day it holds.
+ */
+function markOf(cursors: Map<string, number | string>, name: string): string | null {
+  const value = cursors.get(name);
+  return typeof value === "string" ? value : unset;
 }
 
 /**

@@ -7,6 +7,7 @@ import type { FamilyFields, FamilyKind, FieldValue, Schema, SchemaList } from ".
 import { limits } from "../../../protocol";
 import { isLasting } from "../lasting";
 import type { RecordsApi } from "../modules";
+import { drop } from "../state";
 import type { Scope, State } from "../types";
 
 /** An identifier: 1 to 64 characters of `[A-Za-z0-9._/-]`. */
@@ -131,7 +132,7 @@ function cleanFields(
  */
 function allowed(state: State, name: string): boolean {
   const family = name.split(".")[0] ?? name;
-  const { off, only } = state.control;
+  const { off, only } = state.transport.control;
   if (off.includes(family)) return false;
   return only === null || only.includes(name) || only.includes(family);
 }
@@ -144,11 +145,11 @@ function allowed(state: State, name: string): boolean {
  * @returns Whether there is room now.
  */
 function makeRoom(state: State, size: number): boolean {
-  if (state.buffer.length < size) return true;
-  const index = state.buffer.findIndex(record => !isLasting(record));
+  if (state.records.buffer.length < size) return true;
+  const index = state.records.buffer.findIndex(record => !isLasting(record));
   if (index === -1) return false;
-  state.buffer.splice(index, 1);
-  state.dropped += 1;
+  state.records.buffer.splice(index, 1);
+  drop(state, 1);
   return true;
 }
 
@@ -182,51 +183,65 @@ export function createRecordsApi(scope: Scope): RecordsApi {
 
   const add: RecordsApi["add"] = (name, sev, by, fields) => {
     // A session that is not sampled in takes nothing, and counts nothing.
-    const session = state.session;
-    if (session !== undefined && !session.kept && state.on) return;
+    const session = state.sessions.session;
+    if (session !== undefined && !session.kept && state.core.on) return;
 
     // Drop what the schema or `control` does not allow.
     const kinds = Object.hasOwn(config.schema.fields, name)
       ? config.schema.fields[name]
       : undefined;
     const isRefused =
-      !state.on || session === undefined || kinds === undefined || !allowed(state, name);
+      !state.core.on || session === undefined || kinds === undefined || !allowed(state, name);
     if (isRefused) {
-      state.dropped += 1;
+      drop(state, 1);
       return;
     }
 
     // Keep only the fields of the right type, and make room in a full buffer.
     const { a, removed } = cleanFields(kinds, fields, lists);
-    state.dropped += removed;
+    drop(state, removed);
     if (!makeRoom(state, transport.records)) {
-      state.dropped += 1;
+      drop(state, 1);
       return;
     }
 
     // Stamp the time since the session began and buffer the record.
     const t = Math.round(seams.ticks() - session.startedTicks) / 1000;
-    state.buffer.push({ name, t, sev, by, a });
+    state.records.buffer.push({ name, t, sev, by, a });
   };
 
   const track: RecordsApi["track"] = input => {
     const name = trackedName(names, String(input.name));
     if (name === undefined) {
-      state.dropped += 1;
+      drop(state, 1);
       return;
     }
     add(name, "info", "game", { ...input.fields });
   };
 
+  const addFirst: RecordsApi["addFirst"] = (name, sev, by, fields) => {
+    // A record that made room for itself, or was dropped, leaves the length as it was: it stays.
+    const before = state.records.buffer.length;
+    add(name, sev, by, fields);
+    const added = state.records.buffer.length > before ? state.records.buffer.pop() : undefined;
+    if (added !== undefined) state.records.buffer.unshift(added);
+  };
+
   const trail: RecordsApi["trail"] = () =>
-    state.buffer.slice(-limits.trail).map(record => {
+    state.records.buffer.slice(-limits.trail).map(record => {
       const { trail: _nested, ...a } = record.a;
       return { ...record, a };
     });
 
-  const clear: RecordsApi["clear"] = () => {
-    state.buffer = [];
+  const take: RecordsApi["take"] = () => {
+    const taken = state.records.buffer;
+    state.records.buffer = [];
+    return taken;
   };
 
-  return { add, track, trail, clear };
+  const clear: RecordsApi["clear"] = () => {
+    state.records.buffer = [];
+  };
+
+  return { add, addFirst, track, trail, take, clear };
 }

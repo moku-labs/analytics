@@ -81,12 +81,12 @@ export function createKit(scope: Scope): Kit {
   const identity = createIdentityApi(scope, guard);
   const perf = createPerfApi(scope, records);
   const clock = createClockApi(scope, guard);
-  const transport = createTransportApi(scope, guard, clock);
+  const transport = createTransportApi(scope, guard, clock, records);
   const sessions = createSessionsApi(scope, { records, identity, perf, transport });
   const errors = createErrorsApi(scope, { guard, records, sessions, transport });
   const support = createSupportApi(scope, records);
   const receipts = createReceiptsApi(scope, guard);
-  const forget = createForgetApi(scope, { records, sessions, transport });
+  const forget = createForgetApi(scope, { records, sessions, transport, identity });
   return {
     guard,
     records,

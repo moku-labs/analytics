@@ -5,21 +5,21 @@ describe("guard", () => {
   // Bug: a throw escapes into the game, or the plugin keeps failing forever.
   it("guard: three failures blow the fuse", () => {
     const { kit, state, log } = setup();
-    state.on = true;
+    state.core.on = true;
     const removed = vi.fn();
-    state.disposers.push(removed);
+    state.core.disposers.push(removed);
     const boom = kit.guard.wrap("boom", () => {
       throw new Error("plugin bug");
     });
 
     expect(() => boom()).not.toThrow();
     expect(() => boom()).not.toThrow();
-    expect(state.on).toBe(true);
+    expect(state.core.on).toBe(true);
     expect(() => boom()).not.toThrow();
 
-    expect(state.failures).toBe(3);
-    expect(state.dropped).toBe(3);
-    expect(state.on).toBe(false);
+    expect(state.guard.failures).toBe(3);
+    expect(state.core.dropped).toBe(3);
+    expect(state.core.on).toBe(false);
     expect(removed).toHaveBeenCalledOnce();
     expect(log.warn).toHaveBeenCalledOnce();
     const later = vi.fn();
@@ -35,14 +35,14 @@ describe("guard", () => {
 
     await drain();
     await expect(result).resolves.toBeUndefined();
-    expect(state.failures).toBe(1);
-    expect(state.own.has(failure)).toBe(true);
+    expect(state.guard.failures).toBe(1);
+    expect(state.guard.own.has(failure)).toBe(true);
   });
 
   // Bug: status stops answering after the fuse, so the editor cannot see that it blew.
   it("read runs after the fuse and gives the fallback on a throw", () => {
     const { kit, state } = setup();
-    state.failures = 3;
+    state.guard.failures = 3;
 
     expect(
       kit.guard.read(

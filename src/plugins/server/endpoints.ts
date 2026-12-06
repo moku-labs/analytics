@@ -146,6 +146,7 @@ export function readEndpoints(
     factory(`${game}/key`).post(handle(api => api.read.projects.rotateKey)),
     factory(`${game}/key/retire`).post(handle(api => api.read.projects.retireKey)),
     factory(`${game}/schema`).post(handle(api => api.read.projects.registerSchema)),
+    factory(`${game}/run`).post(handle(api => api.read.projects.run)),
     factory(`${game}/metrics`).post(handle(api => api.read.metrics.query)),
     factory(`${game}/sessions`).post(handle(api => api.read.sessions.health)),
     factory(`${game}/quality`).post(handle(api => api.read.quality.summary)),

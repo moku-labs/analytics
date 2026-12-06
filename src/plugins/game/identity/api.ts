@@ -6,7 +6,7 @@
 import { monthOf, monthsBetween } from "../calendar";
 import type { GuardApi, IdentityApi } from "../modules";
 import { playerPattern } from "../player";
-import { isObject, readKey, writeKey } from "../store";
+import { isObject, readKey, removeKey, writeKey } from "../store";
 import type { Scope } from "../types";
 
 /** An id lives this many months. */
@@ -39,12 +39,12 @@ export function createIdentityApi(scope: Scope, guard: GuardApi): IdentityApi {
   const { state, seams } = scope;
 
   const player: IdentityApi["player"] = () => {
-    if (state.player !== undefined) return state.player;
+    if (state.identity.player !== undefined) return state.identity.player;
     const month = monthOf(seams.now());
     const kept = keptId(readKey(scope, "player"), month);
     // An id that was asked to be forgotten never runs a session, whether or not its key could be removed.
-    if (kept !== undefined && kept !== state.forget?.id) {
-      state.player = kept;
+    if (kept !== undefined && kept !== state.forget.forget?.id) {
+      state.identity.player = kept;
       return kept;
     }
     const id = seams.random();
@@ -53,9 +53,14 @@ export function createIdentityApi(scope: Scope, guard: GuardApi): IdentityApi {
       return;
     }
     writeKey(scope, "player", { id, month });
-    state.player = id;
+    state.identity.player = id;
     return id;
   };
 
-  return { player };
+  const remove: IdentityApi["remove"] = () => {
+    removeKey(scope, "player");
+    state.identity.player = undefined;
+  };
+
+  return { player, remove };
 }

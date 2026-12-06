@@ -7,10 +7,10 @@
  */
 import { dayOf } from "../calendar";
 import { emitForgotten } from "../emit";
-import type { ForgetApi, RecordsApi, SessionsApi, TransportApi } from "../modules";
+import type { ForgetApi, IdentityApi, RecordsApi, SessionsApi, TransportApi } from "../modules";
 import { storedPlayer } from "../player";
 import { readRequest, saveRequest } from "../request";
-import { removeKey } from "../store";
+import { setOn } from "../state";
 import { clearTrail } from "../trail";
 import type { ForgetRequest, Scope } from "../types";
 
@@ -19,6 +19,7 @@ type ForgetDeps = {
   records: RecordsApi;
   sessions: SessionsApi;
   transport: TransportApi;
+  identity: IdentityApi;
 };
 
 /**
@@ -30,7 +31,7 @@ type ForgetDeps = {
  */
 export function createForgetApi(scope: Scope, deps: ForgetDeps): ForgetApi {
   const { state, config, seams } = scope;
-  const { records, sessions, transport } = deps;
+  const { records, sessions, transport, identity } = deps;
 
   // What consent going off does to what was collected, and the removal of the id itself. The id's
   // key goes last: a death in between still shows the stored id equal to the request's.
@@ -38,10 +39,9 @@ export function createForgetApi(scope: Scope, deps: ForgetDeps): ForgetApi {
     transport.clear();
     records.clear();
     clearTrail(scope);
-    state.session = undefined;
-    state.on = false;
-    removeKey(scope, "player");
-    state.player = undefined;
+    sessions.discard();
+    setOn(state, false);
+    identity.remove();
   };
 
   const request: ForgetApi["request"] = () => {
@@ -54,13 +54,13 @@ export function createForgetApi(scope: Scope, deps: ForgetDeps): ForgetApi {
 
     // Refuse: one request is pending. Before the start the stored request is the only place that
     // can say so.
-    if ((state.started ? state.forget : readRequest(scope)) !== undefined) {
+    if ((state.core.started ? state.forget.forget : readRequest(scope)) !== undefined) {
       emitForgotten(scope, { taken: false, reason: "pending" });
       return;
     }
 
     // Refuse: there is no player id to delete.
-    const id = state.player ?? storedPlayer(scope);
+    const id = state.identity.player ?? storedPlayer(scope);
     if (id === undefined) {
       emitForgotten(scope, { taken: false, reason: "no-id" });
       return;
@@ -73,17 +73,17 @@ export function createForgetApi(scope: Scope, deps: ForgetDeps): ForgetApi {
       pause: { length: 0, left: 0 },
       quietUntil: 0
     };
-    state.forget = made;
+    state.forget.forget = made;
     if (!saveRequest(scope)) {
-      state.forget = undefined;
+      state.forget.forget = undefined;
       emitForgotten(scope, { taken: false, reason: "storage" });
       return;
     }
 
     // Wipe what was collected, begin a new session when collecting, and send the request.
-    state.forgetHeld = false;
+    state.forget.forgetHeld = false;
     wipe();
-    if (state.started && state.consent) sessions.begin();
+    if (state.core.started && state.core.consent) sessions.begin();
     transport.send();
   };
 
@@ -91,13 +91,13 @@ export function createForgetApi(scope: Scope, deps: ForgetDeps): ForgetApi {
     // Pick up the request the last start left.
     const stored = readRequest(scope);
     if (stored === undefined) return;
-    state.forget = stored;
-    state.forgetHeld = false;
+    state.forget.forget = stored;
+    state.forget.forgetHeld = false;
 
     // A pause of failed starts holds the request and uses up one start.
     if (stored.pause.left > 0) {
       stored.pause = { length: stored.pause.length, left: stored.pause.left - 1 };
-      state.forgetHeld = true;
+      state.forget.forgetHeld = true;
       saveRequest(scope);
     }
 

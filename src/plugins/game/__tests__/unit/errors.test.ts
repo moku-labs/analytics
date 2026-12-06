@@ -63,29 +63,29 @@ describe("errors", () => {
     });
 
     expect(thrown.defaultPrevented).toBe(false);
-    expect(errorNames(state.buffer)).toEqual([
+    expect(errorNames(state.records.buffer)).toEqual([
       "error.exception",
       "error.rejection",
       "error.flow",
       "error.gpu-lost"
     ]);
-    for (const record of state.buffer.filter(entry => entry.name.startsWith("error."))) {
+    for (const record of state.records.buffer.filter(entry => entry.name.startsWith("error."))) {
       const trail = record.a.trail as PacketRecord[];
       expect(trail.length).toBeLessThanOrEqual(50);
       expect(trail.some(entry => "trail" in entry.a)).toBe(false);
     }
-    expect((state.buffer.at(-1)?.a.trail as PacketRecord[]).length).toBe(50);
+    expect((state.records.buffer.at(-1)?.a.trail as PacketRecord[]).length).toBe(50);
 
     const more = Array.from({ length: 6 }, (_, index) => new Error(`distinct ${index}`));
     for (const error of more) kit.errors.record("error.flow", error, true);
-    const before = state.dropped;
+    const before = state.core.dropped;
     kit.errors.record("error.flow", more[0], true);
-    expect(state.dropped).toBe(before);
+    expect(state.core.dropped).toBe(before);
     kit.errors.record("error.flow", new Error("the eleventh"), true);
 
-    expect(errorNames(state.buffer)).toHaveLength(10);
-    expect(state.dropped).toBe(before + 1);
-    expect([...state.errors.values()]).toContain(2);
+    expect(errorNames(state.records.buffer)).toHaveLength(10);
+    expect(state.core.dropped).toBe(before + 1);
+    expect([...state.errors.errors.values()]).toContain(2);
     off();
   });
 
@@ -99,6 +99,6 @@ describe("errors", () => {
 
     page.dispatchEvent(pageEvent("error", { error: own }));
 
-    expect(errorNames(state.buffer)).toEqual([]);
+    expect(errorNames(state.records.buffer)).toEqual([]);
   });
 });

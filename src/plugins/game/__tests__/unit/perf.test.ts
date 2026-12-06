@@ -15,10 +15,10 @@ describe("perf", () => {
     frames("shop", [40, ...Array.from({ length: 9 }, () => 16)]);
     kit.perf.summary();
 
-    const summary = state.buffer.find(record => record.name === "perf.summary");
+    const summary = state.records.buffer.find(record => record.name === "perf.summary");
     expect(summary?.a.slowShare).toBeCloseTo(2 / 29, 3);
     expect(summary?.a.fps).toBeGreaterThan(0);
-    const slow = state.buffer.filter(record => record.name === "perf.slow-screen");
+    const slow = state.records.buffer.filter(record => record.name === "perf.slow-screen");
     expect(slow).toHaveLength(1);
     expect(slow[0]?.a).toMatchObject({ screen: "board" });
     expect(slow[0]?.a.slowShare).toBeCloseTo(1 / 9, 3);
@@ -28,12 +28,12 @@ describe("perf", () => {
   it("a summary with no frames records nothing and a summary starts the counts again", () => {
     const { kit, state } = started();
     kit.perf.summary();
-    expect(state.buffer.some(record => record.name === "perf.summary")).toBe(false);
+    expect(state.records.buffer.some(record => record.name === "perf.summary")).toBe(false);
 
     kit.perf.screen("home");
     kit.perf.frame({ delta: 20 });
     kit.perf.summary();
     kit.perf.summary();
-    expect(state.buffer.filter(record => record.name === "perf.summary")).toHaveLength(1);
+    expect(state.records.buffer.filter(record => record.name === "perf.summary")).toHaveLength(1);
   });
 });

@@ -56,8 +56,8 @@ export function createPerfApi(scope: Scope, records: RecordsApi): PerfApi {
 
   const frame: PerfApi["frame"] = time => {
     try {
-      if (!state.on) return;
-      const perf = state.perf;
+      if (!state.core.on) return;
+      const perf = state.perf.perf;
       const slow = time.delta > slowFrameMs ? 1 : 0;
       perf.frames += 1;
       perf.slow += slow;
@@ -72,19 +72,19 @@ export function createPerfApi(scope: Scope, records: RecordsApi): PerfApi {
   };
 
   const screen: PerfApi["screen"] = node => {
-    const screens = state.perf.screens;
+    const screens = state.perf.perf.screens;
     const found = screens.get(node);
     if (found !== undefined) {
-      state.perf.current = found;
+      state.perf.perf.current = found;
       return;
     }
     const created = { frames: 0, slow: 0 };
     screens.set(node, created);
-    state.perf.current = created;
+    state.perf.perf.current = created;
   };
 
   const fps: PerfApi["fps"] = () => {
-    const { frames, seconds } = state.perf;
+    const { frames, seconds } = state.perf.perf;
     // oxlint-disable-next-line unicorn/no-null -- `fps` is null on the wire when no frame was drawn
     return seconds > 0 ? Math.round((frames / seconds) * 10) / 10 : null;
   };
@@ -96,7 +96,7 @@ export function createPerfApi(scope: Scope, records: RecordsApi): PerfApi {
   };
 
   const summary: PerfApi["summary"] = () => {
-    const perf = state.perf;
+    const perf = state.perf.perf;
     if (perf.frames === 0) return;
     records.add("perf.summary", "info", "perf", {
       fps: fps(),

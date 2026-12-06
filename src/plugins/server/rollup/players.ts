@@ -11,11 +11,15 @@
  * leaves the cursor `players:D`; the next run removes D's partial rows and closes D as
  * `allowance` or `raw-cut`.
  */
-import { counting, rowsRead } from "../sql";
+import { counting, type Gate, gateOf, rowsRead } from "../sql";
 import { maxChunks, playersPackets } from "./bounds";
 import { measureOf, plannedOf, type ReadMeasure } from "./brake";
 import { type Allowance, entryOf, type Night, rangeOf, spend, untried } from "./night";
-import { dropCursor, inChunk, notPerPlayer, setCursor, setStatus } from "./sql";
+import { dropCursor, inChunk, moveCursor, notPerPlayer, setCursor, setStatus } from "./sql";
+
+/** The cursor of a day whose first chunk has not run: SQL `NULL`. */
+// oxlint-disable-next-line unicorn/no-null -- SQL NULL of a cursor row that does not exist
+const unset = null;
 
 /**
  * How the nightly players per cell run.
@@ -71,14 +75,17 @@ const cursorOf = (day: string) => `players:${day}`;
  * @param chunk - The chunk and the number of chunks.
  * @param chunk.index - The chunk, from 0.
  * @param chunk.of - The number of chunks.
+ * @param gate - The cursor the run read: a run that lost the race adds nothing.
  * @returns The statement.
  */
 function chunkCells(
   database: D1Database,
   day: string,
   range: { first: number; next: number },
-  chunk: { index: number; of: number }
+  chunk: { index: number; of: number },
+  gate: Gate
 ): D1PreparedStatement {
+  const gated = gateOf(gate, 6);
   return database
     .prepare(
       `WITH keyed AS MATERIALIZED (SELECT DISTINCT metric FROM metrics WHERE day = ?1 AND k2 <> ''),
@@ -94,30 +101,53 @@ function chunkCells(
          GROUP BY 1, 2, 3, 4, 5, 6)
        INSERT INTO metric_players (day, metric, version, platform, k1, k2, players, behind)
        SELECT ?1, metric, version, platform, k1, k2, SUM(sample), COUNT(*) FROM spread
-       WHERE true GROUP BY 2, 3, 4, 5, 6
+       WHERE ${gated.sql} GROUP BY 2, 3, 4, 5, 6
        ON CONFLICT DO UPDATE SET players = metric_players.players + excluded.players,
          behind = metric_players.behind + excluded.behind`
     )
-    .bind(day, range.first, range.next, chunk.of, chunk.index);
+    .bind(day, range.first, range.next, chunk.of, chunk.index, ...gated.values);
+}
+
+/**
+ * The gate of chunk `index` of D: the cursor `players:D` holds the chunk before it; the first
+ * chunk needs no cursor and `days.players` still unset.
+ *
+ * @param day - The day D.
+ * @param index - The chunk, from 0.
+ * @returns The gate.
+ */
+function gateAt(day: string, index: number): Gate {
+  const name = cursorOf(day);
+  if (index > 0) return { name, was: index - 1 };
+  return { name, was: unset, unset: { column: "players", day } };
 }
 
 /**
  * Closes D after its last chunk done: `full` with scale 1 when all `B` were done, else `part`
- * with scale `B / done`; the open cursor of D goes. Writes nothing that already holds.
+ * with scale `B / done`; the open cursor of D goes. Writes nothing that already holds, and
+ * nothing when another run moved the cursor meanwhile.
  *
  * @param database - The game database.
  * @param day - The day D.
  * @param run - `B` and the chunks done.
+ * @param gate - The cursor the run read before the closing.
  * @returns The statements.
  */
-function closeDay(database: D1Database, day: string, run: PlayersRun): D1PreparedStatement[] {
+function closeDay(
+  database: D1Database,
+  day: string,
+  run: PlayersRun,
+  gate: Gate
+): D1PreparedStatement[] {
+  const gated = gateOf(gate, 4);
   return [
     database
       .prepare(
-        "UPDATE days SET players = ?2, players_scale = ?3 WHERE day = ?1 AND (players IS NOT ?2 OR players_scale IS NOT ?3)"
+        `UPDATE days SET players = ?2, players_scale = ?3 WHERE day = ?1
+         AND (players IS NOT ?2 OR players_scale IS NOT ?3) AND ${gated.sql}`
       )
-      .bind(day, run.done < run.chunks ? "part" : "full", run.chunks / run.done),
-    dropCursor(database, cursorOf(day))
+      .bind(day, run.done < run.chunks ? "part" : "full", run.chunks / run.done, ...gated.values),
+    dropCursor(database, cursorOf(day), gate)
   ];
 }
 
@@ -202,12 +232,13 @@ async function runChunks(
   let next = plan.guess;
   let done = 0;
   while (mayRunChunk(input, { planned, done, read, next })) {
+    const gate = gateAt(day, done);
     const marks =
       done === planned - 1
-        ? closeDay(database, day, { chunks, done: planned })
-        : [setCursor(database, cursorOf(day), done)];
+        ? closeDay(database, day, { chunks, done: planned }, gate)
+        : [moveCursor(database, gate, done)];
     const upsert = counting(database, [
-      chunkCells(database, day, range, { index: done, of: chunks })
+      chunkCells(database, day, range, { index: done, of: chunks }, gate)
     ]);
     const results = await database.batch([...upsert, ...marks]);
     spend(input.allowance, results);
@@ -216,7 +247,9 @@ async function runChunks(
     next = Math.max(next, chunkRead);
     done += 1;
   }
-  if (done < planned) await database.batch(closeDay(database, day, { chunks, done }));
+  if (done < planned) {
+    await database.batch(closeDay(database, day, { chunks, done }, gateAt(day, done)));
+  }
   return { done, read };
 }
 

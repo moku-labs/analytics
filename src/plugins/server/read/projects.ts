@@ -6,7 +6,6 @@
  */
 import type { WorkerEnv } from "@moku-labs/worker";
 import { base64url, schemaData, schemaFrom, schemaProblems } from "../../../protocol";
-import { subrequests } from "../bounds";
 import { controlOf, stepOf } from "../budget";
 import { dayFraction, dayOf } from "../calendar";
 import { rowsOf, usedOf } from "../sql";
@@ -29,17 +28,24 @@ import {
   isNothing,
   isProjectInput,
   isRetentionInput,
+  isRunInput,
   isSchemaRegistration
 } from "./input";
+import { runQuery } from "./run";
 
 /**
- * Games that get a card in one `projects.list` call: the invocation's subrequests less the read
- * of the shared database and the audit row; each card is one `batch()` on its game's database.
+ * Games that get a card in one `projects.list` call: the invocation's subrequests (`config.subrequests`)
+ * less the read of the shared database and the audit row; each card is one `batch()` on its game's
+ * database.
  *
+ * @param limit - `config.subrequests`.
+ * @returns The games that get a card.
  * @example
- * const withCard = entries.slice(0, cardGames);
+ * const withCard = entries.slice(0, cardGames(ctx.config.subrequests));
  */
-export const cardGames = subrequests - 2;
+export function cardGames(limit: number): number {
+  return limit - 2;
+}
 
 /** Bytes of a new project key, as `project:create` makes one. */
 const keyBytes = 32;
@@ -157,12 +163,14 @@ async function todayOf(
  * @param projects - The projects module.
  * @param env - The request's bindings.
  * @param now - Server time, ms.
+ * @param limit - `config.subrequests`.
  * @returns The entries.
  */
 async function listProjects(
   projects: ProjectsModule,
   env: WorkerEnv,
-  now: number
+  now: number,
+  limit: number
 ): Promise<ProjectEntry[]> {
   const listed = await projects
     .shared()
@@ -174,7 +182,7 @@ async function listProjects(
   let cards = 0;
   for (const row of listed.results) {
     const entry: ProjectEntry = { id: row.project, name: row.name, status: row.status, card: none };
-    if (projects.configured(row.project) && cards < cardGames) {
+    if (projects.configured(row.project) && cards < cardGames(limit)) {
       cards += 1;
       const today = await todayOf(projects.db(row.project).prepare(env), row, now);
       entry.card = today.card;
@@ -243,7 +251,8 @@ function retired(
 export function createReadProjectsApi(ctx: ServerContext, modules: ReadModules): ReadProjectsApi {
   const { projects } = modules;
   /**
-   * Runs one write of the shared database for a project and drops this isolate's cached row.
+   * Runs one write of the shared database for a project and drops this isolate's cached row and
+   * remembered miss.
    *
    * @param env - The request's bindings.
    * @param row - The project row; its id is bound as `?1`.
@@ -252,11 +261,11 @@ export function createReadProjectsApi(ctx: ServerContext, modules: ReadModules):
    */
   const write = async (env: WorkerEnv, row: ProjectRow, sql: string, ...values: unknown[]) => {
     await projects.shared().run(env, sql, row.project, ...values);
-    ctx.state.projects.delete(row.project);
+    projects.drop(row.project);
   };
   return {
     list: guardedCall(ctx, modules, "projects.list", isNothing, async env =>
-      ok(await listProjects(projects, env, Date.now()))
+      ok(await listProjects(projects, env, Date.now(), ctx.config.subrequests))
     ),
     get: guarded(ctx, modules, "projects.get", isProjectInput, async (_input, scope) =>
       ok(await viewOf(scope, Date.now()))
@@ -357,6 +366,9 @@ export function createReadProjectsApi(ctx: ServerContext, modules: ReadModules):
         );
         return ok({ schema: schema.version });
       }
-    )
+    ),
+    run: guarded(ctx, modules, "projects.run", isRunInput, runQuery(ctx, modules.runs), answer => ({
+      done: answer.done
+    }))
   };
 }

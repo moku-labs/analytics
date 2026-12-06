@@ -4,6 +4,7 @@
  */
 import { modelPlugin } from "@moku-labs/game";
 import type { Kit } from "../kit";
+import { setConsent, setOn } from "../state";
 import { isObject } from "../store";
 import { clearTrail } from "../trail";
 import type { Scope } from "../types";
@@ -71,8 +72,8 @@ export function readConsent(scope: Scope): boolean {
  */
 export function applyConsent(scope: Scope, kit: Kit, on: boolean): void {
   const { state } = scope;
-  if (state.consent === on) return;
-  state.consent = on;
+  if (state.core.consent === on) return;
+  setConsent(state, on);
   if (on) {
     kit.sessions.begin();
     return;
@@ -80,6 +81,6 @@ export function applyConsent(scope: Scope, kit: Kit, on: boolean): void {
   kit.records.clear();
   kit.transport.clear();
   clearTrail(scope);
-  state.session = undefined;
-  state.on = false;
+  kit.sessions.discard();
+  setOn(state, false);
 }

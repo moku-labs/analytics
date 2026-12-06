@@ -16,11 +16,11 @@ describe("sessions", () => {
     fake.stored.set("trail", JSON.stringify({ ...trail, ...left }));
     const { state } = started(fake);
 
-    expect(state.buffer[0]).toMatchObject({
+    expect(state.records.buffer[0]).toMatchObject({
       name: "session.end",
       a: { status, session: "s-old" }
     });
-    expect(JSON.parse(fake.stored.get("trail") ?? "").id).toBe(state.session?.id);
+    expect(JSON.parse(fake.stored.get("trail") ?? "").id).toBe(state.sessions.session?.id);
   });
 
   // Bug: a short trip to the background starts a new session, or a long one does not.
@@ -29,7 +29,7 @@ describe("sessions", () => {
     const { kit, state } = started(fake);
     kit.sessions.rest();
     kit.transport.rest();
-    const first = state.session?.id;
+    const first = state.sessions.session?.id;
     const away = (seconds: number) => {
       kit.sessions.changed({
         reason: "background",
@@ -49,17 +49,29 @@ describe("sessions", () => {
     };
 
     away(29);
-    expect(state.session?.id).toBe(first);
-    expect(state.buffer.at(-1)?.name).toBe("session.resume");
+    expect(state.sessions.session?.id).toBe(first);
+    expect(state.records.buffer.at(-1)?.name).toBe("session.resume");
 
     away(31);
-    expect(state.session?.id).not.toBe(first);
-    const ended = JSON.parse(state.queue.at(-1)?.body ?? "{}").records as {
+    expect(state.sessions.session?.id).not.toBe(first);
+    const ended = JSON.parse(state.transport.queue.at(-1)?.body ?? "{}").records as {
       name: string;
       a: object;
     }[];
     expect(ended.at(-1)).toMatchObject({ name: "session.end", a: { status: "exited" } });
-    expect(state.buffer.map(record => record.name)).toEqual(["session.start"]);
+    expect(state.records.buffer.map(record => record.name)).toEqual(["session.start"]);
+  });
+
+  // Bug: a packet made before the first rest carries its session.start after the records it opens.
+  it("a session.start written late goes first in the buffer", () => {
+    const { kit, state } = started();
+    kit.records.track({ name: "offer.shown", fields: { offer: "starter", where: "other" } });
+    kit.sessions.announce();
+
+    expect(state.records.buffer.map(record => record.name)).toEqual([
+      "session.start",
+      "offer.shown"
+    ]);
   });
 
   // Bug: sampling by session instead of by player, or the phone and the server disagree on who is kept.
@@ -72,8 +84,8 @@ describe("sessions", () => {
       kit.records.track({ name: "offer.shown", fields: { offer: "starter", where: "other" } });
       return {
         player: idOf(index + 100),
-        kept: state.session?.kept,
-        buffered: state.buffer.length
+        kept: state.sessions.session?.kept,
+        buffered: state.records.buffer.length
       };
     });
 

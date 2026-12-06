@@ -13,7 +13,7 @@ import type { State } from "./types";
  * @returns `true` after three caught failures.
  */
 export function blown(state: State): boolean {
-  return state.failures >= limits.fuse;
+  return state.guard.failures >= limits.fuse;
 }
 
 /**
@@ -22,8 +22,8 @@ export function blown(state: State): boolean {
  * @param state - The plugin state.
  */
 export function dispose(state: State): void {
-  state.on = false;
-  const disposers = state.disposers.splice(0);
+  state.core.on = false;
+  const disposers = state.core.disposers.splice(0);
   for (const disposer of disposers) {
     try {
       disposer();

@@ -104,13 +104,12 @@ function reads(outcomes: readonly (StepOutcome & { state: string })[]) {
 describe("forget: read bounds", { timeout: 60_000 }, () => {
   // Catches a listing that scans `player_days` (or reads it once per id and day twice), and a
   // walking step that reads past its range.
-  it("forget: listing for 50 ids reads at most 50 × 32 rows, and one walking step at most the ids of its range plus the cursor", async () => {
+  it("forget: listing for 50 ids reads 127 rows, and one walking step reads the packets and day rows it deletes plus one scan of the pending ids for each statement that names them (429, 427, 275 rows for 50 ids)", async () => {
     const test = await fiftyBench();
     for (const player of fifty) await forget(test, player);
     const outcomes = await pass(test);
     const listing = readIn(outcomes, "listing");
     expect(listing).toEqual([127]);
-    expect(listing[0]).toBeLessThanOrEqual(50 * 32);
     // Each walking step deletes the 50 packets of its day (one id range) and their 50 player_days
     // rows, and each of its statements that name `forget WHERE pass = 1` scans the 50 forget rows:
     // more than the ids of its range plus the cursor (a departure, see the report). A single id

@@ -16,6 +16,7 @@ import type {
   SignedTime,
   Switches
 } from "../../protocol";
+import type { Spent } from "./bounds";
 import type { LookupFrame } from "./lookup";
 
 /**
@@ -34,6 +35,11 @@ export type Config = {
   rateLimit: string;
   /** Project id -> the key of that game's d1 instance. */
   projects: Record<string, { database: string }>;
+  /**
+   * Subrequests one invocation may make: every scheduled run, the forget sweep and a hand run stop
+   * before it. Default 50, the Workers Free plan; a Paid deployment sets its own figure (10 000).
+   */
+  subrequests: number;
 };
 
 /**
@@ -203,6 +209,8 @@ export type DayRow = {
 export type State = {
   /** Project rows of the shared database, cached per isolate for 60 s. */
   projects: Map<string, CachedProject>;
+  /** Configured projects the shared database had no row for, with the time of that read, ms (60 s). */
+  misses: Map<string, number>;
   /** Today's budget picture per project, refreshed by every ingest answer. */
   budget: Map<string, { day: string; used: number; step: BudgetStep }>;
   /** The imported time key, once per isolate. */
@@ -289,15 +297,18 @@ export type ReadResult<T> =
  * What one scheduled run did, per game.
  *
  * @example
- * const report: RunReport = { kind: "hourly", games: [{ project: "mm7k2", packets: 1200, rows: 340, note: "" }] };
+ * const report: RunReport = { kind: "hourly", games: [{ project: "mm7k2", packets: 1200, rows: 340, note: "" }], left: 0 };
  */
 export type RunReport = {
   /** Which run. */
   kind: "hourly" | "daily" | "forget";
-  /** One entry per game the run reached (every configured game, but for `forget`). */
+  /**
+   * One entry per game the run reached, in the order it took them. `note` is `""`, why the game's
+   * work stopped (`"calls"` or `"time"` when the invocation's budget stopped it), or an error.
+   */
   games: { project: string; packets: number; rows: number; note: string }[];
-  /** `forget` only: the games the run did not reach; they wait for the next run. */
-  left?: number;
+  /** The games the run did not reach; they wait for the next run. */
+  left: number;
 };
 
 /**
@@ -1267,8 +1278,8 @@ export type ForgetApi = {
   accept(env: WorkerEnv, exec: ExecutionContext, request: Request): Promise<Response>;
   /**
    * The scheduled sweep: steps of the games from a rotating start, until nothing is left, a day's
-   * allowance is used up (`deletes.rows`, `deletes.read`), 20 s have passed or 50 D1 calls were
-   * made. A game that deleted something gets a `runs` row of kind `forget`. Never throws.
+   * allowance is used up (`deletes.rows`, `deletes.read`), 20 s have passed or `subrequests` D1
+   * calls were made. A game that deleted something gets a `runs` row of kind `forget`. Never throws.
    *
    * @param env - The bindings of the cron invocation.
    * @returns What the run did per game it reached, and `left`, the games it did not reach.
@@ -1321,30 +1332,37 @@ export type TimeApi = {
 export type RollupApi = {
   /**
    * Counts the packets past the watermark into `metrics`, `issue_raw` and `issue_days` and today's
-   * player cells, one `batch()` per game, at most 50 000 packets a run. Stops before writing when
-   * the day's metric rows are used up. A failed run changes nothing.
+   * player cells, one `batch()` per game, at most 50 000 packets a run, the games from a start that
+   * moves by one each hour. Stops before writing when the day's metric rows are used up; a game
+   * starts only while 3 of the invocation's `subrequests` and 20 s are left. From 04:00 UTC the
+   * calls left finish the night of a game the daily run did not finish, and its retention once.
+   * A failed run changes nothing; two runs over the same packets count them once.
    *
    * @param env - The bindings of the cron invocation.
-   * @returns What the run did per game.
+   * @returns What the run did per game it reached, and `left`, the games it did not reach.
    * @example
    * ```ts
    * // Hourly at minute 17, from the cron endpoint the plugin lists:
    * const report = await app.analytics.rollup.hourly(env);
    * report.games[0]; // { project: "mm7k2", packets: 1200, rows: 340, note: "" }
+   * report.left; // 0: on the Free plan's 50 calls, at most 10 games are served every hour
    * ```
    */
   hourly(env: WorkerEnv): Promise<RunReport>;
   /**
    * For the UTC day that ended: the detail, the player cells, retention by player, the
    * distributions and the funnel, inside the metric row allowance; `budget_days`; then retention.
+   * The games from a start that moves by one each day; a night starts only while the calls of a
+   * quiet night are left, and stops before retention would be starved (note `"calls"` or
+   * `"time"`). The hourly runs from 04:00 finish what it left.
    *
    * @param env - The bindings of the cron invocation.
-   * @returns What the run did per game.
+   * @returns What the run did per game it reached, and `left`, the games it did not reach.
    * @example
    * ```ts
    * // Daily at 03:23 UTC:
    * const report = await app.analytics.rollup.daily(env);
-   * report.kind; // "daily"
+   * report.games[0]; // { project: "mm7k2", packets: 6, rows: 140, note: "" }: packets retention deleted
    * ```
    */
   daily(env: WorkerEnv): Promise<RunReport>;
@@ -1578,6 +1596,70 @@ export type ReadProjectsApi = {
     actor: Actor,
     input: SchemaRegistration
   ): Promise<ReadResult<{ schema: string }>>;
+  /**
+   * Runs the scheduled work of one game now, in the request, in the order of `kinds`: `hourly`
+   * (the count past the watermark and its resolve), `daily` (yesterday's count from its cursors,
+   * then retention when the scheduled one has not run for yesterday), `retention` (past the day's
+   * tenth of delete rows, which still counts them) and `forget` (past the day's delete rows and
+   * reads, which still count them). Admin. One request holds `subrequests` D1 calls, 20 s and
+   * 50 000 rows a statement, so `done: false` says "call again with the same body"; a repeat
+   * skips, at the cost of their own check, the kinds already done. Repeated hand runs can use up
+   * the day's D1 allowance of the account, which is the admin's choice.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project and 1 to 4 distinct kinds.
+   * @returns Where the run stopped, or `400`, `403`, `404`.
+   * @example
+   * ```ts
+   * // Close every delete and start the count again, after a bug fix:
+   * const kinds: RunKind[] = ["forget", "retention", "daily", "hourly"];
+   * let answer = await app.analytics.read.projects.run(env, admin, { project: "mm7k2", kinds });
+   * while (answer.ok && !answer.value.done) {
+   *   answer = await app.analytics.read.projects.run(env, admin, { project: "mm7k2", kinds });
+   * }
+   * answer; // { ok: true, value: { done: true, kind: "hourly", calls: 9, rows: 340 } }
+   * ```
+   */
+  run(env: WorkerEnv, actor: Actor, input: RunInput): Promise<ReadResult<RunAnswer>>;
+};
+
+/**
+ * A kind of scheduled work an admin may start by hand.
+ *
+ * @example
+ * const kind: RunKind = "retention";
+ */
+export type RunKind = "hourly" | "daily" | "retention" | "forget";
+
+/**
+ * The input of `projects.run`.
+ *
+ * @example
+ * const input: RunInput = { project: "mm7k2", kinds: ["forget", "retention"] };
+ */
+export type RunInput = ProjectInput & {
+  /** 1 to 4 distinct kinds, run in this order. */
+  kinds: RunKind[];
+};
+
+/**
+ * The answer of `projects.run`.
+ *
+ * @example
+ * const answer: RunAnswer = { done: false, kind: "retention", calls: 48, rows: 50_012, note: "calls" };
+ */
+export type RunAnswer = {
+  /** Every kind is done; `false`: call again with the same body. */
+  done: boolean;
+  /** The kind the run stopped in; the last one when `done`. */
+  kind: RunKind;
+  /** D1 calls the request made, the lookup and the audit row included. */
+  calls: number;
+  /** Rows the request wrote, deletions included. */
+  rows: number;
+  /** Why the run stopped before its work was done: the request's calls or its 20 s. */
+  note?: "calls" | "time";
 };
 
 /**
@@ -2083,6 +2165,13 @@ export type ProjectsModule = {
   lookup(env: WorkerEnv, project: string): Promise<CachedProject | undefined>;
   /** The cached row of a project, or `undefined`; never reads a database. */
   cached(project: string): CachedProject | undefined;
+  /**
+   * Whether `lookup` answers without a D1 call: a cached row, or a miss remembered for 60 s (a
+   * project created by the CLI is seen at most 60 s later). What the call budgets of the runs use.
+   */
+  known(project: string): boolean;
+  /** Forgets the cached row and the remembered miss of a project: after an admin write. */
+  drop(project: string): void;
   /** Whether a project id is a key of `config.projects`. */
   configured(project: string): boolean;
   /** The game's d1 instance, by `config.projects[project].database`. */
@@ -2199,7 +2288,7 @@ export type IssuesModule = {
  * What one retention run did for one game.
  *
  * @example
- * const report: RetentionReport = { cut: 12_000, deleted: 1300, left: 0, rows: 1340 };
+ * const report: RetentionReport = { cut: 12_000, deleted: 1300, left: 0, rows: 1340, more: false };
  */
 export type RetentionReport = {
   /** Packets below this id are past the cut. */
@@ -2210,17 +2299,74 @@ export type RetentionReport = {
   left: number;
   /** Rows the run wrote, deletions included. */
   rows: number;
+  /**
+   * Work is left: the cut left packets, a delete with a bound above 0 deleted exactly its bound, or
+   * the batch of the terms failed. Only a hand run acts on it.
+   */
+  more: boolean;
 };
 
 /**
- * What the retention module gives `rollup.daily`.
+ * How a run started by an admin differs from the scheduled one.
+ *
+ * @example
+ * const options: RunOptions = { byHand: true };
+ */
+export type RunOptions = {
+  /** Past the day's shares of delete rows and reads; what it does is still counted in them. */
+  byHand: boolean;
+};
+
+/**
+ * What the retention module gives `rollup.daily`, the hourly run and `projects.run`.
  *
  * @example
  * const report = await retention.run(env, "mm7k2", Date.now());
  */
 export type RetentionModule = {
-  /** Runs retention for one game. */
-  run(env: WorkerEnv, project: string, now: number): Promise<RetentionReport>;
+  /** Runs retention for one game; by hand, the player deletes are past the day's tenth. */
+  run(env: WorkerEnv, project: string, now: number, options?: RunOptions): Promise<RetentionReport>;
+};
+
+/**
+ * What one game's part of a hand run did.
+ *
+ * @example
+ * const one: OneRun = { done: false, rows: 340, note: "calls" };
+ */
+export type OneRun = {
+  /** The part's work is done. */
+  done: boolean;
+  /** Rows it wrote. */
+  rows: number;
+  /** `""`, or why it stopped: `"calls"`, `"time"`, or an error. */
+  note: string;
+};
+
+/**
+ * The one-game runs `projects.run` starts, built by the plugin root from the rollup, retention and
+ * forget modules (the read module imports none of them). Each counts its D1 calls into `spent`.
+ *
+ * @example
+ * const hourly = await runs.hourlyOne(env, "mm7k2", spent);
+ */
+export type RunsModule = {
+  /** The hourly count of one game and its resolve. Done when the window reached the top packet. */
+  hourlyOne(env: WorkerEnv, project: string, spent: Spent): Promise<OneRun>;
+  /**
+   * Yesterday's count of one game from its cursors, then its retention when the `retention` marker
+   * is older than yesterday. Done when both markers are at yesterday.
+   */
+  nightOne(env: WorkerEnv, project: string, spent: Spent): Promise<OneRun>;
+  /** `retention.run` (give it the counted bindings). */
+  retention(
+    env: WorkerEnv,
+    project: string,
+    now: number,
+    options?: RunOptions
+  ): Promise<RetentionReport>;
+  /** The forget sweep of one game under `spent`; done when a step answered idle. */
+  forget(env: WorkerEnv, project: string, spent: Spent, options?: RunOptions): Promise<OneRun>;
 };
 
 /**

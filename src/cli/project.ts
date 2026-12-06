@@ -3,7 +3,7 @@
  * stage 2). Each takes its inputs as an object and an `io` seam; a failure is a returned
  * `{ ok: false, error }`.
  */
-import { defaultSwitches } from "../protocol";
+import { defaultSwitches, type Schema, schemaData, schemaProblems } from "../protocol";
 import type {
   CliIo,
   CliResult,
@@ -66,6 +66,9 @@ const retentionMonths = 13;
 
 /** One step of `createProject`: what it is, for the failure message, and its work (`""` when done). */
 type Step = { what: string; run: () => Promise<string> };
+
+/** Where a statement runs: the stage's shared database, or the local one. */
+type Place = { shared: string; stage: string; local?: boolean };
 
 /** The values `createProject` makes; the build key is printed once and kept nowhere. */
 type Made = {
@@ -317,13 +320,49 @@ function registryStep(
     projects: [...others, entry],
     timeKeys: { ...registry.timeKeys, [place]: made.timeKey }
   };
+  return writeStep(io, input.registry, written);
+}
+
+/**
+ * The step that writes the registry file.
+ *
+ * @param io - The seam.
+ * @param path - The registry path.
+ * @param written - The registry to write.
+ * @returns The step.
+ */
+function writeStep(io: CliIo, path: string, written: Registry): Step {
   return {
     what: "write the registry",
     run: async () => {
-      await io.write(input.registry, `${JSON.stringify(written, undefined, 2)}\n`);
+      await io.write(path, `${JSON.stringify(written, undefined, 2)}\n`);
       return "";
     }
   };
+}
+
+/**
+ * The step that removes a stage from a project's registry entry, and the entry itself when it has
+ * no other stage. The stage's time key stays: the pair belongs to the deployment.
+ *
+ * @param io - The seam.
+ * @param path - The registry path.
+ * @param registry - The registry as read.
+ * @param entry - The project's entry.
+ * @param place - The stage, or `local`.
+ * @returns The step.
+ */
+function removeStep(
+  io: CliIo,
+  path: string,
+  registry: Registry,
+  entry: RegistryEntry,
+  place: string
+): Step {
+  const stages = entry.stages.filter(stage => stage !== place);
+  const kept = stages.length > 0 ? [{ ...entry, stages }] : [];
+  const projects = registry.projects.flatMap(known => (known === entry ? kept : [known]));
+  return writeStep(io, path, { ...registry, projects });
 }
 
 /**
@@ -472,51 +511,155 @@ export async function createProject(
 }
 
 /**
- * The projects of the registry with each one's stage and database.
+ * The projects of the registry with each one's stage and database: a row for each stage of each
+ * entry, or only the `local` stage with `local: true`. A missing registry is an empty list. Makes
+ * no Wrangler call.
  *
- * @param _input - The registry file and the local switch.
- * @param _io - The command, file and print seam.
- * @throws {Error} Always, until build stage 2.
+ * @param input - The registry file and the local switch.
+ * @param io - The command, file and print seam.
+ * @returns The rows, or the reason the registry cannot be read.
  * @example
  * await listProjects({ registry: "analytics.projects.json" }, io);
  */
-export function listProjects(
-  _input: ListProjectsInput,
-  _io: CliIo
+export async function listProjects(
+  input: ListProjectsInput,
+  io: CliIo
 ): Promise<CliResult<ListedProject[]>> {
-  throw new Error("not implemented");
+  const registry = await readRegistry(io, input.registry);
+  if (typeof registry === "string") return { ok: false, error: registry };
+  const shown = (stage: string): boolean => input.local !== true || stage === "local";
+  const rows = registry.projects.flatMap(({ name, project, database, stages }) =>
+    stages.filter(stage => shown(stage)).map(stage => ({ name, project, stage, database }))
+  );
+  return { ok: true, value: rows };
 }
 
 /**
- * Deletes a game's database, its registry entry and its `projects` row. Refuses unless `confirm`
- * equals the name.
+ * The step that runs one statement on the stage's shared database: remote, or the local D1 of
+ * `wrangler dev`.
  *
- * @param _input - The project to delete and its confirmation.
- * @param _io - The command, file and print seam.
- * @throws {Error} Always, until build stage 2.
- * @example
- * await deleteProject({ name: "memory-missing", stage: "staging", confirm: "memory-missing" }, io);
+ * @param io - The seam.
+ * @param what - What the step does.
+ * @param place - The shared database, the stage and the local switch.
+ * @param sql - The statement.
+ * @returns The step.
  */
-export function deleteProject(
-  _input: DeleteProjectInput,
-  _io: CliIo
+function sharedStep(io: CliIo, what: string, place: Place, sql: string): Step {
+  const where =
+    place.local === true
+      ? [place.shared, "--local"]
+      : [stageName(place.shared, place.stage), "--remote"];
+  return wrangler(io, what, ["d1", "execute", ...where, "--command", sql]);
+}
+
+/**
+ * The steps of a delete, in order: the `projects` and `schemas` rows of the shared database, the
+ * game database (no Cloudflare call when local), and the registry without the stage.
+ *
+ * @param io - The seam.
+ * @param input - The project to delete.
+ * @param registry - The registry as read.
+ * @param entry - The project's entry.
+ * @returns The steps.
+ */
+function deleteSteps(
+  io: CliIo,
+  input: DeleteProjectInput,
+  registry: Registry,
+  entry: RegistryEntry
+): Step[] {
+  const local = input.local === true;
+  const rows = (table: string, what: string): Step =>
+    sharedStep(io, what, input, `DELETE FROM ${table} WHERE project = ${sqlText(entry.project)}`);
+  const database = stageName(entry.d1.name, input.stage);
+  return [
+    rows("projects", "delete the projects row"),
+    rows("schemas", "delete the schemas rows"),
+    ...(local ? [] : [wrangler(io, "delete the game database", ["d1", "delete", database, "-y"])]),
+    removeStep(io, input.registry, registry, entry, local ? "local" : input.stage)
+  ];
+}
+
+/**
+ * Deletes a game's data in one stage: its `projects` and `schemas` rows, its D1 database and its
+ * registry stage (the entry too when no stage is left). Refuses unless `confirm` equals the name
+ * and the registry has the name for the stage. A failed step stops the rest and says what was
+ * done. With `local: true` it makes no Cloudflare call: the rows of the local D1 only.
+ *
+ * @param input - The project to delete and its confirmation.
+ * @param io - The command, file and print seam.
+ * @returns The name and the stage, or the reason nothing (more) was deleted.
+ * @example
+ * await deleteProject({ name: "memory-missing", stage: "staging", confirm: "memory-missing", registry: "analytics.projects.json", shared: "console" }, io);
+ */
+export async function deleteProject(
+  input: DeleteProjectInput,
+  io: CliIo
 ): Promise<CliResult<{ name: string; stage: string }>> {
-  throw new Error("not implemented");
+  if (input.confirm !== input.name) {
+    return { ok: false, error: `confirm must equal "${input.name}"; nothing was deleted` };
+  }
+  const place = input.local === true ? "local" : input.stage;
+  const registry = await readRegistry(io, input.registry);
+  if (typeof registry === "string") return { ok: false, error: registry };
+  const entry = registry.projects.find(
+    known => known.name === input.name && known.stages.includes(place)
+  );
+  if (!entry) return { ok: false, error: `${input.name} is not in ${place}` };
+
+  const failed = await runSteps(deleteSteps(io, input, registry, entry));
+  if (failed !== undefined) return { ok: false, error: failed };
+  io.print(`deleted ${input.name} from ${place}`);
+  return { ok: true, value: { name: input.name, stage: input.stage } };
 }
 
 /**
- * Stores a schema version for a project: inserts the `schemas` row from `schemaData`; refuses a
- * schema with problems.
+ * The statement that stores one schema version: the same upsert as the server's
+ * `projects.registerSchema`, with the values written in (a Wrangler command takes no parameters).
  *
- * @param _input - The project and the schema.
- * @param _io - The command, file and print seam.
- * @throws {Error} Always, until build stage 2.
- * @example
- * await registerSchema({ project: "mm7k2", schema: defineSchema({ version: "1-0-0" }) }, io);
+ * @param project - The project id.
+ * @param schema - The schema, already without problems.
+ * @returns The SQL.
  */
-export function registerSchema(
-  _input: RegisterSchemaInput,
-  _io: CliIo
+function schemaRowSql(project: string, schema: Schema): string {
+  const data = sqlText(JSON.stringify(schemaData(schema)));
+  const values = `${sqlText(project)}, ${sqlText(schema.version)}, ${data}, ${Date.now()}`;
+  return `INSERT INTO schemas (project, schema, data, registered_at) VALUES (${values}) ON CONFLICT (project, schema) DO UPDATE SET data = excluded.data, registered_at = excluded.registered_at WHERE schemas.data <> excluded.data`;
+}
+
+/**
+ * Stores a schema version for a project: one `INSERT … ON CONFLICT` of the `schemas` row from
+ * `schemaData`, on the stage's shared database. Refuses a project the registry does not have for
+ * the stage and a schema with problems, which it lists.
+ *
+ * @param input - The project and the schema.
+ * @param io - The command, file and print seam.
+ * @returns The stored version, or the reason nothing was stored.
+ * @example
+ * await registerSchema({ project: "mm7k2", schema: defineSchema({ version: "1-0-0" }), stage: "production", registry: "analytics.projects.json", shared: "console" }, io);
+ */
+export async function registerSchema(
+  input: RegisterSchemaInput,
+  io: CliIo
 ): Promise<CliResult<{ version: string }>> {
-  throw new Error("not implemented");
+  const place = input.local === true ? "local" : input.stage;
+  const registry = await readRegistry(io, input.registry);
+  if (typeof registry === "string") return { ok: false, error: registry };
+  const known = registry.projects.some(
+    entry => entry.project === input.project && entry.stages.includes(place)
+  );
+  if (!known) return { ok: false, error: `${input.project} is not in ${place}` };
+
+  const problems = schemaProblems(input.schema);
+  if (problems.length > 0) {
+    return {
+      ok: false,
+      error: `the schema has ${problems.length} problem(s): ${problems.join("; ")}`
+    };
+  }
+  const sql = schemaRowSql(input.project, input.schema);
+  const failed = await runSteps([sharedStep(io, "store the schema", input, sql)]);
+  if (failed !== undefined) return { ok: false, error: failed };
+  io.print(`schema ${input.schema.version} stored for ${input.project}`);
+  return { ok: true, value: { version: input.schema.version } };
 }

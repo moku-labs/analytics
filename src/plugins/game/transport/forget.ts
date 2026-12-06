@@ -1,7 +1,7 @@
 /**
  * @file game plugin — the sending of the forget request: `POST {endpoint}/v1/forget/{project}?sig=…`
  * with `{ "v": 1, "player": id }`, after the first `flow:rest`, whatever the player's analytics
- * switch and `control.collect` say. One request at a time through `state.sending`, shared with
+ * switch and `control.collect` say. One request at a time through `state.transport.sending`, shared with
  * packets. It has its own pause (in starts) and quiet time, never counts against `packetsPerDay` and
  * is never held by the packets' pause or quiet time. The table of outcomes is in the delta spec
  * A6; every ending emits `analytics:forgotten` once.
@@ -12,7 +12,7 @@ import { emitForgotten } from "../emit";
 import { blown } from "../fuse";
 import type { GuardApi } from "../modules";
 import { doubledPause } from "../pause";
-import { endRequest, isExpired, saveRequest } from "../request";
+import { endRequest, holdRequest, isExpired } from "../request";
 import type { ForgetRequest, ForgottenEvent, Scope } from "../types";
 import { forgetUrl, post, type Reply } from "../wire";
 import { readForgetAnswer } from "./send";
@@ -73,19 +73,15 @@ export function createForgetSender(
   };
 
   const quietFor = (request: ForgetRequest, ms: number) => {
-    request.quietUntil = seams.now() + ms;
-    state.forgetHeld = true;
-    saveRequest(scope);
+    holdRequest(scope, request, { quietUntil: seams.now() + ms });
   };
 
   const retry = (request: ForgetRequest) => {
-    request.pause = doubledPause(request.pause);
-    state.forgetHeld = true;
-    saveRequest(scope);
+    holdRequest(scope, request, { pause: doubledPause(request.pause) });
   };
 
   const isHeld = (request: ForgetRequest) =>
-    state.sending || state.forgetHeld || seams.now() < request.quietUntil;
+    state.transport.sending || state.forget.forgetHeld || seams.now() < request.quietUntil;
 
   const answered = (request: ForgetRequest, reply: Reply) => {
     const { status } = reply;
@@ -116,8 +112,8 @@ export function createForgetSender(
   };
 
   const settle = (request: ForgetRequest, reply?: Reply) => {
-    state.sending = false;
-    if (state.forget === request) {
+    state.transport.sending = false;
+    if (state.forget.forget === request) {
       if (reply === undefined) retry(request);
       else answered(request, reply);
     }
@@ -125,15 +121,15 @@ export function createForgetSender(
   };
 
   const send: ForgetSender["send"] = () => {
-    const request = state.forget;
-    if (request === undefined || !state.started || blown(state)) return false;
+    const request = state.forget.forget;
+    if (request === undefined || !state.core.started || blown(state)) return false;
     if (deps.devLog()) {
       // One line, no id; the request is never sent from a dev page.
       scope.log?.info("analytics:forget", { v: 1 });
       end({ taken: false, reason: "dev" });
       return false;
     }
-    if (!state.network.open) return false;
+    if (!state.transport.network.open) return false;
     if (isExpired(request, seams.now())) {
       end({ taken: false, reason: "expired" });
       return false;
@@ -141,7 +137,7 @@ export function createForgetSender(
     if (isHeld(request)) return false;
     const body = JSON.stringify({ v: 1, player: request.id });
     const url = forgetUrl(config.endpoint, config.project, sign(config.key, body));
-    state.sending = true;
+    state.transport.sending = true;
     post(scope, guard, {
       url,
       body,

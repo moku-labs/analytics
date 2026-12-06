@@ -22,6 +22,7 @@ export type ReadMethod =
   | "projects.rotateKey"
   | "projects.retireKey"
   | "projects.registerSchema"
+  | "projects.run"
   | "metrics.query"
   | "sessions.health"
   | "quality.summary"
@@ -56,6 +57,7 @@ export const roleTable: Readonly<Record<ReadMethod, readonly Role[]>> = Object.f
   "projects.rotateKey": admins,
   "projects.retireKey": admins,
   "projects.registerSchema": admins,
+  "projects.run": admins,
   "metrics.query": everyone,
   "sessions.health": everyone,
   "quality.summary": everyone,

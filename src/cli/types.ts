@@ -170,10 +170,14 @@ export type ListProjectsInput = {
 };
 
 /**
- * The input of `deleteProject`.
+ * The input of `deleteProject`. `registry` and `shared` are the same fields `CreateProjectInput`
+ * has: the delete must find the entry and the shared database the project was made in.
  *
  * @example
- * const input: DeleteProjectInput = { name: "memory-missing", stage: "staging", confirm: "memory-missing" };
+ * const input: DeleteProjectInput = {
+ *   name: "memory-missing", stage: "staging", confirm: "memory-missing",
+ *   registry: "analytics.projects.json", shared: "console"
+ * };
  */
 export type DeleteProjectInput = {
   /** The project's slug. */
@@ -182,21 +186,35 @@ export type DeleteProjectInput = {
   stage: string;
   /** Must equal `name`, or nothing is deleted. */
   confirm: string;
-  /** `true`: the local D1 of `wrangler dev` only. */
+  /** Path of the registry file `analytics.projects.json`. */
+  registry: string;
+  /** The base name of the console's shared D1 database; a stage other than `production` adds `-<stage>`. */
+  shared: string;
+  /** `true`: the local D1 of `wrangler dev` only; no Cloudflare call. */
   local?: boolean;
 };
 
 /**
- * The input of `registerSchema`.
+ * The input of `registerSchema`. `registry`, `shared` and `stage` say which entry of the registry
+ * and which shared database the schema goes to.
  *
  * @example
- * const input: RegisterSchemaInput = { project: "mm7k2", schema };
+ * const input: RegisterSchemaInput = {
+ *   project: "mm7k2", schema, stage: "production",
+ *   registry: "analytics.projects.json", shared: "console"
+ * };
  */
 export type RegisterSchemaInput = {
   /** The project id. */
   project: string;
   /** The schema to store. */
   schema: Schema;
+  /** The deploy stage. */
+  stage: string;
+  /** Path of the registry file `analytics.projects.json`. */
+  registry: string;
+  /** The base name of the console's shared D1 database; a stage other than `production` adds `-<stage>`. */
+  shared: string;
   /** `true`: the local D1 of `wrangler dev` only. */
   local?: boolean;
 };

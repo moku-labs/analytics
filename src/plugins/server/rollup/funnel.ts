@@ -6,15 +6,21 @@
  * `T` run: the measure of the last night scaled to tonight's window, at most 4 chunks, the first
  * night one. One chunk that is the only one upserts straight from its `SELECT`; more chunks add
  * into `funnel_work` and a last batch upserts from it, multiplied by `B / done` and `estimated`
- * when fewer than `B` were done. A value that does not change writes no row.
+ * when fewer than `B` were done. A value that does not change writes no row. Every statement of a
+ * chunked count is gated on the cursor `funnel:work` the run read, so two runs over one night add
+ * each chunk once.
  */
 import { funnelDays } from "../bounds";
 import { addDays, isoWeek } from "../calendar";
-import { counting, rowsRead } from "../sql";
+import { counting, type Gate, gateOf, rowsRead } from "../sql";
 import { maxFunnelChunks, runPackets } from "./bounds";
 import { measureOf, plannedOf, type ReadMeasure } from "./brake";
 import { type Allowance, type Night, spend } from "./night";
-import { inChunk, setCursor, setStatus } from "./sql";
+import { dropCursor, inChunk, moveCursor, setCursor, setStatus } from "./sql";
+
+/** The cursor of a night whose chunks have not started: SQL `NULL`. */
+// oxlint-disable-next-line unicorn/no-null -- SQL NULL of a cursor row that does not exist
+const unset = null;
 
 /**
  * How the nightly funnel runs.
@@ -52,6 +58,21 @@ type Window = { lo: number; hi: number; weeks: string[] };
 /** The cursor of the read measure. */
 const measureCursor = "funnel:read";
 
+/** The cursor of the chunks added into `funnel_work`: the last chunk done, absent when none. */
+const workCursor = "funnel:work";
+
+/**
+ * The gate of chunk `index`: the cursor holds the chunk before it; the first chunk expects the
+ * value the night read (a night that stopped leaves its last chunk there).
+ *
+ * @param night - The night.
+ * @param index - The chunk, from 0.
+ * @returns The gate.
+ */
+function gateAt(night: Night, index: number): Gate {
+  if (index > 0) return { name: workCursor, was: index - 1 };
+  return { name: workCursor, was: night.cursors.get(workCursor) ?? unset };
+}
 /**
  * Days a day is past its Monday: 0 on a Monday, 6 on a Sunday.
  *
@@ -118,34 +139,57 @@ function wholeCount(database: D1Database, window: Window): D1PreparedStatement {
 }
 
 /**
- * One chunk added into `funnel_work`.
+ * One chunk added into `funnel_work`, only while the cursor holds what the run read.
  *
  * @param database - The game database.
  * @param window - The window.
  * @param chunk - The chunk and the number of chunks.
  * @param chunk.index - The chunk, from 0.
  * @param chunk.of - The number of chunks.
+ * @param gate - The cursor the run read.
  * @returns The statement.
  */
 function chunkCount(
   database: D1Database,
   window: Window,
-  chunk: { index: number; of: number }
+  chunk: { index: number; of: number },
+  gate: Gate
 ): D1PreparedStatement {
+  const gated = gateOf(gate, 6);
   return database
     .prepare(
       `WITH ${seen}
        INSERT INTO funnel_work (week, track, step, players, behind)
-       SELECT week, ${trackStep}, SUM(sample), COUNT(*) FROM seen WHERE true GROUP BY week, step
+       SELECT week, ${trackStep}, SUM(sample), COUNT(*) FROM seen WHERE ${gated.sql} GROUP BY week, step
        ON CONFLICT DO UPDATE SET players = funnel_work.players + excluded.players,
          behind = funnel_work.behind + excluded.behind`
     )
-    .bind(window.lo, window.hi, JSON.stringify(window.weeks), chunk.of, chunk.index);
+    .bind(
+      window.lo,
+      window.hi,
+      JSON.stringify(window.weeks),
+      chunk.of,
+      chunk.index,
+      ...gated.values
+    );
+}
+
+/**
+ * The empty scratch table before the first chunk, only while the cursor holds what the run read.
+ *
+ * @param database - The game database.
+ * @param gate - The cursor the run read.
+ * @returns The statement.
+ */
+function clearWork(database: D1Database, gate: Gate): D1PreparedStatement {
+  const gated = gateOf(gate, 1);
+  return database.prepare(`DELETE FROM funnel_work WHERE ${gated.sql}`).bind(...gated.values);
 }
 
 /**
  * The last batch after the chunks: the values from `funnel_work`, times `B / done`, `estimated`
- * when fewer than `B` were done or a player was sampled; then the scratch rows go.
+ * when fewer than `B` were done or a player was sampled; then the scratch rows and the cursor go.
+ * Each statement runs only while the cursor holds the last chunk this run did.
  *
  * @param database - The game database.
  * @param night - The night.
@@ -157,18 +201,21 @@ function finalStatements(
   night: Night,
   run: FunnelRun
 ): D1PreparedStatement[] {
+  const gate: Gate = { name: workCursor, was: run.done - 1 };
+  const gated = gateOf(gate, 3);
   return [
     ...counting(database, [
       database
         .prepare(
           `INSERT INTO funnel_players (week, track, step, players, behind, estimated)
            SELECT week, track, step, players * ?1 / ?2, behind, ?2 < ?1 OR players <> behind
-           FROM funnel_work WHERE true ${replaceFunnel}`
+           FROM funnel_work WHERE ${gated.sql} ${replaceFunnel}`
         )
-        .bind(run.chunks, run.done)
+        .bind(run.chunks, run.done, ...gated.values)
     ]),
-    database.prepare("DELETE FROM funnel_work"),
-    setStatus(database, night.day, "funnel", run.done < run.chunks ? "part" : "full")
+    clearWork(database, gate),
+    setStatus(database, night.day, "funnel", run.done < run.chunks ? "part" : "full", gate),
+    dropCursor(database, workCursor, gate)
   ];
 }
 
@@ -218,9 +265,11 @@ async function runChunks(
   let next = plan.guess;
   let done = 0;
   while (mayRunChunk(input, { planned, done, read, next })) {
-    const clear = done === 0 ? [database.prepare("DELETE FROM funnel_work")] : [];
-    const count = counting(database, [chunkCount(database, window, { index: done, of: chunks })]);
-    const results = await database.batch([...clear, ...count]);
+    const gate = gateAt(night, done);
+    const clear = done === 0 ? [clearWork(database, gate)] : [];
+    const chunk = { index: done, of: chunks };
+    const count = counting(database, [chunkCount(database, window, chunk, gate)]);
+    const results = await database.batch([...clear, ...count, moveCursor(database, gate, done)]);
     spend(input.allowance, results);
     const chunkRead = rowsRead(results);
     read += chunkRead;

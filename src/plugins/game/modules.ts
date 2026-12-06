@@ -37,10 +37,17 @@ export type RecordsApi = {
    * record. A session left out by sampling records nothing and counts nothing.
    */
   add(name: string, sev: Severity, by: string, fields: { [field: string]: FieldValue }): void;
+  /**
+   * `add`, and the record goes to the front of the buffer when it was taken without making room: a
+   * `session.start` written late still comes first in its packet.
+   */
+  addFirst(name: string, sev: Severity, by: string, fields: { [field: string]: FieldValue }): void;
   /** Adds a record the game said with `track`: a free event or one of the four game families. */
   track(input: TrackInput): void;
   /** The last 50 records of the buffer, each without a trail of its own: an error's `trail`. */
   trail(): PacketRecord[];
+  /** Hands over every record of the buffer and leaves it empty: `transport` packs them. */
+  take(): PacketRecord[];
   /** Empties the buffer: consent was switched off. */
   clear(): void;
 };
@@ -56,6 +63,8 @@ export type IdentityApi = {
    * `undefined`.
    */
   player(): string | undefined;
+  /** Removes the player id: its key first, then the id of this run. */
+  remove(): void;
 };
 
 /**
@@ -146,6 +155,11 @@ export type SessionsApi = {
   begin(): void;
   /** Ends the open session with `session.end` of this status, `fps` and `screen` from `perf`. */
   end(status: EndStatus): void;
+  /**
+   * Forgets the open session without a record, a packet or a trail write: consent went off or the
+   * player's data is deleted.
+   */
+  discard(): void;
   /** A `flow:rest`: the first one puts `session.start` with `firstScreenMs` into the buffer. */
   rest(): void;
   /**

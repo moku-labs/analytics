@@ -4,16 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { errorRecord } from "./errors-kit";
 import { type Bench, packet, project, rows, send } from "./harness";
-import {
-  auditRows,
-  bodyOf,
-  fixturePlayers,
-  P1,
-  P2,
-  readBench,
-  readHttp,
-  statusOf
-} from "./read-bench";
+import { auditRows, bodyOf, P1, P2, readBench, readHttp, statusOf } from "./read-bench";
 
 const game = `/v1/read/projects/${project}`;
 const threeDays = { from: "2026-12-03", to: "2026-12-05" };
@@ -255,6 +246,5 @@ describe("players", { timeout: 60_000 }, () => {
     expect(await holding(test, P1)).toEqual([1, 3, 11, 12]);
     // The refused calls left audit rows, and none holds the id.
     expect(JSON.stringify(await auditRows(test.shared))).not.toContain(P1);
-    expect(fixturePlayers).toContain(P1);
   });
 });

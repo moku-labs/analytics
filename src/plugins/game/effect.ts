@@ -32,7 +32,7 @@ export function registerTrack(scope: Scope, kit: Kit): () => void {
   const host = scope.host;
   if (host === undefined) return noop;
   const handler = kit.guard.wrap("track", (payload: TrackInput): undefined => {
-    if (scope.state.started) kit.records.track(payload);
+    if (scope.state.core.started) kit.records.track(payload);
     return undefined;
   });
   return trackEffect.handle(host.require(flowPlugin).fx, handler);

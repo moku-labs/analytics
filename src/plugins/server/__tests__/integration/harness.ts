@@ -206,6 +206,8 @@ export type BenchOptions = {
   secrets?: Record<string, string>;
   /** More configured projects with the same row, over the same game database. */
   extraProjects?: string[];
+  /** `config.subrequests`; the plugin's default (50) without it. */
+  subrequests?: number;
 };
 
 /** The hash of a build key as `project:create` stores it: base64url of its SHA-256. */
@@ -276,7 +278,7 @@ export async function bench(options: BenchOptions = {}) {
   };
   const secret = options.keys?.pkcs8;
   const secrets = { ...(secret ? { ANALYTICS_TIME_KEY: secret } : {}), ...options.secrets };
-  const newApp = (sharedKey = "shared") =>
+  const newApp = (sharedKey = "shared", subrequests = options.subrequests) =>
     createApp({
       config: { name: "console", compatibilityDate: "2026-12-05" },
       plugins: [d1Plugin, storagePlugin, analyticsPlugin],
@@ -297,7 +299,8 @@ export async function bench(options: BenchOptions = {}) {
           shared: sharedKey,
           projects: Object.fromEntries(projectIds.map(id => [id, { database: "game" }])),
           ...(allow ? { rateLimit: "LIMITER" } : {}),
-          ...(options.bucket ? { bucket: "maps" } : {})
+          ...(options.bucket ? { bucket: "maps" } : {}),
+          ...(subrequests === undefined ? {} : { subrequests })
         }
       }
     });
@@ -310,6 +313,17 @@ export async function bench(options: BenchOptions = {}) {
 }
 
 export type Bench = Awaited<ReturnType<typeof bench>>;
+
+/**
+ * Marks the night of a day as done (both markers), so an hourly run from 04:00 UTC keeps no calls
+ * for it and finishes no night (delta S1.2.4 and 6).
+ */
+export async function nightsDone(game: D1Database, day: string): Promise<void> {
+  await game
+    .prepare("INSERT INTO cursors (name, value) VALUES ('night', ?1), ('retention', ?1)")
+    .bind(day)
+    .run();
+}
 
 /** Sets the server clock (only `Date` is faked; miniflare's timers stay real). */
 export function at(iso: string): void {

@@ -66,7 +66,10 @@ export function createReceiptsApi(scope: Scope, guard: GuardApi): ReceiptsApi {
   const { state, config, seams } = scope;
 
   const canAsk = () =>
-    state.started && !blown(state) && state.network.open && seams.now() >= state.network.quietUntil;
+    state.core.started &&
+    !blown(state) &&
+    state.transport.network.open &&
+    seams.now() >= state.transport.network.quietUntil;
 
   const check: ReceiptsApi["check"] = input => {
     // The call is answered exactly once, whatever path ends it.

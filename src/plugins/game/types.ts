@@ -268,42 +268,121 @@ export type ClockState = {
 };
 
 /**
- * What the plugin keeps in memory, one per app. `onStop` gets a teardown context, so every disposer
- * is kept here.
+ * The slice of the plugin root (`lifecycle.ts`, `fuse.ts`, `store.ts`): the switches, the screen,
+ * the disposers and the loss count. A module folder changes `on`, `consent` and `dropped` only
+ * through `setOn`, `setConsent` and `drop` of `state.ts`.
+ *
+ * @example
+ * const core: CoreSlice = { on: false, started: false, consent: false, screen: "", disposers: [], dropped: 0 };
  */
-export type State = {
+export type CoreSlice = {
   /** `false`: no project, fuse blown, consent off, or `control.collect` false. */
   on: boolean;
   /** `onStart` ran with a project: the hooks and the API do their work. */
   started: boolean;
   /** The player's analytics switch, read from the save at `schema.consent`. */
   consent: boolean;
-  /** The player id of this run, once `identity` made or read it. */
-  player: string | undefined;
-  /** Caught failures this session; 3 blow the fuse. */
-  failures: number;
-  /** Records and packets lost this session. */
-  dropped: number;
-  /** The part of `dropped` already reported in a packet. */
-  reported: number;
-  /** The open session, if any. */
-  session: SessionState | undefined;
-  /** Records of the session not yet in a packet, at most `transport.records`. */
-  buffer: PacketRecord[];
-  /** Distinct error keys this session and how often each came, at most 10 keys. */
-  errors: Map<string, number>;
-  /** The type of the last error, for the support link. */
-  lastError: string;
-  /** Frame counts. */
-  perf: PerfState;
   /** The current flow node, the `screen` of errors and of `session.end`. */
   screen: string;
+  /** Everything `onStart` registered, for `onStop`. */
+  disposers: (() => void)[];
+  /** Records and packets lost this session. */
+  dropped: number;
+};
+
+/**
+ * The slice of `identity/`: the player id of this run.
+ *
+ * @example
+ * const identity: IdentitySlice = { player: "Qm3x0c1bq7yJfT2aV9dKzA" };
+ */
+export type IdentitySlice = {
+  /** The player id of this run, once `identity` made or read it. */
+  player: string | undefined;
+};
+
+/**
+ * The slice of `guard/`: the caught failures, the names already logged and the plugin's own errors.
+ *
+ * @example
+ * const guard: GuardSlice = { failures: 0, warned: new Set(), own: new WeakSet() };
+ */
+export type GuardSlice = {
+  /** Caught failures this session; 3 blow the fuse. */
+  failures: number;
+  /** Names `guard` already logged a failure for. */
+  warned: Set<string>;
+  /** Errors the plugin itself threw: the error listeners never report them as the game's. */
+  own: WeakSet<object>;
+};
+
+/**
+ * The slice of `records/`: the buffer and the values last seen at the watched save paths.
+ *
+ * @example
+ * const records: RecordsSlice = { buffer: [], watched: new Map() };
+ */
+export type RecordsSlice = {
+  /** Records of the session not yet in a packet, at most `transport.records`. */
+  buffer: PacketRecord[];
+  /** The last values seen at the save paths of the schema (currencies, progress, consent). */
+  watched: Map<string, unknown>;
+};
+
+/**
+ * The slice of `sessions/`: the open session, the moment of the background and of the last trail
+ * write.
+ *
+ * @example
+ * const sessions: SessionsSlice = { session: undefined, backgroundAt: undefined, trailAt: 0 };
+ */
+export type SessionsSlice = {
+  /** The open session, if any. */
+  session: SessionState | undefined;
   /** `seams.ticks()` when the app went to the background. */
   backgroundAt: number | undefined;
   /** `seams.ticks()` of the last trail write. */
   trailAt: number;
-  /** The last values seen at the save paths of the schema (currencies, progress, consent). */
-  watched: Map<string, unknown>;
+};
+
+/**
+ * The slice of `errors/`: the distinct errors of the session and the type of the last one.
+ *
+ * @example
+ * const errors: ErrorsSlice = { errors: new Map([["TypeError|x|at a", 2]]), lastError: "TypeError" };
+ */
+export type ErrorsSlice = {
+  /** Distinct error keys this session and how often each came, at most 10 keys. */
+  errors: Map<string, number>;
+  /** The type of the last error, for the support link. */
+  lastError: string;
+};
+
+/**
+ * The slice of `perf/`: the frame counts.
+ *
+ * @example
+ * const perf: PerfSlice = { perf: { frames: 0, slow: 0, seconds: 0, screens: new Map(), current: undefined } };
+ */
+export type PerfSlice = {
+  /** Frame counts. */
+  perf: PerfState;
+};
+
+/**
+ * The slice of `transport/`: the server's word, the queue, the network, the one request on its way
+ * and the part of `dropped` already reported.
+ *
+ * @example
+ * const transport: TransportSlice = {
+ *   control: { collect: true, sample: 1, only: null, off: [], quietHours: 0 },
+ *   queue: [],
+ *   network: { open: false, held: false, quietUntil: 0, pause: { length: 0, left: 0 }, last: { day: "", sent: 0 } },
+ *   sending: false,
+ *   reported: 0
+ * };
+ */
+export type TransportSlice = {
   /** The server's last word, remembered across starts. */
   control: Control;
   /** Unsent packets, oldest first, as stored under `queue`. */
@@ -312,20 +391,68 @@ export type State = {
   network: NetworkState;
   /** One request at a time, a packet or the forget request. */
   sending: boolean;
-  /** The request to delete the player's data, until the server took it or it ended. */
-  forget: ForgetRequest | undefined;
-  /** No more forget sends this start: a failed send, a quiet answer or a pause of earlier starts. */
-  forgetHeld: boolean;
+  /** The part of `dropped` already reported in a packet. */
+  reported: number;
+};
+
+/**
+ * The slice of `clock/`: the last verified server time and whether the time endpoint was asked.
+ *
+ * @example
+ * const clock: ClockSlice = { clock: { source: "server", serverNow: 1_796_472_000_000, atTicks: 1000 }, timeAsked: true };
+ */
+export type ClockSlice = {
   /** The last verified server time, if any. */
   clock: ClockState | undefined;
   /** The time endpoint was asked this start: it is asked once. */
   timeAsked: boolean;
-  /** Names `guard` already logged a failure for. */
-  warned: Set<string>;
-  /** Errors the plugin itself threw: the error listeners never report them as the game's. */
-  own: WeakSet<object>;
-  /** Everything `onStart` registered, for `onStop`. */
-  disposers: (() => void)[];
+};
+
+/**
+ * The slice of `forget/` and of the root `request.ts`: the pending request to delete the player's
+ * data and whether it is held this start.
+ *
+ * @example
+ * const forget: ForgetSlice = { forget: undefined, forgetHeld: false };
+ */
+export type ForgetSlice = {
+  /** The request to delete the player's data, until the server took it or it ended. */
+  forget: ForgetRequest | undefined;
+  /** No more forget sends this start: a failed send, a quiet answer or a pause of earlier starts. */
+  forgetHeld: boolean;
+};
+
+/**
+ * What the plugin keeps in memory, one per app: one slice per owner. A module folder writes only
+ * its own slice and reads any; a write across owners goes through the owning module's API or
+ * through `setOn`, `drop` and `setConsent` of `state.ts`. `onStop` gets a teardown context, so every
+ * disposer is kept here.
+ *
+ * @example
+ * const state = createState();
+ * state.core.dropped; // 0
+ */
+export type State = {
+  /** The plugin root's switches, screen, disposers and loss count. */
+  core: CoreSlice;
+  /** The player id. */
+  identity: IdentitySlice;
+  /** The fuse and the logged failures. */
+  guard: GuardSlice;
+  /** The buffer and the watched save values. */
+  records: RecordsSlice;
+  /** The open session and its moments. */
+  sessions: SessionsSlice;
+  /** The game's errors this session. */
+  errors: ErrorsSlice;
+  /** Frame counts. */
+  perf: PerfSlice;
+  /** Packets, the queue and the network. */
+  transport: TransportSlice;
+  /** The verified server time. */
+  clock: ClockSlice;
+  /** The request to delete the player's data. */
+  forget: ForgetSlice;
 };
 
 /**

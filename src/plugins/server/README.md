@@ -44,6 +44,11 @@ Set it through `pluginConfigs: { analytics: { ... } }`. What a person changes wi
 | `bucket` | `string` | `""` | Key of the storage (R2) instance. Empty: no source maps, no archive. |
 | `rateLimit` | `string` | `""` | Name of a Workers rate-limit binding (layer 2). Empty: the check is skipped. |
 | `projects` | `Record<string, { database: string }>` | `{}` | Project id -> the key of that game's d1 instance. |
+| `subrequests` | `number` | `50` | D1 and R2 calls one invocation may make: the Workers Free plan's 50; a Paid deployment sets its figure (10 000). Every scheduled run, `forget.run` and `projects.run` stay under it. |
+
+A project row is cached in the isolate for 60 s, and so is a configured project with no row: a
+project the CLI creates is seen by a running isolate at most 60 seconds later. A D1 failure is not
+remembered.
 
 ## API
 
@@ -53,12 +58,25 @@ Set it through `pluginConfigs: { analytics: { ... } }`. What a person changes wi
 - `forget.accept(env, exec, request)`: takes a game's request to delete its player's data;
   `forget.run(env)` is the scheduled sweep.
 - `time.answer(env, request)`: answers the signed server time for a nonce.
-- `rollup.hourly(env)`, `rollup.daily(env)`: the scheduled runs that turn packets into metric tables.
+- `rollup.hourly(env)`, `rollup.daily(env)`: the scheduled runs that turn packets into metric
+  tables. Both take the games from a rotating start, stop under `subrequests` calls and 20 s, and
+  report the games they did not reach in `left`; a game the budget stopped has the note `"calls"`
+  or `"time"`. The daily run writes the `night` and `retention` markers of each game; from 04:00
+  UTC the hourly run finishes a night a daily run left. The hourly work of one game takes 3 calls,
+  so on the Free plan's 50 one deployment serves at most 10 games; past that the hourly run reports
+  `left > 0` every hour and nights finish late.
 - `sourcemaps.put(env, request)`: stores one compiled source-map lookup file.
 - `receipts.check(env, request)`: checks one purchase receipt with its store.
 - `read`: the read API of the console, by group: `projects`, `metrics`, `sessions`, `quality`,
   `issues`, `records`, `players`. Each method takes `(env, actor, input)`, checks the role and the
   input, and answers a `ReadResult`.
+- `read.projects.run(env, actor, { project, kinds })` (`POST /v1/read/projects/{project}/run`,
+  admin only, audited with `{ kinds, done }`): runs one to four kinds of scheduled work
+  (`"hourly"`, `"daily"`, `"retention"`, `"forget"`) for that game now, in the order given, past
+  the day's delete shares (what it does is still counted). It answers
+  `{ done, kind, calls, rows, note? }`; `done: false` means "call again with the same body", which
+  skips the kinds already done. Repeated hand runs can use up the account's D1 allowance of the
+  day: that is the admin's choice.
 - `audit`: `record(env, actor, method, project, detail)` writes one audit row and never throws;
   `list(env, actor, input)` pages the log, admin only.
 

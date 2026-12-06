@@ -73,7 +73,7 @@ describe("clock", () => {
     fake.clock.ticks = 10;
     kit.clock.changed(trip("pop"));
     expect(kit.clock.source()).toBe("device");
-    expect(state.clock).toBeUndefined();
+    expect(state.clock.clock).toBeUndefined();
     expect(emitted.at(-1)).toEqual({
       name: "analytics:time",
       payload: { now: fake.clock.now, source: "device" }
@@ -97,7 +97,7 @@ describe("clock", () => {
     throwing.kit.clock.sample({ now: noon, nonce: "n-1", sig: "good" }, "n-1");
     await vi.advanceTimersByTimeAsync(5000);
     expect(throwing.kit.clock.source()).toBe("device");
-    expect(throwing.state.failures).toBe(0);
+    expect(throwing.state.guard.failures).toBe(0);
 
     const stalled = fakeSeams();
     stalled.seams.verify = () => new Promise(() => undefined);
@@ -116,9 +116,9 @@ describe("clock", () => {
     const fake = fakeSeams();
     signing(fake);
     const { kit, state, emitted } = hosted(fake, { timeKey });
-    state.consent = false;
-    state.on = false;
-    state.control = { ...state.control, collect: false };
+    state.core.consent = false;
+    state.core.on = false;
+    state.transport.control = { ...state.transport.control, collect: false };
 
     kit.clock.sample({ now: noon, nonce: "n-1", sig: "good" }, "n-1");
     await drain();
@@ -161,7 +161,7 @@ describe("clock", () => {
     const packet = nonceOf(fake.requests[0] as Request);
     expect(packet).toMatch(/^p-/);
     expect(asked.map(question => question.text)).toEqual([`mm.${packet}.${noon}`]);
-    expect(state.clock?.source).toBe("server");
+    expect(state.clock.clock?.source).toBe("server");
     expect(emitted).toHaveLength(1);
   });
 
@@ -184,7 +184,7 @@ describe("clock", () => {
       await drain();
 
       expect(fake.requests).toHaveLength(1);
-      expect(state.clock).toBeUndefined();
+      expect(state.clock.clock).toBeUndefined();
       expect(asked).toHaveLength(0);
     }
   });
@@ -208,7 +208,7 @@ describe("clock", () => {
     expect(request?.method).toBe("GET");
     expect(request?.body).toBe("");
     expect(request?.url).toMatch(/^https:\/\/analytics\.test\/v1\/time\/mm\?nonce=[\w-]{1,64}$/);
-    expect(state.clock?.serverNow).toBe(noon);
+    expect(state.clock.clock?.serverNow).toBe(noon);
     expect(emitted).toHaveLength(1);
 
     kit.clock.ask();
@@ -229,7 +229,7 @@ describe("clock", () => {
     await drain();
 
     expect(fake.requests.map(request => request.method)).toEqual(["POST"]);
-    expect(state.clock?.source).toBe("server");
+    expect(state.clock.clock?.source).toBe("server");
   });
 
   // Bug: a start whose packet gave no usable time stays on the device clock though one ask would fix it.
@@ -248,7 +248,7 @@ describe("clock", () => {
     await drain();
 
     expect(fake.requests.map(request => request.method)).toEqual(["POST", "GET"]);
-    expect(state.clock?.source).toBe("server");
+    expect(state.clock.clock?.source).toBe("server");
   });
 
   // Bug: a refused, broken or silent time endpoint throws, retries or leaves a sample behind.
@@ -274,10 +274,10 @@ describe("clock", () => {
       await vi.advanceTimersByTimeAsync(5000);
 
       expect(fake.requests).toHaveLength(1);
-      expect(state.clock).toBeUndefined();
+      expect(state.clock.clock).toBeUndefined();
       expect(emitted).toEqual([]);
       expect(asked).toHaveLength(0);
-      expect(state.failures).toBe(0);
+      expect(state.guard.failures).toBe(0);
     }
   });
 
@@ -286,14 +286,14 @@ describe("clock", () => {
     const fake = fakeSeams();
     signing(fake);
     const { kit, state } = hosted(fake, { timeKey });
-    state.failures = 3;
+    state.guard.failures = 3;
     kit.transport.rest();
     kit.clock.ask();
     kit.clock.sample({ now: noon, nonce: "n-1", sig: "good" }, "n-1");
     await drain();
 
     expect(fake.requests).toHaveLength(0);
-    expect(state.clock).toBeUndefined();
+    expect(state.clock.clock).toBeUndefined();
   });
 });
 

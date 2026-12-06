@@ -9,23 +9,23 @@ describe("records", () => {
   // Bug: a name or a field the schema does not list, or text a person typed, leaves the phone.
   it("records: an unknown name or field is dropped and counted", () => {
     const { kit, state } = started();
-    const before = state.buffer.length;
+    const before = state.records.buffer.length;
 
     kit.records.add("game.album.unknown", "info", "game", { fresh: true });
-    expect(state.buffer).toHaveLength(before);
-    expect(state.dropped).toBe(1);
+    expect(state.records.buffer).toHaveLength(before);
+    expect(state.core.dropped).toBe(1);
 
     kit.records.add("game.album.packOpened", "info", "game", {
       rarity: "legendary",
       fresh: true,
       note: "typed by a person"
     });
-    expect(state.buffer.at(-1)?.a).toEqual({ fresh: true });
-    expect(state.dropped).toBe(3);
+    expect(state.records.buffer.at(-1)?.a).toEqual({ fresh: true });
+    expect(state.core.dropped).toBe(3);
 
     kit.records.track({ name: "session.end", fields: { status: "ok" } });
-    expect(state.buffer).toHaveLength(before + 1);
-    expect(state.dropped).toBe(4);
+    expect(state.records.buffer).toHaveLength(before + 1);
+    expect(state.core.dropped).toBe(4);
   });
 
   // Bug: the privacy filter drops the offer a purchase was started from.
@@ -34,7 +34,7 @@ describe("records", () => {
 
     kit.records.track(track.record.purchase("crystals.small", "done", undefined, "starter"));
 
-    expect(state.buffer.at(-1)).toMatchObject({
+    expect(state.records.buffer.at(-1)).toMatchObject({
       name: "purchase.done",
       sev: "info",
       by: "game",
@@ -84,26 +84,26 @@ describe("records", () => {
     kit.records.track(track.record.offer("weekly", "shown"));
     kit.records.track(track.record.offer("starter", "closed"));
 
-    expect(state.buffer.map(record => record.name)).toEqual([
+    expect(state.records.buffer.map(record => record.name)).toEqual([
       "error.flow",
       "offer.shown",
       "offer.closed"
     ]);
-    expect(state.buffer[1]?.a.offer).toBe("weekly");
-    expect(state.dropped).toBe(1);
+    expect(state.records.buffer[1]?.a.offer).toBe("weekly");
+    expect(state.core.dropped).toBe(1);
   });
 
   // Bug: the console switched a family off and the phone keeps sending it.
   it("control.off and control.only drop what the server switched off", () => {
     const { kit, state } = started();
-    state.control = { ...openControl(), off: ["offer"] };
+    state.transport.control = { ...openControl(), off: ["offer"] };
     kit.records.track(track.record.offer("starter", "shown"));
-    state.control = { ...openControl(), only: ["error", "session.end"] };
+    state.transport.control = { ...openControl(), only: ["error", "session.end"] };
     kit.records.track(track.record.progress("tutorial", "talk", "start"));
     kit.records.add("error.flow", "error", "flow", { type: "Error" });
 
-    expect(state.buffer.map(record => record.name)).toEqual(["error.flow"]);
-    expect(state.dropped).toBe(2);
+    expect(state.records.buffer.map(record => record.name)).toEqual(["error.flow"]);
+    expect(state.core.dropped).toBe(2);
   });
 
   // Bug: a log entry carries fields the schema does not allow, or the plugin logs itself.
@@ -116,7 +116,7 @@ describe("records", () => {
     sink.write({ level: "info", event: "save.failed", data: { code: 1 }, ts: 0 });
     sink.write({ level: "warn", event: "analytics:failed", data: {}, ts: 0 });
 
-    expect(state.buffer.map(({ name, sev, a }) => ({ name, sev, a }))).toEqual([
+    expect(state.records.buffer.map(({ name, sev, a }) => ({ name, sev, a }))).toEqual([
       { name: "log.save.failed", sev: "warn", a: { code: 3 } },
       { name: "log.unknown", sev: "error", a: {} }
     ]);

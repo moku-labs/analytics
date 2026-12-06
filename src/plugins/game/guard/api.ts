@@ -5,6 +5,7 @@
  */
 import { blown, dispose } from "../fuse";
 import type { GuardApi } from "../modules";
+import { drop } from "../state";
 import type { Scope } from "../types";
 
 /**
@@ -29,11 +30,11 @@ export function createGuardApi(scope: Scope): GuardApi {
 
   const fail = (name: string, error: unknown): void => {
     try {
-      state.failures += 1;
-      state.dropped += 1;
-      if (typeof error === "object" && error !== null) state.own.add(error);
-      if (!state.warned.has(name)) {
-        state.warned.add(name);
+      state.guard.failures += 1;
+      drop(state, 1);
+      if (typeof error === "object" && error !== null) state.guard.own.add(error);
+      if (!state.guard.warned.has(name)) {
+        state.guard.warned.add(name);
         scope.log?.warn("analytics:failed", { name, ...describe(error) });
       }
       if (blown(state)) dispose(state);

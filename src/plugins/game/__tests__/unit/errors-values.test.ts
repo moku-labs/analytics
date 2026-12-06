@@ -57,7 +57,7 @@ describe("errors: what a thrown value becomes", () => {
     kit.errors.record("error.flow", null, true);
     kit.errors.record("error.flow", { name: "", message: 7, stack: 5 }, true);
     kit.errors.record("error.flow", { name: "CustomError", message: "custom" }, true);
-    const seen = errorsIn(state.buffer).map(({ type, message, stack }) => ({
+    const seen = errorsIn(state.records.buffer).map(({ type, message, stack }) => ({
       type,
       message,
       stack: stack === "" ? "" : "text"
@@ -85,21 +85,21 @@ describe("errors: what a thrown value becomes", () => {
       Object.assign(new Error("same"), { stack: "Error: other" }),
       true
     );
-    expect(errorsIn(state.buffer)).toHaveLength(3);
-    expect([...state.errors.values()].toSorted()).toEqual([1, 1, 2]);
-    expect(errorsIn(state.buffer)[0]).not.toHaveProperty("screen");
+    expect(errorsIn(state.records.buffer)).toHaveLength(3);
+    expect([...state.errors.errors.values()].toSorted()).toEqual([1, 1, 2]);
+    expect(errorsIn(state.records.buffer)[0]).not.toHaveProperty("screen");
 
-    state.screen = "board";
+    state.core.screen = "board";
     kit.errors.record("error.flow", new Error("on a screen"), true);
-    expect(errorsIn(state.buffer).at(-1)).toMatchObject({
+    expect(errorsIn(state.records.buffer).at(-1)).toMatchObject({
       screen: "board",
       message: "on a screen"
     });
 
-    state.on = false;
-    const before = state.buffer.length;
+    state.core.on = false;
+    const before = state.records.buffer.length;
     kit.errors.record("error.flow", new Error("while off"), true);
-    expect(state.buffer).toHaveLength(before);
+    expect(state.records.buffer).toHaveLength(before);
   });
 });
 
@@ -111,13 +111,15 @@ describe("errors: the page listeners", () => {
     const { kit, state } = started();
     kit.errors.listen();
     page.dispatchEvent(pageEvent("error", { message: "Script error." }));
-    expect(errorsIn(state.buffer)).toMatchObject([{ type: "Error", message: "Script error." }]);
+    expect(errorsIn(state.records.buffer)).toMatchObject([
+      { type: "Error", message: "Script error." }
+    ]);
 
     const own = new Error("plugin bug");
     kit.guard.fail("records", own);
     page.dispatchEvent(pageEvent("unhandledrejection", { reason: own }));
     page.dispatchEvent(pageEvent("unhandledrejection", { reason: "plain text" }));
-    expect(errorsIn(state.buffer).map(entry => entry.type)).toEqual(["Error", "string"]);
+    expect(errorsIn(state.records.buffer).map(entry => entry.type)).toEqual(["Error", "string"]);
   });
 
   // Catches a stop function that leaves the listeners on (every restart doubles the records), and a
@@ -129,7 +131,7 @@ describe("errors: the page listeners", () => {
     off();
     page.dispatchEvent(pageEvent("error", { error: new Error("after stop") }));
     page.dispatchEvent(pageEvent("unhandledrejection", { reason: new Error("after stop") }));
-    expect(errorsIn(state.buffer)).toEqual([]);
+    expect(errorsIn(state.records.buffer)).toEqual([]);
 
     vi.stubGlobal("addEventListener", undefined);
     expect(() => kit.errors.listen()()).not.toThrow();

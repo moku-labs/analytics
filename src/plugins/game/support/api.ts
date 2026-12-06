@@ -19,7 +19,7 @@ export function createSupportApi(scope: Scope, records: RecordsApi): SupportApi 
     const support = config.schema.support;
     if (support === undefined) return "";
     const device = seams.device();
-    const player = state.consent ? state.player : undefined;
+    const player = state.core.consent ? state.identity.player : undefined;
     const lines = [
       "",
       "",
@@ -27,9 +27,9 @@ export function createSupportApi(scope: Scope, records: RecordsApi): SupportApi 
       `Game: ${config.version} (${config.build})`,
       `Platform: ${device.platform} ${device.os}`.trim(),
       `Device: ${device.device ?? "unknown"}`,
-      `Session: ${state.session?.id ?? "none"}`,
+      `Session: ${state.sessions.session?.id ?? "none"}`,
       `Player: ${player ?? "none"}`,
-      `Last error: ${state.lastError === "" ? "none" : state.lastError}`
+      `Last error: ${state.errors.lastError === "" ? "none" : state.errors.lastError}`
     ];
     records.add("support.opened", "info", "support", {});
     const subject = encodeURIComponent(support.subject);

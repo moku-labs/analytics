@@ -7,7 +7,7 @@
 import { blown } from "./fuse";
 import { createKit, createScope } from "./kit";
 import { noop } from "./store";
-import type { Api, GameContext, Status } from "./types";
+import type { Api, GameContext, State, Status } from "./types";
 
 /**
  * The status while nothing can be read: nothing collected, no player.
@@ -28,6 +28,18 @@ function neutralStatus(): Status {
 }
 
 /**
+ * The player id `status()` shows: the id of this run while consent is on, else `null`.
+ *
+ * @param state - The plugin state.
+ * @returns The id, or `null`.
+ */
+function shownPlayer(state: State): string | null {
+  const { player } = state.identity;
+  // oxlint-disable-next-line unicorn/no-null -- `Status.player` is `null` while consent is off (spec 04)
+  return state.core.consent && player !== undefined ? player : null;
+}
+
+/**
  * Builds `app.analytics`.
  *
  * @param ctx - The plugin context.
@@ -40,14 +52,14 @@ export function createApi(ctx: GameContext): Api {
   const { wrap, read } = kit.guard;
 
   const track = wrap("track", (input: Parameters<Api["track"]>[0]) => {
-    if (state.started) kit.records.track(input);
+    if (state.core.started) kit.records.track(input);
   });
   const flush = wrap("flush", () => {
-    if (!state.started) return;
+    if (!state.core.started) return;
     kit.sessions.announce();
     kit.transport.flush();
   });
-  const mailto = wrap("support", () => (state.started ? kit.support.mailto() : ""));
+  const mailto = wrap("support", () => (state.core.started ? kit.support.mailto() : ""));
 
   return {
     track: input => {
@@ -60,14 +72,13 @@ export function createApi(ctx: GameContext): Api {
       read(
         "status",
         (): Status => ({
-          collecting: state.on,
+          collecting: state.core.on,
           fuse: blown(state),
-          queued: state.queue.length,
-          dropped: state.dropped,
+          queued: state.transport.queue.length,
+          dropped: state.core.dropped,
           clock: kit.clock.source(),
-          // oxlint-disable-next-line unicorn/no-null -- `Status.player` is `null` while consent is off (spec 04)
-          player: state.consent && state.player !== undefined ? state.player : null,
-          forget: state.forget === undefined ? "none" : "pending"
+          player: shownPlayer(state),
+          forget: state.forget.forget === undefined ? "none" : "pending"
         }),
         neutralStatus
       ),

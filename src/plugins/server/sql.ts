@@ -76,6 +76,44 @@ export function counting(
 }
 
 /**
+ * The cursor a batch that adds counts is gated on (delta S1.2): the value the run read before it,
+ * `null` when the row did not exist; for the first chunk of a day also the day's status column
+ * that must still be unset. When another run moved the cursor meanwhile, every gated statement of
+ * the batch changes nothing, so two runs over the same packets add them once.
+ *
+ * @example
+ * const gate: Gate = { name: "hourly", was: 41_200 };
+ */
+export type Gate = {
+  /** The cursor, such as `hourly` or `dist:2026-12-04`. */
+  name: string;
+  /** Its value as the run read it. */
+  was: number | string | null;
+  /** The first chunk of a day: this status column of `days` must still be `NULL`. */
+  unset?: { column: "dist" | "players"; day: string };
+};
+
+/**
+ * The condition of a gate in SQL, its placeholders numbered from `at`, and their values. The
+ * compare is null-safe: a cursor row that does not exist yet reads `NULL`.
+ *
+ * @param gate - The gate.
+ * @param at - The number of its first placeholder.
+ * @returns The `…` of `AND …` and the values to bind from `?at` on.
+ * @example
+ * gateOf({ name: "hourly", was: null }, 3); // { sql: "(SELECT value FROM cursors WHERE name = ?3) IS ?4", values: ["hourly", null] }
+ */
+export function gateOf(
+  gate: Gate,
+  at: number
+): { sql: string; values: (string | number | null)[] } {
+  const cursor = `(SELECT value FROM cursors WHERE name = ?${at}) IS ?${at + 1}`;
+  if (!gate.unset) return { sql: cursor, values: [gate.name, gate.was] };
+  const status = `(SELECT ${gate.unset.column} FROM days WHERE day = ?${at + 2}) IS NULL`;
+  return { sql: `${cursor} AND ${status}`, values: [gate.name, gate.was, gate.unset.day] };
+}
+
+/**
  * The values of a filter as a list: none, one, or the list given.
  *
  * @param value - The filter value.

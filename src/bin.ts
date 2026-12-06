@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 /**
  * @file The `moku-analytics` bin: `sourcemaps upload` and `fields` (contract 05, "Commands the
- * game's build runs"). Argument parsing only: the work is done by the helpers of `./cli`. Output
- * goes through the branded console of `@moku-labs/common/cli` (MC1).
+ * game's build runs"), and the admin's `project create | list | delete` and `schema register`.
+ * Argument parsing only: the work is done by the helpers of `./cli`. Output goes through the
+ * branded console of `@moku-labs/common/cli` (MC1).
  */
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { type BrandConsole, createBrandConsole } from "@moku-labs/common/cli";
+import { projectCreate, projectDelete, projectList, schemaRegister, usage } from "./cli/commands";
 import { printFields } from "./cli/fields";
+import { runCommand } from "./cli/shell";
 import { uploadMaps } from "./cli/sourcemaps";
 import type { UploadIo } from "./cli/types";
 import { type Platform, schemaFrom } from "./protocol";
@@ -17,7 +21,11 @@ import { type Platform, schemaFrom } from "./protocol";
  * network.
  *
  * @example
- * const io: BinIo = { read: async () => "{}", list: async () => [], put: async () => ({ status: 200 }), env: () => undefined };
+ * const io: BinIo = {
+ *   read: async () => "{}", list: async () => [], put: async () => ({ status: 200 }),
+ *   env: () => undefined, run: async () => ({ code: 0, stdout: "" }),
+ *   write: async () => {}, load: async () => ({ default: schema })
+ * };
  */
 export type BinIo = {
   /** Reads a text file. */
@@ -32,6 +40,16 @@ export type BinIo = {
   ): Promise<{ status: number }>;
   /** One environment variable. */
   env(name: string): string | undefined;
+  /** Runs a command (Wrangler, through `bunx`) and resolves its exit code and standard output. */
+  run(
+    command: string,
+    args: readonly string[],
+    input?: string
+  ): Promise<{ code: number; stdout: string }>;
+  /** Writes a text file. */
+  write(path: string, text: string): Promise<void>;
+  /** Imports a module by path and resolves its namespace: the game's schema file. */
+  load(path: string): Promise<unknown>;
 };
 
 /**
@@ -51,9 +69,6 @@ export const defaultEndpoint = "https://analytics.kitto.studio";
  */
 export const buildKeyVariable = "MOKU_ANALYTICS_BUILD_KEY";
 
-const usage =
-  "usage: moku-analytics fields --schema <file> | moku-analytics sourcemaps upload --project <id> --build <n> --platform <android|ios|web> --dir <maps> [--endpoint <url>]";
-
 /**
  * Whether a text names a platform the server takes maps for.
  *
@@ -65,28 +80,38 @@ function isPlatform(value: string): value is Platform {
 }
 
 /**
- * The `--name value` pairs of an argument list.
+ * The `--name value` pairs of an argument list, and the switches (`--local`) as `"true"`.
  *
  * @param argv - The arguments.
  * @returns Name to value.
  */
 function flagsOf(argv: readonly string[]): Map<string, string> {
   const flags = new Map<string, string>();
-  for (let index = 0; index < argv.length - 1; index += 1) {
+  for (let index = 0; index < argv.length; index += 1) {
     const name = argv[index] ?? "";
-    const value = argv[index + 1] ?? "";
-    if (name.startsWith("--") && !value.startsWith("--")) flags.set(name.slice(2), value);
+    const value = argv[index + 1];
+    if (name === "--local") flags.set("local", "true");
+    else if (value !== undefined && name.startsWith("--") && !value.startsWith("--")) {
+      flags.set(name.slice(2), value);
+    }
   }
   return flags;
 }
 
 /**
- * The bin's file, network and environment access on Node or Bun.
+ * The bin's file, network, command and environment access on Node or Bun.
  *
  * @returns The seam.
+ * @example
+ * const io = nodeIo();
+ * await io.write("analytics.projects.json", "{}");
  */
-function nodeIo(): BinIo {
+export function nodeIo(): BinIo {
   return {
+    // Wrangler runs through `bunx`, so the console repository's own version is the one used.
+    run: (command, args, input) => runCommand("bunx", [command, ...args], input),
+    write: (file, text) => writeFile(file, text, "utf8"),
+    load: file => import(pathToFileURL(path.resolve(file)).href),
     read: file => readFile(file, "utf8"),
     list: async dir => {
       const names = await readdir(dir, { recursive: true });
@@ -190,6 +215,10 @@ export async function main(
   try {
     if (command === "fields") return await fields(flags, ui, io);
     if (command === "sourcemaps" && sub === "upload") return await upload(flags, ui, io);
+    if (command === "project" && sub === "create") return await projectCreate(flags, ui, io);
+    if (command === "project" && sub === "list") return await projectList(flags, ui, io);
+    if (command === "project" && sub === "delete") return await projectDelete(flags, ui, io);
+    if (command === "schema" && sub === "register") return await schemaRegister(flags, ui, io);
   } catch (error) {
     ui.error(`moku-analytics: ${error instanceof Error ? error.message : "failed"}`);
     return 1;

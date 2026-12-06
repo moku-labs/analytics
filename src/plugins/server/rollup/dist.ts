@@ -3,12 +3,17 @@
  * the day D that ended, counted once into `metrics` in id ranges of `runPackets` packets, one
  * `batch()` a chunk with the upsert, its row count and the cursor `dist:D` (the last id done). The
  * last chunk sets `days.dist` to `full`. A stopped day resumes from its cursor the next night while
- * its packets are held; else its `dist.*` rows go and the day reads `raw-cut`.
+ * its packets are held; else its `dist.*` rows go and the day reads `raw-cut`. Every chunk is gated
+ * on the cursor the run read, so two runs over one day add each chunk once.
  */
-import { counting } from "../sql";
+import { counting, type Gate } from "../sql";
 import { runPackets } from "./bounds";
 import { type Allowance, entryOf, type Night, rangeOf, spend, untried } from "./night";
-import { dropCursor, factCells, setCursor, setStatus } from "./sql";
+import { dropCursor, factCells, moveCursor, setStatus } from "./sql";
+
+/** The cursor of a day that has none yet: SQL `NULL`. */
+// oxlint-disable-next-line unicorn/no-null -- SQL NULL of a cursor row that does not exist
+const unset = null;
 
 /**
  * How the nightly distributions run.
@@ -50,32 +55,63 @@ async function close(database: D1Database, day: string, status: string): Promise
 }
 
 /**
- * Counts a day's chunks from `from` on while the allowance lasts.
+ * The batch of one chunk, gated on the cursor the run read (on a day's first chunk also on
+ * `days.dist` still unset): the upsert, then the cursor moved to the chunk's last id, or for the
+ * day's last chunk the cursor removed and the status `full`.
  *
  * @param database - The game database.
  * @param day - The day.
- * @param ids - The first id to count and the first id after the day.
+ * @param ids - The ids after which the chunk starts, its last id, and whether it ends the day.
+ * @param ids.after - The id before the chunk.
+ * @param ids.through - The chunk's last id.
+ * @param ids.last - The chunk ends the day.
+ * @param gate - The cursor the run read.
+ * @returns The statements.
+ */
+function chunkStatements(
+  database: D1Database,
+  day: string,
+  ids: { after: number; through: number; last: boolean },
+  gate: Gate
+): D1PreparedStatement[] {
+  const marks = ids.last
+    ? [setStatus(database, day, "dist", "full", gate), dropCursor(database, gate.name, gate)]
+    : [moveCursor(database, gate, ids.through)];
+  const window = { after: ids.after, through: ids.through };
+  return [...counting(database, [factCells(database, window, true, gate)]), ...marks];
+}
+
+/**
+ * Counts a day's chunks from `from` on while the allowance lasts. Each chunk's batch is gated on
+ * the cursor the one before it set, so a second run over the same day adds nothing twice.
+ *
+ * @param database - The game database.
+ * @param day - The day.
+ * @param ids - The first id to count, the first id after the day, and whether the day is new.
  * @param ids.from - The first id to count.
  * @param ids.next - The first id after the day.
+ * @param ids.fresh - The day had no cursor: its first chunk also needs `days.dist` unset.
  * @param input - The allowance and the chunk size.
  * @returns Resolves when the day is done or the allowance is used up.
  */
 async function countChunks(
   database: D1Database,
   day: string,
-  ids: { from: number; next: number },
+  ids: { from: number; next: number; fresh: boolean },
   input: DistributionInput
 ): Promise<void> {
   const size = input.chunkPackets ?? runPackets;
+  const name = cursorOf(day);
+  let gate: Gate = ids.fresh
+    ? { name, was: unset, unset: { column: "dist", day } }
+    : { name, was: ids.from - 1 };
   for (let start = ids.from; start < ids.next; start += size) {
     if (input.allowance.left <= 0) return;
     const through = Math.min(ids.next - 1, start + size - 1);
     const last = through === ids.next - 1;
-    const marks = last
-      ? [dropCursor(database, cursorOf(day)), setStatus(database, day, "dist", "full")]
-      : [setCursor(database, cursorOf(day), through)];
-    const upsert = counting(database, [factCells(database, { after: start - 1, through }, true)]);
-    spend(input.allowance, await database.batch([...upsert, ...marks]));
+    const statements = chunkStatements(database, day, { after: start - 1, through, last }, gate);
+    spend(input.allowance, await database.batch(statements));
+    gate = { name, was: through };
   }
 }
 
@@ -102,7 +138,8 @@ async function countDay(
   if (!range || start < night.low) return close(database, day, "raw-cut");
   const nothingLeft = from === undefined && input.allowance.left <= 0;
   if (!input.on || nothingLeft) return close(database, day, "allowance");
-  return countChunks(database, day, { from: start, next: range.next }, input);
+  const ids = { from: start, next: range.next, fresh: from === undefined };
+  return countChunks(database, day, ids, input);
 }
 
 /**

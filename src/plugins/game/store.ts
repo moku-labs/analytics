@@ -39,7 +39,7 @@ export function writeKey(scope: Scope, key: StoreKey, value: unknown): boolean {
     scope.seams.storage.set(key, JSON.stringify(value));
     return true;
   } catch {
-    scope.state.dropped += 1;
+    scope.state.core.dropped += 1;
     return false;
   }
 }

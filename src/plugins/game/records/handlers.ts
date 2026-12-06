@@ -54,14 +54,14 @@ export function createWatcher(scope: Scope, kit: Kit): Watcher {
    * @returns The value before and the value now.
    */
   const step = (player: unknown, key: string, path: readonly string[]) => {
-    const before = state.watched.get(key);
+    const before = state.records.watched.get(key);
     const after = valueAt(player, path);
-    state.watched.set(key, after);
+    state.records.watched.set(key, after);
     return { before, after };
   };
 
   const takeBaseline = (player: unknown) => {
-    for (const { key, path } of watchedPaths) state.watched.set(key, valueAt(player, path));
+    for (const { key, path } of watchedPaths) state.records.watched.set(key, valueAt(player, path));
   };
 
   const sync: Watcher["sync"] = () => {
@@ -89,7 +89,7 @@ export function createWatcher(scope: Scope, kit: Kit): Watcher {
 
   const edge: Watcher["edge"] = (event, player = playerOf(scope)) => {
     // Collecting is off: the values only become the baseline.
-    if (!state.on) {
+    if (!state.core.on) {
       takeBaseline(player);
       return;
     }

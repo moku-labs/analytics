@@ -1,6 +1,7 @@
 /**
  * @file The projects module (build stage 2; set-methods stage 6): the project row and its schemas,
- * cached per isolate for 60 s, and the d1 instance of each game.
+ * cached per isolate for 60 s, a configured project with no row remembered as long (delta S1.3),
+ * and the d1 instance of each game.
  */
 import { d1Plugin, type WorkerEnv } from "@moku-labs/worker";
 import { type Schema, schemaFrom } from "../../../protocol";
@@ -91,13 +92,18 @@ export function createProjectsApi(ctx: ServerContext): ProjectsModule {
   const shared = () => surfaceOf(ctx.config.shared);
   const db = (project: string) => surfaceOf(ctx.config.projects[project]?.database ?? "");
 
-  // The isolate's cache of project rows, valid for `projectCacheMs`.
+  // The isolate's cache of project rows and of the projects with no row, valid for `projectCacheMs`.
   const cached = (project: string) => {
     const entry = ctx.state.projects.get(project);
     return entry && Date.now() - entry.at < projectCacheMs ? entry : undefined;
   };
+  const missed = (project: string) => {
+    const at = ctx.state.misses.get(project);
+    return at !== undefined && Date.now() - at < projectCacheMs;
+  };
 
-  // One batch read of a project's row and schemas from the shared database, cached on success.
+  // One batch read of a project's row and schemas from the shared database; a row is cached, a
+  // project without one is remembered. A failed read throws and is neither.
   const read = async (env: WorkerEnv, project: string) => {
     const database = shared().prepare(env);
     const [projects, schemas] = await database.batch([
@@ -105,21 +111,33 @@ export function createProjectsApi(ctx: ServerContext): ProjectsModule {
       database.prepare("SELECT schema, data FROM schemas WHERE project = ?").bind(project)
     ]);
     const [record] = rowsOf<ProjectRecord>(projects);
-    if (!record) return;
+    if (!record) {
+      ctx.state.projects.delete(project);
+      ctx.state.misses.set(project, Date.now());
+      return;
+    }
     const known = new Map<string, Schema>();
     for (const { schema, data } of rowsOf<SchemaRecord>(schemas)) {
       known.set(schema, schemaFrom(JSON.parse(data)));
     }
     const entry: CachedProject = { row: projectRow(record), schemas: known, at: Date.now() };
+    ctx.state.misses.delete(project);
     ctx.state.projects.set(project, entry);
     return entry;
   };
   return {
     lookup: async (env, project) => {
       if (!configured(project)) return;
-      return cached(project) ?? read(env, project);
+      const entry = cached(project);
+      if (entry || missed(project)) return entry;
+      return read(env, project);
     },
     cached,
+    known: project => cached(project) !== undefined || missed(project),
+    drop: project => {
+      ctx.state.projects.delete(project);
+      ctx.state.misses.delete(project);
+    },
     configured,
     db,
     shared

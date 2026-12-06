@@ -27,7 +27,7 @@ afterEach(() => {
 function queuedPacket(parts: ReturnType<typeof started>) {
   parts.kit.records.track(offerShown);
   parts.kit.transport.pack();
-  const body = parts.state.queue[0]?.body ?? "{}";
+  const body = parts.state.transport.queue[0]?.body ?? "{}";
   return JSON.parse(body) as { from: Record<string, unknown> };
 }
 
@@ -95,11 +95,11 @@ describe("transport: a packet that cannot be sent", () => {
   it("a packet over the limit after every cut is counted as dropped and not queued", () => {
     const parts = started(fakeSeams(), { transport: { dev: "send", packetBytes: 100 } });
     parts.kit.records.track(offerShown);
-    const before = parts.state.dropped;
+    const before = parts.state.core.dropped;
     parts.kit.transport.pack();
-    expect(parts.state.queue).toEqual([]);
-    expect(parts.state.dropped).toBeGreaterThan(before);
-    expect(parts.state.buffer).toEqual([]);
+    expect(parts.state.transport.queue).toEqual([]);
+    expect(parts.state.core.dropped).toBeGreaterThan(before);
+    expect(parts.state.records.buffer).toEqual([]);
   });
 });
 
@@ -109,13 +109,13 @@ describe("transport: a dev page", () => {
   it('"auto" logs instead of sending when the editor agent is on the page or the env says development', () => {
     vi.stubGlobal("__MOKU_GAME_AGENT__", true);
     const agent = onPage(() => undefined);
-    expect(agent.parts.state.queue).toEqual([]);
+    expect(agent.parts.state.transport.queue).toEqual([]);
     expect(agent.parts.log.info).toHaveBeenCalledWith("analytics:packet", expect.any(String));
     vi.unstubAllGlobals();
 
     for (const name of ["NODE_ENV", "MODE"]) {
       const dev = onPage(key => (key === name ? "development" : undefined));
-      expect(dev.parts.state.queue, name).toEqual([]);
+      expect(dev.parts.state.transport.queue, name).toEqual([]);
       expect(dev.parts.log.info, name).toHaveBeenCalledWith("analytics:packet", expect.any(String));
     }
   });
@@ -132,13 +132,13 @@ describe("transport: a dev page", () => {
       }
     ]) {
       const { parts } = onPage(get);
-      expect(parts.state.queue).toHaveLength(1);
+      expect(parts.state.transport.queue).toHaveLength(1);
       expect(parts.log.info).not.toHaveBeenCalled();
     }
     const bare = started(fakeSeams(), { transport: { dev: "auto" } });
     bare.kit.records.track(offerShown);
     bare.kit.transport.pack();
-    expect(bare.state.queue).toHaveLength(1);
+    expect(bare.state.transport.queue).toHaveLength(1);
   });
 });
 
@@ -150,7 +150,7 @@ describe("transport: a dev page", () => {
  */
 async function restart(fake: Fake) {
   const parts = setup(fake);
-  parts.state.started = true;
+  parts.state.core.started = true;
   parts.kit.transport.load();
   parts.kit.transport.rest();
   await drain();
@@ -167,16 +167,16 @@ describe("transport: what the last start left", () => {
     fake.stored.set("last", JSON.stringify({ day: "2026-12-05", sent: -1 }));
     const parts = setup(fake);
     parts.kit.transport.load();
-    expect(parts.state.control).toEqual(openControl());
-    expect(parts.state.network.quietUntil).toBe(0);
-    expect(parts.state.network.last.sent).toBe(0);
+    expect(parts.state.transport.control).toEqual(openControl());
+    expect(parts.state.transport.network.quietUntil).toBe(0);
+    expect(parts.state.transport.network.last.sent).toBe(0);
 
     for (const text of ["5", "null", "[]", "not json"]) {
       fake.stored.set("control", text);
       fake.stored.set("last", text);
       const again = setup(fake);
       expect(() => again.kit.transport.load(), text).not.toThrow();
-      expect(again.state.control, text).toEqual(openControl());
+      expect(again.state.transport.control, text).toEqual(openControl());
     }
   });
 
@@ -204,13 +204,13 @@ describe("transport: the server's answer", () => {
     fake.stored.set("queue", JSON.stringify([{ day: "2026-12-05", body: '{"packet":"p-1"}' }]));
     fake.reply = () => accepted({ control: { ...openControl(), collect: false }, time: undefined });
     const parts = setup(fake);
-    parts.state.started = true;
-    parts.state.on = true;
+    parts.state.core.started = true;
+    parts.state.core.on = true;
     parts.kit.transport.load();
     parts.kit.transport.rest();
     await drain();
-    expect(parts.state.on).toBe(false);
-    expect(parts.state.queue).toEqual([]);
-    expect(parts.state.control.collect).toBe(false);
+    expect(parts.state.core.on).toBe(false);
+    expect(parts.state.transport.queue).toEqual([]);
+    expect(parts.state.transport.control.collect).toBe(false);
   });
 });

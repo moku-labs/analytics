@@ -1,8 +1,9 @@
 /**
  * @file The hourly run of one game (spec 02 "rollup", spec 04 "Scheduled runs"): one read of the
- * watermark, the highest id and the day's metric rows, then one `batch()` with today's player
- * cells, the fact cells of at most `runPackets` packets past the watermark and the new watermark.
- * Nothing is written when the day's metric rows are used up.
+ * watermark, the highest id, the day's metric rows and the two night markers, then one `batch()`
+ * with today's player cells, the fact cells of at most `runPackets` packets past the watermark and
+ * the new watermark, gated on the watermark read. Nothing is written when the day's metric rows
+ * are used up.
  */
 import { allowance } from "../budget";
 import { dayOf } from "../calendar";
@@ -26,45 +27,87 @@ export type GameRun = {
   note: string;
 };
 
+/**
+ * The two markers of a game's nights (`cursors` rows): the last day whose count is complete, and
+ * the last day whose retention ran; `null` before the first.
+ *
+ * @example
+ * const marks: NightMarks = { night: "2026-12-04", retention: "2026-12-04" };
+ */
+export type NightMarks = {
+  /** The last day whose count is complete. */
+  night: string | null;
+  /** The last day whose retention returned. */
+  retention: string | null;
+};
+
+/**
+ * What the hourly run of one game gives: what it did, the window of its batch when the batch ran,
+ * the night markers, and whether the window reached the highest packet id.
+ *
+ * @example
+ * const run: HourlyRun = { packets: 7, rows: 11, note: "", window: { after: 0, through: 7 }, marks, reached: true };
+ */
+export type HourlyRun = GameRun & {
+  /** The packet ids the batch counted. */
+  window?: PacketWindow;
+  /** The night markers, read with the watermark. */
+  marks: NightMarks;
+  /** The watermark is at the highest packet id now. */
+  reached: boolean;
+};
+
 /** The one read before the batch. */
-type Mark = { mark: number | null; top: number | null; used: number | null };
+type Mark = NightMarks & { mark: number | null; top: number | null; used: number | null };
+
+/** A marker or watermark that was never written: SQL `NULL`. */
+// oxlint-disable-next-line unicorn/no-null -- SQL NULL of a cursor row that does not exist
+const unset = null;
+
+/** The read of the watermark, the highest id, the day's metric rows and the night markers. */
+const readSql = `SELECT (SELECT value FROM cursors WHERE name = 'hourly') AS mark, (SELECT MAX(id) FROM packets) AS top,
+  (SELECT metrics_rows FROM days ORDER BY day DESC LIMIT 1) AS used,
+  (SELECT value FROM cursors WHERE name = 'night') AS night, (SELECT value FROM cursors WHERE name = 'retention') AS retention`;
 
 /**
  * Runs the hourly count of one game. Stops before the batch when the day's metric rows are used
- * up (the watermark stays, the packets wait). A failed batch changes nothing and rejects.
+ * up (the watermark stays, the packets wait). A failed batch changes nothing and rejects; a batch
+ * whose watermark another run moved meanwhile adds nothing.
  *
  * @param database - The game database.
  * @param limits - The project's limits.
  * @param now - Server time, ms.
  * @param chunkPackets - Packets a run takes at most; `runPackets` but in tests.
- * @returns What the run did, and the packet ids of its batch when the batch ran.
+ * @returns What the run did, the packet ids of its batch when the batch ran, and the markers.
  * @example
- * await hourlyRun(database, row.limits, Date.now()); // { packets: 1200, rows: 340, note: "", window: { after: 0, through: 1200 } }
+ * await hourlyRun(database, row.limits, Date.now()); // { packets: 1200, rows: 340, note: "", window: { after: 0, through: 1200 }, … }
  */
 export async function hourlyRun(
   database: D1Database,
   limits: ProjectLimits,
   now: number,
   chunkPackets = runPackets
-): Promise<GameRun & { window?: PacketWindow }> {
-  const read = await database
-    .prepare(
-      "SELECT (SELECT value FROM cursors WHERE name = 'hourly') AS mark, (SELECT MAX(id) FROM packets) AS top, (SELECT metrics_rows FROM days ORDER BY day DESC LIMIT 1) AS used"
-    )
-    .all<Mark>();
+): Promise<HourlyRun> {
+  const read = await database.prepare(readSql).all<Mark>();
   const [row] = read.results;
-  if (allowance({ metricsRows: row?.used ?? 0 }, limits) === 0) {
-    return { packets: 0, rows: 0, note: "allowance" };
-  }
+  const marks: NightMarks = {
+    night: row?.night ?? unset,
+    retention: row?.retention ?? unset
+  };
+  const top = row?.top ?? 0;
   const after = row?.mark ?? 0;
-  const through = Math.max(after, Math.min(row?.top ?? 0, after + chunkPackets));
-  const results = await database.batch(
-    hourlyStatements(database, { after, through, day: dayOf(now) })
-  );
+  if (allowance({ metricsRows: row?.used ?? 0 }, limits) === 0) {
+    return { packets: 0, rows: 0, note: "allowance", marks, reached: after >= top };
+  }
+  const through = Math.max(after, Math.min(top, after + chunkPackets));
+  const window = { after, through, day: dayOf(now) };
+  const results = await database.batch(hourlyStatements(database, window, row?.mark ?? unset));
   return {
     packets: through - after,
     rows: rowsWritten(results),
     note: "",
-    window: { after, through }
+    window: { after, through },
+    marks,
+    reached: through >= top
   };
 }
