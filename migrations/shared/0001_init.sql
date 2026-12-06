@@ -1,7 +1,8 @@
 -- Moku Analytics: the shared database, one per deployment stage (contract 04 as changed by 07;
 -- spec 02). Every table of this database is created here, also those a later build stage fills.
 
--- One row per game project. `keys`, `control`, `switches`, `retention` and `limits` are JSON.
+-- One row per game project. `keys`, `control`, `switches`, `retention`, `limits` and `apps` are
+-- JSON. `apps` lists the app identifiers (bundle ids, package names) a receipt check accepts.
 CREATE TABLE IF NOT EXISTS projects (
   project TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -14,7 +15,8 @@ CREATE TABLE IF NOT EXISTS projects (
   switches TEXT NOT NULL,
   retention TEXT NOT NULL,
   limits TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  apps TEXT NOT NULL DEFAULT '[]'
 ) WITHOUT ROWID;
 
 -- Schema versions of each project: the JSON of `schemaData`.

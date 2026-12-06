@@ -119,7 +119,7 @@ export type ProjectLimits = {
  * One row of the shared `projects` table (contract 04, as changed by 07).
  *
  * @example
- * const row: ProjectRow = { project: "mm7k2", name: "memory-missing", status: "active", database: "mm", keys, buildKeyHash: "9f2c…", budget: 20_000, control, switches, retention, limits, createdAt: "2026-12-05" };
+ * const row: ProjectRow = { project: "mm7k2", name: "memory-missing", status: "active", database: "mm", keys, buildKeyHash: "9f2c…", budget: 20_000, control, switches, retention, limits, createdAt: "2026-12-05", apps: ["studio.kitto.memorymissing", "studio.kitto.memorymissing.debug"] };
  */
 export type ProjectRow = {
   /** The project id. */
@@ -146,6 +146,28 @@ export type ProjectRow = {
   limits: ProjectLimits;
   /** The UTC day the project was made. */
   createdAt: string;
+  /**
+   * The app identifiers a receipt check accepts (Apple's bundle id, Google's package name), the
+   * release id first; at most 4. Empty: no receipt can be checked, every one is `unverified`.
+   */
+  apps: string[];
+};
+
+/**
+ * The Google access token of an isolate with the key that signed for it.
+ *
+ * @example
+ * const google: GoogleToken = { key, email: "analytics@kitto.iam.gserviceaccount.com", token: "ya29.…", until: 1796475540000 };
+ */
+export type GoogleToken = {
+  /** The service account's private key, imported once. */
+  key: CryptoKey;
+  /** The service account's `client_email` the key belongs to. */
+  email: string;
+  /** The access token. */
+  token: string;
+  /** Until when the token is used, ms: 60 s before Google says it expires. */
+  until: number;
 };
 
 /**
@@ -218,6 +240,8 @@ export type State = {
   warned: Set<string>;
   /** The last `received_at` this isolate gave; each request gets a later one (see `receivedAt`). */
   lastReceived: number;
+  /** The Google access token and its key, once a Google check got one; never logged or stored. */
+  google: GoogleToken | undefined;
 };
 
 /**

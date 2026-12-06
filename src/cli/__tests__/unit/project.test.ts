@@ -40,7 +40,8 @@ const input: CreateProjectInput = {
   plan: "free",
   auditDays: 90,
   registry: "analytics.projects.json",
-  shared: "console"
+  shared: "console",
+  apps: ["studio.kitto.memorymissing", "studio.kitto.memorymissing.debug"]
 };
 
 /** The SQL that inserts the projects row. */
@@ -149,6 +150,67 @@ describe("project:create", () => {
       "node_modules/@moku-labs/analytics/migrations/shared/0001_init.sql"
     ]);
     expect(printed.some(line => line.startsWith("ANALYTICS_TIME_KEY="))).toBe(true);
+  });
+
+  // Catches an insert that drops the apps, writes them as another text than JSON, or reorders
+  // them: the release id must stay first, and the column must be named, not guessed by position.
+  it("the insert carries the apps as JSON in the order given, in the apps column", async () => {
+    const { io, calls } = fakeIo();
+    const apps = ["studio.kitto.memorymissing.debug", "studio.kitto.memorymissing"];
+    await createProject({ ...input, apps }, io);
+    const sql = insertOf(calls);
+    expect(sql).toContain("created_at, apps) VALUES (");
+    expect(sql.endsWith(`, '${JSON.stringify(apps)}')`)).toBe(true);
+  });
+
+  // Catches a list that is let through: an empty list, a fifth id, a repeat or an id with a space
+  // would be stored and later widen what a receipt check accepts. Each must run nothing and not
+  // even read the registry (here a registry that is not JSON, whose own error must not appear).
+  it("refuses an empty list, five ids, a repeat and an id with a space, and runs nothing", async () => {
+    const five = ["a", "b", "c", "d", "e"];
+    const refused: [string[], string][] = [
+      [[], "not 0"],
+      [five, "not 5"],
+      [["a", "b", "a"], `"a" is listed twice`],
+      [["studio kitto"], `"studio kitto" is not an app id`],
+      [["ok", ""], `"" is not an app id`],
+      [["a".repeat(156)], "is not an app id"]
+    ];
+    for (const [apps, reason] of refused) {
+      const { io, calls, written } = fakeIo({ [input.registry]: "{not json" });
+      const result = await createProject({ ...input, apps }, io);
+      expect(result, JSON.stringify(apps)).toEqual({
+        ok: false,
+        error: expect.stringContaining(reason)
+      });
+      expect(calls).toEqual([]);
+      expect(written.get(input.registry)).toBe("{not json");
+    }
+  });
+
+  // Catches the boundaries moved: four ids and an id of 155 characters are the most allowed.
+  it("accepts four ids and an id of 155 characters", async () => {
+    const apps = ["a", "b", "c", "x".repeat(155)];
+    const { io, calls } = fakeIo();
+    const result = await createProject({ ...input, apps }, io);
+    expect(result.ok).toBe(true);
+    expect(insertOf(calls)).toContain(JSON.stringify(apps));
+  });
+
+  // Catches a local create that is not repeatable: it re-applies both migration files each time,
+  // so a second create (another game, the same local database) must apply them again and succeed.
+  it("two local creates in a row both succeed and both apply the migrations", async () => {
+    const first = fakeIo();
+    const made = await createProject({ ...input, local: true }, first.io);
+    expect(made.ok).toBe(true);
+    const second = fakeIo(Object.fromEntries(first.written));
+    const other = await createProject({ ...input, name: "space-cat", local: true }, second.io);
+    expect(other.ok).toBe(true);
+    for (const { calls } of [first, second]) {
+      const files = calls.flatMap(({ args }) => args.filter(arg => arg.endsWith(".sql")));
+      expect(files).toHaveLength(2);
+      expect(insertOf(calls)).toContain(JSON.stringify(input.apps));
+    }
   });
 
   it("makes the time key pair once per stage and prints the same public key later", async () => {

@@ -41,7 +41,8 @@ const input: CreateProjectInput = {
   plan: "free",
   auditDays: 90,
   registry: "analytics.projects.json",
-  shared: "console"
+  shared: "console",
+  apps: ["studio.kitto.memorymissing"]
 };
 
 describe("project:create refusals and failures", () => {

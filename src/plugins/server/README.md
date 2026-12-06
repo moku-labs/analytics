@@ -6,8 +6,9 @@ metric tables on a schedule, groups errors into issues, signs the server time, c
 receipts, and gives the console data through a read API with roles and an audit log. It emits no
 events and has no `onStart` or `onStop`: bindings arrive with each call as `env`.
 
-**Status: built through stage 8**, except the Google receipt check (see "Receipts"). Stage 8 adds
-the forget endpoint and its 5-minute cron (see "Forget").
+**Status: built through stage 8.** The Google receipt check is built and not yet tried against the
+live Play Developer API (see "Receipts"). Stage 8 adds the forget endpoint and its 5-minute cron
+(see "Forget").
 
 ## Wiring
 
@@ -36,7 +37,8 @@ unmapped, by type and message.
 ## Config
 
 Set it through `pluginConfigs: { analytics: { ... } }`. What a person changes without a deploy
-(control, budget, retention, keys, schemas) lives in the shared `projects` row, not here.
+(control, budget, retention, keys, schemas) lives in the shared `projects` row, not here; so do
+the app identifiers a receipt check accepts (`apps`, set when the game is created).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -125,10 +127,26 @@ body), the answer is `unverified`; the last two kinds of check stop at the budge
 write nothing. A `receipts` row is deleted by the nightly run 30 days after its purchase day, last
 of the one tenth of the budget that players and issues share.
 
+A store's answer is compared with the project's `apps` (the app identifiers set when the game is
+created, the release id first, at most 4; the game never sends them) and with the product of the
+request. A project whose `apps` is empty cannot be checked: every proof is `unverified`, no store
+is asked, and `analytics:no-apps` is warned once.
+
 `apple.ts` verifies the signed transaction against the chain it carries, the root pinned to Apple
-Root CA - G3. It does not read the certificates' dates and does not compare the bundle id or the
-product of the transaction. `google.ts` is not built: the check needs the application's package
-name, which no spec names, so every Google proof is `unverified`.
+Root CA - G3, then compares the payload: its `bundleId` must be one of the project's `apps` and its
+`productId` the product of the request, else `invalid`. It does not read the certificates' dates.
+
+`google.ts` asks the Play Developer API (`purchases.productsv2.getproductpurchasev2`) with an access
+token that `google-token.ts` gets from the service-account secret `ANALYTICS_GOOGLE_SERVICE_ACCOUNT`
+(a JWT signed RS256, kept in the isolate until 60 s before it expires). The token does not name its
+app, so the project's apps are asked in order until one knows it. `PURCHASED` with a line item of
+the product is `valid` (the purchase id is the token, the date `purchaseCompletionTime`);
+`PURCHASED` of another product, `CANCELLED`, and a token every app answered with a `4xx` other than
+`401`, `403` and `429` are `invalid`; `PENDING`, a `401` (which drops the kept token), `403`, `429`,
+`5xx`, a network failure, a body that cannot be read and a secret that is not a service account are
+`unverified`. The whole check, the token included, runs inside `limits.requestMs`. The server only
+reads: it never acknowledges, consumes or refunds a purchase. Nothing of the secret, the token or
+the proof is logged or stored.
 
 ## Forget
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bench, rows } from "./harness";
+import { bench, migrate, rows } from "./harness";
 
 const gameTables = [
   "counters",
@@ -62,5 +62,25 @@ describe("migrations", () => {
       "SELECT name FROM pragma_table_info('packets') WHERE name IN ('days_since_install', 'days_since_last', 'first_today')"
     );
     expect(removed).toEqual([]);
+  });
+
+  // Catches the column missing from a fresh database (every lookup would fail on the read of a
+  // row) or without its default (a row written by an older writer would be refused).
+  it("a fresh shared database has projects.apps with the default '[]'", async () => {
+    const { shared } = await bench();
+    const [column] = await rows<{ notnull: number; dflt_value: string }>(
+      shared,
+      "SELECT \"notnull\", dflt_value FROM pragma_table_info('projects') WHERE name = 'apps'"
+    );
+    expect(column).toEqual({ notnull: 1, dflt_value: "'[]'" });
+  });
+
+  // Catches a migration that cannot run twice (an `ALTER TABLE … ADD COLUMN`): a local create
+  // applies every migration file on each run.
+  it("applying the shared migration twice in a row succeeds", async () => {
+    const { shared } = await bench();
+    await migrate(shared, "shared/0001_init.sql");
+    await migrate(shared, "shared/0001_init.sql");
+    expect(await tablesOf(shared)).toEqual(sharedTables);
   });
 });

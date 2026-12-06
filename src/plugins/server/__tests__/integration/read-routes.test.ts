@@ -78,6 +78,7 @@ const cases: Case[] = [
     check: (body, role) => {
       const view = body as Record<string, unknown>;
       const keys = [
+        "apps",
         "budget",
         "control",
         "id",

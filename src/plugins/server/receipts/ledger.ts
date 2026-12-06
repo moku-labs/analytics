@@ -43,7 +43,7 @@ export function isWithinWindow(purchasedAt: number, now: number): boolean {
 /**
  * The key of a purchase: base64url of the SHA-256 of the store's purchase id.
  *
- * @param purchase - The store's purchase id (Apple's transaction id, Google's order id).
+ * @param purchase - The store's purchase id (Apple's transaction id, Google's purchase token).
  * @returns The hash.
  * @example
  * hashOf("2000000812345678"); // 43 characters, the same for the same id

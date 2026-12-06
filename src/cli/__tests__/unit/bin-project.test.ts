@@ -78,7 +78,9 @@ const create = [
   "--audit-days",
   "90",
   "--shared",
-  "console"
+  "console",
+  "--apps",
+  "studio.kitto.spacecat,studio.kitto.spacecat.debug"
 ];
 
 describe("bin: project create", () => {
@@ -94,6 +96,7 @@ describe("bin: project create", () => {
     expect(insert).toContain(`"auditDays":90`);
     expect(insert).toContain(`"maxBytes":8000000000`);
     expect(insert).toContain(", 30000, ");
+    expect(insert).toMatch(/, '\["studio\.kitto\.spacecat","studio\.kitto\.spacecat\.debug"\]'\)$/);
     expect(JSON.parse(files.get("other.json") ?? "{}").projects[0].name).toBe("space-cat");
     expect(out.some(line => line.startsWith("build key"))).toBe(true);
   });
@@ -102,7 +105,7 @@ describe("bin: project create", () => {
   // defaults of the stage and the registry the contract names.
   it("passes --worker and --migrations, and defaults the stage and the registry", async () => {
     const flags = ["project", "create", "--name", "space-cat", "--budget", "100", "--plan", "free"];
-    const rest = ["--audit-days", "30", "--shared", "console"];
+    const rest = ["--audit-days", "30", "--shared", "console", "--apps", "studio.kitto.spacecat"];
     const plain = setup();
     expect(await main([...flags, ...rest], plain.ui, plain.io)).toBe(0);
     expect(plain.ran.find(args => args[1] === "create")).toEqual([
@@ -134,6 +137,34 @@ describe("bin: project create", () => {
     const withFolder = [...flags, ...rest, "--local", "--migrations", "db"];
     expect(await main(withFolder, local.ui, local.io)).toBe(0);
     expect(local.ran.flat()).toContain("db/game/0001_init.sql");
+  });
+
+  // Catches ids split on something else than commas or left with the spaces around them, and
+  // lists refused by createProject (five ids, a repeat, a space inside) reaching a command.
+  it("trims each id of --apps and runs nothing for a list createProject refuses", async () => {
+    const spaced = setup();
+    const words = [...without(create, "--apps"), "--apps", " studio.kitto.a , studio.kitto.b "];
+    expect(await main(words, spaced.ui, spaced.io)).toBe(0);
+    const insert = spaced.ran.find(args => args.includes("console-staging"))?.at(-1) ?? "";
+    expect(insert).toContain(`'["studio.kitto.a","studio.kitto.b"]'`);
+
+    for (const list of ["a,b,c,d,e", "a,b,a", "a b"]) {
+      const refused = setup();
+      const bad = [...without(create, "--apps"), "--apps", list];
+      expect(await main(bad, refused.ui, refused.io), list).toBe(1);
+      expect(refused.errors.join("\n")).toContain("moku-analytics:");
+      expect(refused.ran).toEqual([]);
+      expect(refused.files.get(registryPath)).toBe(registryText);
+    }
+  });
+
+  // Catches a usage text that hides the new flag or does not say which id goes first.
+  it("the usage names --apps and says the release id goes first", async () => {
+    const { errors, ui, io } = setup();
+    expect(await main(without(create, "--apps"), ui, io)).toBe(1);
+    const text = errors.join("\n");
+    expect(text).toContain("--apps <id>[,<id>…]");
+    expect(text).toContain("the release id goes first");
   });
 
   // Catches a failed step that exits 0: the game's build would go on with no database.
@@ -343,6 +374,9 @@ describe("bin: a missing or malformed flag runs nothing", () => {
       [...without(create, "--budget"), "--budget", "-5"],
       [...without(create, "--budget"), "--budget", "1.5"],
       [...without(create, "--audit-days"), "--audit-days", "0"],
+      without(create, "--apps"),
+      [...without(create, "--apps"), "--apps", ""],
+      [...without(create, "--apps"), "--apps", "  "],
       without(destroy, "--name"),
       without(destroy, "--shared"),
       without(register, "--project"),

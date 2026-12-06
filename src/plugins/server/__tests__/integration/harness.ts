@@ -165,6 +165,7 @@ afterAll(async () => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 /** Drops every table of a database. */
@@ -208,7 +209,35 @@ export type BenchOptions = {
   extraProjects?: string[];
   /** `config.subrequests`; the plugin's default (50) without it. */
   subrequests?: number;
+  /** The `apps` of the project row; `apps` (the release and the debug id) without it. */
+  apps?: readonly string[];
+  /**
+   * The network of the Google check: the plugin's receipts module calls the global `fetch` through
+   * its default seam, so the bench puts this in its place for the Google hosts (other URLs keep
+   * the real one) until the test ends. No config field carries it.
+   */
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
 };
+
+/** The app identifiers of the test project: the release id first, then the debug id. */
+export const apps = ["studio.kitto.memorymissing", "studio.kitto.memorymissing.debug"];
+
+/** The hosts of the Google check: the token endpoint and the Android Publisher API. */
+const googleHosts = new Set(["oauth2.googleapis.com", "androidpublisher.googleapis.com"]);
+
+/**
+ * Puts a fake network in place of the global `fetch` for the Google hosts.
+ *
+ * @param fake - The fake.
+ */
+function fakeGoogle(fake: NonNullable<BenchOptions["fetch"]>): void {
+  const real = globalThis.fetch;
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (googleHosts.has(new URL(url).hostname)) return fake(url, init ?? {});
+    return real(input, init);
+  });
+}
 
 /** The hash of a build key as `project:create` stores it: base64url of its SHA-256. */
 export function buildKeyHash(key: string): string {
@@ -248,7 +277,7 @@ export async function bench(options: BenchOptions = {}) {
   for (const id of projectIds) {
     await shared
       .prepare(
-        "INSERT INTO projects (project, name, status, database, keys, build_key_hash, budget, control, switches, retention, limits, created_at) VALUES (?, 'memory-missing', ?, 'game', ?, ?, ?, ?, ?, ?, ?, '2026-11-01')"
+        "INSERT INTO projects (project, name, status, database, keys, build_key_hash, budget, control, switches, retention, limits, created_at, apps) VALUES (?, 'memory-missing', ?, 'game', ?, ?, ?, ?, ?, ?, ?, '2026-11-01', ?)"
       )
       .bind(
         id,
@@ -259,10 +288,12 @@ export async function bench(options: BenchOptions = {}) {
         JSON.stringify({ collect: true, sample: 1, off: [] }),
         JSON.stringify(defaultSwitches),
         JSON.stringify(retention),
-        JSON.stringify(limits)
+        JSON.stringify(limits),
+        JSON.stringify(options.apps ?? apps)
       )
       .run();
   }
+  if (options.fetch) fakeGoogle(options.fetch);
   await shared
     .prepare("INSERT INTO schemas (project, schema, data, registered_at) VALUES (?, ?, ?, 0)")
     .bind(project, schema.version, JSON.stringify(schemaData(schema)))

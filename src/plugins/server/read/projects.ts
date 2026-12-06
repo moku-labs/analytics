@@ -191,8 +191,8 @@ async function listProjects(
 }
 
 /**
- * One project: the cached row with its schemas, today's budget and step, `rawDays`, and the keys
- * for admin.
+ * One project: the cached row with its schemas, today's budget and step, `rawDays`, the app
+ * identifiers (public in both stores), and the keys for admin.
  *
  * @param scope - The scope of the call.
  * @param now - Server time, ms.
@@ -214,6 +214,7 @@ async function viewOf(scope: ReadScope, now: number): Promise<ProjectView> {
     retention: row.retention,
     limits: row.limits,
     rawDays,
+    apps: row.apps,
     ...(scope.actor.role === "admin" ? { keys: row.keys } : {})
   };
 }

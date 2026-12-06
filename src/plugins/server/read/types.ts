@@ -100,7 +100,7 @@ export type ControlView = ProjectControl & {
  * (contract 10 §11, D1).
  *
  * @example
- * const view: ProjectView = { id: "mm7k2", name: "memory-missing", status: "active", schemas: ["1-0-0"], budget: { day: "2026-12-05", limit: 20_000, used: 3120, step: "full" }, control, retention, limits, rawDays: 30 };
+ * const view: ProjectView = { id: "mm7k2", name: "memory-missing", status: "active", schemas: ["1-0-0"], budget: { day: "2026-12-05", limit: 20_000, used: 3120, step: "full" }, control, retention, limits, rawDays: 30, apps: ["studio.kitto.memorymissing"] };
  */
 export type ProjectView = {
   /** The project id. */
@@ -121,6 +121,8 @@ export type ProjectView = {
   limits: ProjectLimits;
   /** Days of raw packets the game really has. */
   rawDays: number;
+  /** The app identifiers a receipt check accepts, the release id first; public in both stores. */
+  apps: string[];
   /** The project keys; admin only. */
   keys?: ProjectKey[];
 };
@@ -667,7 +669,7 @@ export type ReadProjectsApi = {
     input: Record<string, never>
   ): Promise<ReadResult<ProjectEntry[]>>;
   /**
-   * One project. All roles; `keys` only for admin.
+   * One project. All roles; `apps` for every role, `keys` only for admin.
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
@@ -676,7 +678,7 @@ export type ReadProjectsApi = {
    * @example
    * ```ts
    * const game = await app.analytics.read.projects.get(env, actor, { project: "mm7k2" });
-   * game; // { ok: true, value: { id: "mm7k2", budget: { step: "full", … }, control: { collect: true, sample: 1, only: null, off: [] }, rawDays: 30, … } }
+   * game; // { ok: true, value: { id: "mm7k2", budget: { step: "full", … }, control: { collect: true, sample: 1, only: null, off: [] }, rawDays: 30, apps: ["studio.kitto.memorymissing", "studio.kitto.memorymissing.debug"], … } }
    * ```
    */
   get(env: WorkerEnv, actor: Actor, input: ProjectInput): Promise<ReadResult<ProjectView>>;

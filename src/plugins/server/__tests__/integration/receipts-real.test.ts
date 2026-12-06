@@ -1,4 +1,4 @@
-// The plugin with its real store calls (no fakes): the wiring of `realVerifiers` to the endpoint.
+// The plugin with its real store calls (no fakes): the wiring of `createVerifiers` to the endpoint.
 import { describe, expect, it } from "vitest";
 import { sign } from "../../../../protocol";
 import { at, bench, project, projectKey, rows } from "./harness";
@@ -16,7 +16,8 @@ function receiptRequest(body: unknown): Request {
 describe("receipts with the real store calls", () => {
   // Catches the two store calls wired to each other's store, and a real call that throws into the
   // endpoint: a proof that is no transaction is `invalid` (counted), a Google proof is `unverified`
-  // (its check is not built, so nothing is asked), both answered with `200`.
+  // (the secret has no `private_key`, so no token is made and nothing is asked), both answered
+  // with `200`.
   it("receipts: a proof that is not a transaction is invalid and a Google proof is unverified", async () => {
     const account = '{"client_email":"analytics@example.test"}';
     const test = await bench({ secrets: { ANALYTICS_GOOGLE_SERVICE_ACCOUNT: account } });

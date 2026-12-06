@@ -4,7 +4,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { sign } from "../../../../protocol";
 import type { Verifiers } from "../../receipts/api";
-import { at, type Bench, bench, packet, project, projectKey, rows, rowsOf, send } from "./harness";
+import {
+  apps,
+  at,
+  type Bench,
+  bench,
+  packet,
+  project,
+  projectKey,
+  rows,
+  rowsOf,
+  send
+} from "./harness";
 
 const store = vi.hoisted(() => ({
   apple: vi.fn<Verifiers["apple"]>(),
@@ -75,7 +86,7 @@ describe("receipts", () => {
     expect(answer?.body).toEqual({ verdict: "valid" });
     expect(answer?.headers.get("access-control-allow-origin")).toBe("*");
     expect(first).toBe(2);
-    expect(store.apple).toHaveBeenCalledWith("proof-1");
+    expect(store.apple).toHaveBeenCalledWith("proof-1", { apps, product: "pack.small" });
     expect(await rows(test.game, "SELECT * FROM receipts")).toEqual([
       {
         // SHA-256 of "abc", base64url: the id itself is not stored.
@@ -332,13 +343,38 @@ describe("receipts", () => {
     store.google.mockResolvedValue({ verdict: "valid", purchase: "GPA.1", purchasedAt: bought });
     const answer = await check(test, { store: "google", product: "pack.small", proof: "token-1" });
     expect(answer.body).toEqual({ verdict: "valid" });
-    expect(store.google).toHaveBeenCalledWith("token-1", "pack.small", account);
+    expect(store.google).toHaveBeenCalledWith(
+      "token-1",
+      { apps, product: "pack.small" },
+      account,
+      expect.objectContaining({ deadline: expect.any(Number) })
+    );
     expect(store.apple).not.toHaveBeenCalled();
 
     const bare = await bench();
     const refused = await check(bare, { store: "google", product: "pack.small", proof: "token-1" });
     expect(refused.body).toEqual({ verdict: "unverified" });
     expect(store.google).toHaveBeenCalledTimes(1);
+  });
+
+  // Catches an unconfigured game that accepts every proof (an empty list matched by nothing, or a
+  // Google loop over no app answering `invalid`), a store asked without apps, and a warning written
+  // on every request instead of once.
+  it("receipts: a project with no apps answers unverified for both stores, calls no store and warns once", async () => {
+    const account = '{"client_email":"analytics@example.test"}';
+    const test = await bench({ apps: [], secrets: { ANALYTICS_GOOGLE_SERVICE_ACCOUNT: account } });
+    at(now);
+    store.apple.mockResolvedValue({ verdict: "valid", purchase: "t-1", purchasedAt: bought });
+    store.google.mockResolvedValue({ verdict: "valid", purchase: "t-2", purchasedAt: bought });
+    expect(await answerOf(test, apple())).toEqual({ verdict: "unverified" });
+    expect(
+      await answerOf(test, { store: "google", product: "pack.small", proof: "token-1" })
+    ).toEqual({ verdict: "unverified" });
+    expect(store.apple).not.toHaveBeenCalled();
+    expect(store.google).not.toHaveBeenCalled();
+    expect(await rows(test.game, "SELECT COUNT(*) AS n FROM receipts")).toEqual([{ n: 0 }]);
+    const warnings = test.app.log.trace().filter(entry => entry.level === "warn");
+    expect(warnings.map(entry => entry.event)).toEqual(["analytics:no-apps"]);
   });
 
   // Catches a check gated by the project's collection switch or by the packet budget: neither is

@@ -55,7 +55,8 @@ export const usage = [
   "usage:",
   "  moku-analytics fields --schema <file>",
   "  moku-analytics sourcemaps upload --project <id> --build <n> --platform <android|ios|web> --dir <maps> [--endpoint <url>]",
-  "  moku-analytics project create --name <slug> --budget <packets a day> --plan <free|paid> --audit-days <n> --shared <database> [--stage <stage>] [--registry <file>] [--worker <name>] [--migrations <folder>] [--local]",
+  "  moku-analytics project create --name <slug> --budget <packets a day> --plan <free|paid> --audit-days <n> --shared <database> --apps <id>[,<id>…] [--stage <stage>] [--registry <file>] [--worker <name>] [--migrations <folder>] [--local]",
+  "    --apps: 1 to 4 bundle ids and package names the receipt checks accept; the release id goes first",
   "  moku-analytics project list [--registry <file>] [--local]",
   "  moku-analytics project delete --name <slug> --confirm <slug> --shared <database> [--stage <stage>] [--registry <file>] [--local]",
   "  moku-analytics schema register --project <id> --schema <module> --shared <database> [--stage <stage>] [--registry <file>] [--local]"
@@ -97,6 +98,18 @@ function whole(text: string | undefined): number | undefined {
 }
 
 /**
+ * The app ids of `--apps <id>[,<id>…]`, each trimmed, in the order given. Which ids are valid,
+ * and how many, `createProject` decides.
+ *
+ * @param text - The flag's value.
+ * @returns The ids, or `undefined` when the flag is missing or blank.
+ */
+function appsOfFlag(text: string | undefined): string[] | undefined {
+  if (text === undefined || text.trim() === "") return undefined;
+  return text.split(",").map(app => app.trim());
+}
+
+/**
  * The input of `createProject` from the flags.
  *
  * @param flags - The flags.
@@ -108,7 +121,8 @@ function createInput(flags: Flags): CreateProjectInput | undefined {
   const plan = flags.get("plan");
   const budget = whole(flags.get("budget"));
   const auditDays = whole(flags.get("audit-days"));
-  if (!(name && shared && budget && auditDays)) return undefined;
+  const apps = appsOfFlag(flags.get("apps"));
+  if (!(name && shared && budget && auditDays && apps)) return undefined;
   if (plan !== "free" && plan !== "paid") return undefined;
   const worker = flags.get("worker");
   const migrations = flags.get("migrations");
@@ -118,6 +132,7 @@ function createInput(flags: Flags): CreateProjectInput | undefined {
     plan,
     budget,
     auditDays,
+    apps,
     stage: flags.get("stage") ?? defaultStage,
     registry: flags.get("registry") ?? defaultRegistry,
     local: flags.has("local"),
@@ -134,7 +149,7 @@ function createInput(flags: Flags): CreateProjectInput | undefined {
  * @param io - The seam.
  * @returns The exit code.
  * @example
- * await projectCreate(new Map([["name", "space-cat"], ["budget", "30000"], ["plan", "free"], ["audit-days", "90"], ["shared", "console"]]), ui, io);
+ * await projectCreate(new Map([["name", "space-cat"], ["budget", "30000"], ["plan", "free"], ["audit-days", "90"], ["shared", "console"], ["apps", "studio.kitto.spacecat,studio.kitto.spacecat.debug"]]), ui, io);
  */
 export async function projectCreate(
   flags: Flags,

@@ -4,6 +4,7 @@
  * `{ ok: false, error }`.
  */
 import { defaultSwitches, type Schema, schemaData, schemaProblems } from "../protocol";
+import { appIdChars, appsMax, isAppId } from "../protocol/apps";
 import type {
   CliIo,
   CliResult,
@@ -198,6 +199,26 @@ function registryOf(parsed: unknown): Registry | undefined {
 }
 
 /**
+ * Why a list of app identifiers cannot be a project's: not 1 to `appsMax` of them, one that is not
+ * an identifier, or a repeat.
+ *
+ * @param apps - The list as given.
+ * @returns The reason naming the count or the bad id, or `undefined` for a good list.
+ */
+function appsRefusal(apps: readonly string[]): string | undefined {
+  if (apps.length === 0 || apps.length > appsMax) {
+    return `apps must hold 1 to ${appsMax} app ids, not ${apps.length}`;
+  }
+  for (const [index, app] of apps.entries()) {
+    if (!isAppId(app)) {
+      return `"${app}" is not an app id (1 to ${appIdChars} characters of A-Z a-z 0-9 . _ -)`;
+    }
+    if (apps.indexOf(app) !== index) return `"${app}" is listed twice in apps`;
+  }
+  return undefined;
+}
+
+/**
  * The registry file, or an empty registry when there is none yet.
  *
  * @param io - The seam.
@@ -298,7 +319,8 @@ async function makeValues(
 
 /**
  * The insert of the `projects` row: keys, the build key's hash, budget, default control and
- * switches, retention and the limits (N1 to N3, N26, N35, N39, N45).
+ * switches, retention, the limits (N1 to N3, N26, N35, N39, N45) and the app identifiers, as JSON
+ * in the order given.
  *
  * @param input - The project to create.
  * @param made - The values.
@@ -341,9 +363,10 @@ function projectRowSql(input: CreateProjectInput, made: Made): string {
     sqlText(JSON.stringify(defaultSwitches)),
     sqlText(JSON.stringify(retention)),
     sqlText(JSON.stringify(limits)),
-    sqlText(day)
+    sqlText(day),
+    sqlText(JSON.stringify(input.apps))
   ];
-  return `INSERT INTO projects (project, name, status, database, keys, build_key_hash, budget, control, switches, retention, limits, created_at) VALUES (${values.join(", ")})`;
+  return `INSERT INTO projects (project, name, status, database, keys, build_key_hash, budget, control, switches, retention, limits, created_at, apps) VALUES (${values.join(", ")})`;
 }
 
 /**
@@ -539,7 +562,8 @@ function printValues(io: CliIo, made: Made, local: boolean): void {
 }
 
 /**
- * Creates a game project: refuses a name the registry has for the stage and a database past the
+ * Creates a game project: refuses, before any read or command, an `apps` list that is not 1 to 4
+ * valid distinct app ids; refuses a name the registry has for the stage and a database past the
  * account's limit, creates the D1 database in the EU, writes the registry entry and the `projects`
  * row, makes the time key pair when the deployment has none, and prints the project id, the
  * project key, the time key and, once, the build key. Deploys nothing. With `local: true` it makes
@@ -550,12 +574,16 @@ function printValues(io: CliIo, made: Made, local: boolean): void {
  * @param io - The command, file and print seam.
  * @returns The project id, the project key and the public time key; the build key is only printed.
  * @example
- * await createProject({ name: "memory-missing", stage: "production", budget: 30000, plan: "free", auditDays: 90, registry: "analytics.projects.json", shared: "console" }, io);
+ * await createProject({ name: "memory-missing", stage: "production", budget: 30000, plan: "free", auditDays: 90, registry: "analytics.projects.json", shared: "console", apps: ["studio.kitto.memorymissing", "studio.kitto.memorymissing.debug"] }, io);
  */
 export async function createProject(
   input: CreateProjectInput,
   io: CliIo
 ): Promise<CliResult<CreatedProject>> {
+  // Refuse a bad list of apps before anything is read or run.
+  const refusal = appsRefusal(input.apps);
+  if (refusal !== undefined) return { ok: false, error: refusal };
+
   // Where the project goes, and the registry it is added to.
   const local = input.local === true;
   const place = local ? "local" : input.stage;

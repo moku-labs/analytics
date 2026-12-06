@@ -5,12 +5,12 @@
  * one, each certificate must be signed by the next, and the leaf and the intermediate must carry
  * Apple's marker extensions. The validity dates of the certificates are not read (a transaction is
  * signed once and checked up to 30 days later, so an expired leaf is not told from a genuine one by
- * date). The bundle id and the product of the transaction are not compared with the game's: nothing
- * in the contract says which application the server serves. Any failure to check is `invalid`: the
- * check is offline, so the proof, not the store, is what failed.
+ * date). The transaction must be this game's and this product's: its `bundleId` one of the
+ * project's `apps`, its `productId` the product the game asked about. Any failure to check is
+ * `invalid`: the check is offline, so the proof, not the store, is what failed.
  */
 import { fromBase64url, utf8 } from "../../../protocol";
-import type { StoreCheck } from "./api";
+import type { StoreCheck, StoreExpect } from "./api";
 import { type Certificate, parseCertificate, rawSignature } from "./der";
 
 /**
@@ -145,10 +145,15 @@ function objectOf(bytes: Uint8Array | undefined): Record<string, unknown> | unde
  * The checks of one transaction, throwing for any malformed part.
  *
  * @param proof - The JWS.
+ * @param expected - The project's apps and the product asked about.
  * @param rootSha256 - The pinned root.
  * @returns The store's verdict.
  */
-async function check(proof: string, rootSha256: string): Promise<StoreCheck> {
+async function check(
+  proof: string,
+  expected: StoreExpect,
+  rootSha256: string
+): Promise<StoreCheck> {
   // Split the JWS into its three parts.
   const parts = proof.split(".");
   const [head, body, tail] = parts;
@@ -178,9 +183,12 @@ async function check(proof: string, rootSha256: string): Promise<StoreCheck> {
   );
   const payload = signed ? objectOf(fromBase64url(body)) : undefined;
 
-  // Accept a payload that names a transaction and a purchase date.
-  const purchase = payload?.transactionId;
-  const purchasedAt = payload?.purchaseDate;
+  // Accept a payload of this game and this product that names a transaction and a purchase date.
+  const bundle = payload?.bundleId;
+  if (typeof bundle !== "string" || !expected.apps.includes(bundle)) return notGenuine;
+  if (payload?.productId !== expected.product) return notGenuine;
+  const purchase = payload.transactionId;
+  const purchasedAt = payload.purchaseDate;
   if (typeof purchase !== "string" || purchase === "") return notGenuine;
   if (typeof purchasedAt !== "number" || !Number.isFinite(purchasedAt)) return notGenuine;
   return { verdict: "valid", purchase, purchasedAt };
@@ -189,20 +197,23 @@ async function check(proof: string, rootSha256: string): Promise<StoreCheck> {
 /**
  * Verifies an Apple signed transaction and reads its transaction id and purchase date. A proof that
  * is not a JWS of this shape, whose chain does not end in the pinned root, whose signature does not
- * verify or whose payload has no transaction id and date is `invalid`.
+ * verify, whose `bundleId` is not one of `expected.apps`, whose `productId` is not
+ * `expected.product`, or whose payload has no transaction id and date is `invalid`.
  *
  * @param proof - The signed transaction the store handed the game.
+ * @param expected - The project's apps and the product the game asked about.
  * @param rootSha256 - The pinned root; only the tests give another.
  * @returns `valid` with the transaction id and the purchase date, or `invalid`.
  * @example
- * await verifyApple("eyJhbGciOiJFUzI1NiIs…"); // { verdict: "valid", purchase: "2000000812345678", purchasedAt: 1796385600000 } for a genuine one
+ * await verifyApple("eyJhbGciOiJFUzI1NiIs…", { apps: ["studio.kitto.memorymissing"], product: "crystals.small" }); // { verdict: "valid", purchase: "2000000812345678", purchasedAt: 1796385600000 } for a genuine one
  */
 export async function verifyApple(
   proof: string,
+  expected: StoreExpect,
   rootSha256: string = appleRootSha256
 ): Promise<StoreCheck> {
   try {
-    return await check(proof, rootSha256);
+    return await check(proof, expected, rootSha256);
   } catch {
     return notGenuine;
   }

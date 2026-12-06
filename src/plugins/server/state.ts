@@ -7,7 +7,7 @@ import type { ServerContext, State } from "./types";
  * Creates the empty state of one isolate. Nothing here is a source of truth: an isolate may be
  * dropped at any time and every cache is filled again from the databases.
  *
- * @returns Empty caches, no time key.
+ * @returns Empty caches, no time key, no Google token.
  */
 export function createState(): State {
   return {
@@ -19,7 +19,8 @@ export function createState(): State {
     uniqueRead: new Map(),
     quarantine: new Map(),
     warned: new Set(),
-    lastReceived: 0
+    lastReceived: 0,
+    google: undefined
   };
 }
 

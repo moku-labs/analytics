@@ -255,7 +255,7 @@ type StoredProject = Record<
   "project" | "name" | "status" | "database" | "keys" | "build_key_hash" | "control",
   string
 > &
-  Record<"switches" | "retention" | "limits" | "created_at", string> & { budget: number };
+  Record<"switches" | "retention" | "limits" | "created_at" | "apps", string> & { budget: number };
 
 /** The bench's project row, as the plugin reads it. */
 export async function projectRowOf(test: Bench, id = project): Promise<ProjectRow> {
@@ -277,7 +277,8 @@ export async function projectRowOf(test: Bench, id = project): Promise<ProjectRo
     switches: JSON.parse(stored.switches),
     retention: JSON.parse(stored.retention),
     limits: JSON.parse(stored.limits),
-    createdAt: stored.created_at
+    createdAt: stored.created_at,
+    apps: JSON.parse(stored.apps)
   };
 }
 

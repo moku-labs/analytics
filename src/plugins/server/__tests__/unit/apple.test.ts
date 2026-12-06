@@ -39,6 +39,7 @@ async function transaction(
   const input = `${encode({ alg: "ES256", x5c: chain, ...header })}.${encode({
     transactionId: "2000000812345678",
     purchaseDate: 1_796_385_600_000,
+    bundleId: "studio.kitto.memorymissing",
     productId: "pack.small",
     ...payload
   })}`;
@@ -54,6 +55,12 @@ async function transaction(
 }
 
 const chain = [leaf, testIntermediate, testRoot];
+
+/** What the game's project expects of a transaction: its two app ids and the product asked. */
+const expected = {
+  apps: ["studio.kitto.memorymissing", "studio.kitto.memorymissing.debug"],
+  product: "pack.small"
+};
 
 /** A genuine transaction whose payload was swapped after it was signed. */
 async function tampered(): Promise<string> {
@@ -86,7 +93,7 @@ describe("receipts: an Apple transaction", () => {
   // genuine transaction refused.
   it("is valid with its transaction id and purchase date when the chain ends in the pinned root", async () => {
     const proof = await transaction(leafKey, chain);
-    expect(await verifyApple(proof, await fingerprint(testRoot))).toEqual({
+    expect(await verifyApple(proof, expected, await fingerprint(testRoot))).toEqual({
       verdict: "valid",
       purchase: "2000000812345678",
       purchasedAt: 1_796_385_600_000
@@ -96,7 +103,7 @@ describe("receipts: an Apple transaction", () => {
   // Catches a pin that is not compared: a chain made by anyone would be accepted.
   it("is invalid when the chain ends in another root than Apple's", async () => {
     const proof = await transaction(leafKey, chain);
-    expect(await verifyApple(proof)).toEqual({ verdict: "invalid" });
+    expect(await verifyApple(proof, expected)).toEqual({ verdict: "invalid" });
   });
 
   // Each row is a forgery or a malformed proof that must not be accepted; each names the check
@@ -132,7 +139,49 @@ describe("receipts: an Apple transaction", () => {
     ["a JWS with a fourth part", async () => `${await transaction(leafKey, chain)}.x`]
   ])("is invalid for %s", async (_name, make) => {
     const proof = await make();
-    expect(await verifyApple(proof, await fingerprint(testRoot))).toEqual({ verdict: "invalid" });
+    expect(await verifyApple(proof, expected, await fingerprint(testRoot))).toEqual({
+      verdict: "invalid"
+    });
+  });
+});
+
+describe("receipts: an Apple transaction of this game and this product", () => {
+  const valid = {
+    verdict: "valid",
+    purchase: "2000000812345678",
+    purchasedAt: 1_796_385_600_000
+  };
+
+  // Catches a bundle id that is not compared (any app's genuine purchase accepted), and one
+  // compared with the first id only (the debug build's purchases refused).
+  it("refuses a genuine transaction of another bundle id and accepts one of the second id", async () => {
+    const root = await fingerprint(testRoot);
+    const alien = await transaction(leafKey, chain, { bundleId: "com.other.game" });
+    expect(await verifyApple(alien, expected, root)).toEqual({ verdict: "invalid" });
+    const debug = await transaction(leafKey, chain, {
+      bundleId: "studio.kitto.memorymissing.debug"
+    });
+    expect(await verifyApple(debug, expected, root)).toEqual(valid);
+  });
+
+  // Catches a product that is not compared: a cheap product's proof would buy a dear one.
+  it("refuses a genuine transaction of another product", async () => {
+    const root = await fingerprint(testRoot);
+    const cheap = await transaction(leafKey, chain, { productId: "pack.tiny" });
+    expect(await verifyApple(cheap, expected, root)).toEqual({ verdict: "invalid" });
+  });
+
+  // Catches a missing field that passes, or a field of another type compared as text.
+  it.each([
+    ["no bundle id", { bundleId: undefined }],
+    ["no product id", { productId: undefined }],
+    ["a bundle id that is not text", { bundleId: 7 }],
+    ["a product id that is not text", { productId: ["pack.small"] }]
+  ])("refuses a genuine transaction with %s", async (_name, payload) => {
+    const proof = await transaction(leafKey, chain, payload);
+    expect(await verifyApple(proof, expected, await fingerprint(testRoot))).toEqual({
+      verdict: "invalid"
+    });
   });
 });
 

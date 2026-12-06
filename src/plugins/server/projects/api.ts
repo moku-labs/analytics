@@ -5,6 +5,7 @@
  */
 import { d1Plugin, type WorkerEnv } from "@moku-labs/worker";
 import { type Schema, schemaFrom } from "../../../protocol";
+import { appsOf } from "../../../protocol/apps";
 import { rowsOf } from "../sql";
 import type { CachedProject, ProjectRow, ProjectsModule, ServerContext } from "../types";
 
@@ -40,7 +41,23 @@ type ProjectRecord = {
   retention: string;
   limits: string;
   created_at: string;
+  apps?: string | null;
 };
+
+/**
+ * The app identifiers of a stored row: a text that is not JSON, a value that is not a list, and an
+ * absent value read `[]`; bad entries and repeats are dropped and at most 4 kept (`appsOf`).
+ *
+ * @param text - The `apps` column as stored.
+ * @returns The identifiers.
+ */
+function appsFrom(text: string | null | undefined): string[] {
+  try {
+    return appsOf(JSON.parse(text ?? "[]"));
+  } catch {
+    return [];
+  }
+}
 
 /** One row of the shared `schemas` table. */
 type SchemaRecord = { schema: string; data: string };
@@ -64,7 +81,8 @@ function projectRow(record: ProjectRecord): ProjectRow {
     switches: JSON.parse(record.switches),
     retention: JSON.parse(record.retention),
     limits: { forgetRead: defaultForgetRead, ...JSON.parse(record.limits) },
-    createdAt: record.created_at
+    createdAt: record.created_at,
+    apps: appsFrom(record.apps)
   };
 }
 

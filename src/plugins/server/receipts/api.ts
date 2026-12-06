@@ -26,6 +26,7 @@ import type {
 } from "../types";
 import { verifyApple } from "./apple";
 import { verifyGoogle } from "./google";
+import type { GoogleFetch, TokenCache } from "./google-token";
 import { countCheck, isWithinWindow, record, usedToday } from "./ledger";
 import { readRequest } from "./request";
 import { within } from "./wait";
@@ -43,27 +44,83 @@ export type StoreCheck =
   | { verdict: "unverified" };
 
 /**
+ * What a store's answer must match: the project's app identifiers (in their stored order) and the
+ * product the game asked about.
+ *
+ * @example
+ * const expected: StoreExpect = { apps: ["studio.kitto.memorymissing", "studio.kitto.memorymissing.debug"], product: "crystals.small" };
+ */
+export type StoreExpect = {
+  /** The project's app identifiers, the release id first. */
+  apps: string[];
+  /** The product of the request. */
+  product: string;
+};
+
+/**
  * The store calls, as seams so tests use fakes.
  *
  * @example
  * const fakes: Verifiers = { apple: async () => ({ verdict: "invalid" }), google: async () => ({ verdict: "unverified" }) };
  */
 export type Verifiers = {
-  /** Checks an Apple signed transaction. */
-  apple(proof: string): Promise<StoreCheck>;
-  /** Checks a Google purchase token with the service-account secret. */
-  google(proof: string, product: string, serviceAccount: string): Promise<StoreCheck>;
+  /** Checks an Apple signed transaction against the project's apps and the product. */
+  apple(proof: string, expected: StoreExpect): Promise<StoreCheck>;
+  /** Checks a Google purchase token with the service-account secret, done by `deadline` (ms). */
+  google(
+    proof: string,
+    expected: StoreExpect,
+    serviceAccount: string,
+    deadline: number
+  ): Promise<StoreCheck>;
 };
 
 /**
- * The store calls the receipts module uses unless a caller passes others: Apple's signed
- * transaction is checked against the pinned root, and Google answers `unverified` for every proof
- * today (no source of truth for the package name). Tests pass fakes of `Verifiers` instead.
+ * The network and the clock of the real store calls.
  *
  * @example
- * await realVerifiers.google("opaque-token", "crystals.small", "{}"); // { verdict: "unverified" }
+ * const seams: VerifierSeams = { fetch: (input, init) => fetch(input, init), now: () => Date.now() };
  */
-export const realVerifiers: Verifiers = Object.freeze({ apple: verifyApple, google: verifyGoogle });
+export type VerifierSeams = {
+  /** The network of the Google check. */
+  fetch: GoogleFetch;
+  /** The clock, ms. */
+  now: () => number;
+};
+
+/** The network and the clock of a worker: the global `fetch` and `Date.now`, both read at call time. */
+const defaultSeams: VerifierSeams = Object.freeze({
+  fetch: (input: string, init: RequestInit) => fetch(input, init),
+  now: () => Date.now()
+});
+
+/**
+ * The real store calls: Apple's signed transaction is checked offline against the pinned root,
+ * Google's purchase token with the Play Developer API, its access token kept in `ctx.state.google`.
+ * The default network calls the global `fetch` at call time (a detached `fetch` throws "Illegal
+ * invocation" on Workers). Tests pass fakes of `Verifiers`, or a fake network here.
+ *
+ * @param ctx - The plugin context: its state keeps the Google token, its log the warnings.
+ * @param seams - The network and the clock.
+ * @returns The store calls.
+ */
+export function createVerifiers(
+  ctx: ServerContext,
+  seams: VerifierSeams = defaultSeams
+): Verifiers {
+  const cache: TokenCache = {
+    get: () => ctx.state.google,
+    set: value => {
+      ctx.state.google = value;
+    }
+  };
+  const warn = (event: string) => warnOnce(ctx, event);
+  return {
+    apple: (proof, expected) => verifyApple(proof, expected),
+    google: (proof, expected, account, deadline) =>
+      verifyGoogle(proof, expected, account, { ...seams, cache, deadline, warn })
+  };
+}
 
 /**
  * The name of the secret that holds the Google service account: its JSON.
@@ -132,24 +189,37 @@ async function pass(
 }
 
 /**
- * Asks the proof's store. A store that throws, rejects or does not answer in `limits.requestMs`
- * (the time the game waits for the whole call) could not check: `unverified`. Google needs its
- * service-account secret; without it nothing is asked.
+ * Asks the proof's store. A project with no app identifiers cannot be checked and asks nothing. A
+ * store that throws, rejects or does not answer in `limits.requestMs` (the time the game waits for
+ * the whole call) could not check: `unverified`; the Google check gets the same moment as its
+ * deadline, so none of its calls runs on after the wait. Google needs its service-account secret;
+ * without it nothing is asked.
  *
  * @param parts - The dependencies.
  * @param receipt - The checked body.
+ * @param apps - The project's app identifiers.
  * @returns The store's verdict.
  */
-async function askStore(parts: Parts, receipt: ReceiptRequest): Promise<StoreCheck> {
+async function askStore(
+  parts: Parts,
+  receipt: ReceiptRequest,
+  apps: string[]
+): Promise<StoreCheck> {
   const { ctx, verify } = parts;
+  if (apps.length === 0) {
+    warnOnce(ctx, "analytics:no-apps");
+    return { verdict: "unverified" };
+  }
+  const expected: StoreExpect = { apps, product: receipt.product };
+  const deadline = Date.now() + limits.requestMs;
   const call = async (): Promise<StoreCheck> => {
-    if (receipt.store === "apple") return verify.apple(receipt.proof);
+    if (receipt.store === "apple") return verify.apple(receipt.proof, expected);
     const account = ctx.env.get(googleAccountSecret);
     if (account === undefined) {
       warnOnce(ctx, "analytics:no-google-account");
       return { verdict: "unverified" };
     }
-    return verify.google(receipt.proof, receipt.product, account);
+    return verify.google(receipt.proof, expected, account, deadline);
   };
   const answer = await within(call(), limits.requestMs);
   if (!answer) warnOnce(ctx, "analytics:receipt-store-failed");
@@ -178,7 +248,7 @@ async function settle(
   if ((await usedToday(database, env, today)) >= passed.row.limits.receipts) return "unverified";
 
   // Ask the store; an answer that is not valid is counted and told as it is.
-  const checked = await askStore(parts, passed.receipt);
+  const checked = await askStore(parts, passed.receipt, passed.row.apps);
   if (checked.verdict !== "valid") {
     await countCheck(database, env, today, checked.verdict).catch(() => {
       warnOnce(ctx, "analytics:receipt-failed");
@@ -218,8 +288,8 @@ async function decide(parts: Parts, env: WorkerEnv, passed: Passed): Promise<Rec
 }
 
 /**
- * Builds the receipts module over the store calls. The tests pass fakes; the plugin passes
- * `realVerifiers`.
+ * Builds the receipts module over the store calls: the real ones of `createVerifiers` unless a
+ * caller passes others.
  *
  * @param ctx - The plugin context.
  * @param projects - The projects module.
@@ -229,7 +299,7 @@ async function decide(parts: Parts, env: WorkerEnv, passed: Passed): Promise<Rec
 export function createReceiptsApi(
   ctx: ServerContext,
   projects: ProjectsModule,
-  verify: Verifiers = realVerifiers
+  verify: Verifiers = createVerifiers(ctx)
 ): ReceiptsApi {
   const parts: Parts = { ctx, projects, verify };
   return {

@@ -63,7 +63,8 @@ export type CliResult<T> = { ok: true; value: T } | { ok: false; error: string }
  * @example
  * const input: CreateProjectInput = {
  *   name: "memory-missing", stage: "production", budget: 30000, plan: "free",
- *   auditDays: 90, registry: "analytics.projects.json", shared: "console"
+ *   auditDays: 90, registry: "analytics.projects.json", shared: "console",
+ *   apps: ["studio.kitto.memorymissing", "studio.kitto.memorymissing.debug"]
  * };
  */
 export type CreateProjectInput = {
@@ -81,6 +82,11 @@ export type CreateProjectInput = {
   registry: string;
   /** The base name of the console's shared D1 database; a stage other than `production` adds `-<stage>`. */
   shared: string;
+  /**
+   * The app identifiers (bundle ids and package names) a receipt check accepts: 1 to 4 distinct
+   * ids by `isAppId`, the release id first. Stored as JSON in `projects.apps`, in this order.
+   */
+  apps: string[];
   /** The base name of the console worker, for `wrangler secret put --name`; absent: Wrangler's config decides. */
   worker?: string;
   /** The folder of the package's migrations; default `node_modules/@moku-labs/analytics/migrations`. */
