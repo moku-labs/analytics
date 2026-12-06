@@ -3,7 +3,7 @@
  * the rows a batch wrote or read, the count of metric rows after each writing statement, the place
  * filters as SQL, and today's packet count from the day's first and the table's last id.
  */
-import type { Filters } from "./types";
+import type { Filters } from "./read/types";
 
 /**
  * The rows of one statement of a batch, typed by the table they come from.

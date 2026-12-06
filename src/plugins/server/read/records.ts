@@ -6,15 +6,9 @@
 import type { Severity } from "../../../protocol";
 import { rowsOf, whereOf } from "../sql";
 import { type IdRange, readPacket, searchPackets, searchPagePackets } from "../store";
-import type {
-  PacketInput,
-  Page,
-  ReadResult,
-  RecordRow,
-  RecordsQuery,
-  StoredPacket
-} from "../types";
+import type { Page, ReadResult, StoredPacket } from "../types";
 import { ok, type ReadScope, refused } from "./guard";
+import type { PacketInput, RecordRow, RecordsQuery } from "./types";
 
 /** The order of the severities, lowest first. */
 const severities: readonly Severity[] = ["debug", "info", "warn", "error", "fatal"];

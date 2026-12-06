@@ -7,11 +7,11 @@
 
 import type { Schema } from "../../../protocol";
 import { dayOf } from "../calendar";
-import type { MetricsAnswer, MetricsQuery } from "../types";
 import { queryCells } from "./cells";
 import { queryCohort, queryRetention } from "./cohort";
 import { queryDistribution } from "./dist";
 import { shapeOf } from "./roles";
+import type { MetricsAnswer, MetricsQuery } from "./types";
 
 /**
  * Answers one checked `metrics.query` from the game database.

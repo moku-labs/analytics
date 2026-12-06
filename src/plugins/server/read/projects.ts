@@ -10,16 +10,7 @@ import { controlOf, stepOf } from "../budget";
 import { dayFraction, dayOf } from "../calendar";
 import { rowsOf, usedOf } from "../sql";
 import { isSmall, none } from "../suppress";
-import type {
-  ProjectEntry,
-  ProjectKey,
-  ProjectRow,
-  ProjectsModule,
-  ProjectView,
-  ReadProjectsApi,
-  ServerContext,
-  TodayCard
-} from "../types";
+import type { ProjectKey, ProjectRow, ProjectsModule, ServerContext } from "../types";
 import { guarded, guardedCall, ok, type ReadModules, type ReadScope, refused } from "./guard";
 import {
   isBudgetInput,
@@ -32,6 +23,7 @@ import {
   isSchemaRegistration
 } from "./input";
 import { runQuery } from "./run";
+import type { ProjectEntry, ProjectView, ReadProjectsApi, TodayCard } from "./types";
 
 /**
  * Games that get a card in one `projects.list` call: the invocation's subrequests (`config.subrequests`)

@@ -10,10 +10,10 @@
 import { edgeOf } from "../../../protocol";
 import { rowsOf, whereOf } from "../sql";
 import { missing, suppress } from "../suppress";
-import type { MetricRow, MetricsAnswer, MetricsQuery } from "../types";
 import { type Group, groupsOf, ignoredOf } from "./cells";
 import { dayStatements, daysOf, sampled } from "./days";
 import type { MetricShape } from "./roles";
+import type { MetricRow, MetricsAnswer, MetricsQuery } from "./types";
 
 /** The buckets of the scale: `0..63` (N31). */
 const bucketCount = 64;

@@ -7,17 +7,16 @@
 import { issuePlayersCap } from "../bounds";
 import { rowsOf, whereOf } from "../sql";
 import { readStored } from "../store";
+import type { Done, ReadResult } from "../types";
+import { listPageRows, ok, type ReadScope, refused } from "./guard";
 import type {
-  Done,
   IssuePage,
   IssueRow,
   IssueStatus,
   IssueStatusInput,
   IssuesQuery,
-  IssueView,
-  ReadResult
-} from "../types";
-import { listPageRows, ok, type ReadScope, refused } from "./guard";
+  IssueView
+} from "./types";
 
 /** An `issues` row as stored, with whether a day of its life had sampled packets. */
 type StoredIssue = {

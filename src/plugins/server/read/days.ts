@@ -5,7 +5,8 @@
  * carries `estimated` and `detail` from here.
  */
 import { rowsOf } from "../sql";
-import type { Detail, PlayersWhy, Range } from "../types";
+import type { Range } from "../types";
+import type { Detail, PlayersWhy } from "./types";
 
 /**
  * One `days` row as the read API reads it.

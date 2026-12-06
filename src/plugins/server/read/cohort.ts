@@ -9,9 +9,9 @@ import { funnelDays } from "../bounds";
 import { addDays, dayOf, isoWeek } from "../calendar";
 import { rowsOf, whereOf } from "../sql";
 import { missing, none, type PlayersValue, playersOf, suppress } from "../suppress";
-import type { MetricRow, MetricsAnswer, MetricsQuery } from "../types";
 import { ignoredOf } from "./cells";
 import { dayStatements, daysOf, detailOf, sampled } from "./days";
+import type { MetricRow, MetricsAnswer, MetricsQuery } from "./types";
 
 /** One stored funnel value. */
 type FunnelCell = {

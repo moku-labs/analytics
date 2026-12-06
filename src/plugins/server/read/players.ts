@@ -8,8 +8,6 @@ import { dayOf } from "../calendar";
 import type {
   PlayerDeletion,
   PlayerExport,
-  PlayerIdInput,
-  PlayerInput,
   PlayersModule,
   PlayerView,
   ReadResult,
@@ -18,6 +16,7 @@ import type {
   UniqueQuery
 } from "../types";
 import { ok, type ReadScope, refused } from "./guard";
+import type { PlayerIdInput, PlayerInput } from "./types";
 
 /**
  * `players.unique`: `400` `range` for a range over 31 days; then the rows it will read are added

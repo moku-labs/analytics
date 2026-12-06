@@ -10,8 +10,9 @@ import { deleteRowsName, overdueDays, readName, requestsName } from "../bounds";
 import { addDays, dayOf } from "../calendar";
 import { rowsOf } from "../sql";
 import { none } from "../suppress";
-import type { Page, QualitySummary, QuarantineRow, RangeInput, SummaryInput } from "../types";
+import type { Page } from "../types";
 import { isRange } from "./input";
+import type { QualitySummary, QuarantineRow, RangeInput, SummaryInput } from "./types";
 
 /** The id of the `player` block of a body as sent, up to 22 characters (the body is cut). */
 const playerIdInBody = /("player"\s*:\s*\{\s*"id"\s*:\s*")[\w-]{1,22}/g;

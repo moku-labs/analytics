@@ -8,9 +8,9 @@
 import type { Schema } from "../../../protocol";
 import { listOf, placeColumns, rowsOf, whereOf } from "../sql";
 import { isSmall, missing, none, type PlayersValue, playersOf, suppress } from "../suppress";
-import type { Filters, MetricRow, MetricsAnswer, MetricsQuery, PlayersWhy } from "../types";
 import { type DayState, dayStatements, daysOf, dayWhy, detailOf, sampled, scaleOf } from "./days";
 import type { MetricShape } from "./roles";
+import type { Filters, MetricRow, MetricsAnswer, MetricsQuery, PlayersWhy } from "./types";
 
 /**
  * One group of `by` besides `day`, with its SQL over the stored row.

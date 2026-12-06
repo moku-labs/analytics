@@ -3,7 +3,7 @@
  * composes the read groups. Every method runs through `guarded` (`./guard`): the role table, the
  * input check, the query on the game database, the audit row. Never throws.
  */
-import type { Page, ReadApi, RecordRow, ServerContext } from "../types";
+import type { Page, ServerContext } from "../types";
 import { guarded, ok, type ReadModules, refused } from "./guard";
 import {
   isHealthQuery,
@@ -26,6 +26,7 @@ import { createReadProjectsApi } from "./projects";
 import { queryQuarantine, querySummary } from "./quality";
 import { readSession, searchRecords } from "./records";
 import { queryHealth } from "./sessions";
+import type { ReadApi, RecordRow } from "./types";
 
 /**
  * The packet ids a `records.search` page returned, for its audit row.

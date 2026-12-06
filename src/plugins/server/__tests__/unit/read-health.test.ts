@@ -4,7 +4,7 @@
 // batch the query makes; the SQL itself is run by `read.test.ts` against a real D1.
 import { describe, expect, it } from "vitest";
 import { queryHealth } from "../../read/sessions";
-import type { HealthQuery } from "../../types";
+import type { HealthQuery } from "../../read/types";
 
 const now = Date.parse("2026-12-05T10:00:00Z");
 
