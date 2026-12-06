@@ -1295,6 +1295,43 @@ export type SourcemapsApi = {
 };
 
 /**
+ * What the server says about a proof (contract 02 "Receipt"). `unverified` is also the answer to a
+ * proof whose purchase date is more than 30 days back and to a check past the day's budget.
+ *
+ * @example
+ * const verdict: ReceiptVerdict = "duplicate"; // the store confirms it, the purchase was seen before
+ */
+export type ReceiptVerdict = "valid" | "duplicate" | "invalid" | "unverified";
+
+/**
+ * The body of `POST /v1/receipt/{project}`: the store, the product, and the proof the store handed
+ * the game (the signed transaction for Apple, the purchase token for Google). The proof is never
+ * stored or logged.
+ *
+ * @example
+ * const body: ReceiptRequest = { store: "apple", product: "crystals.small", proof: "eyJhbGciOiJFUzI1NiIs…" };
+ */
+export type ReceiptRequest = {
+  /** Which store made the proof. */
+  store: "apple" | "google";
+  /** The product, a name of 1 to 64 characters of `A-Z a-z 0-9 . _ / -`. */
+  product: string;
+  /** What the store handed the game. */
+  proof: string;
+};
+
+/**
+ * The `200` answer of the receipt endpoint.
+ *
+ * @example
+ * const answer: ReceiptAnswer = { verdict: "valid" };
+ */
+export type ReceiptAnswer = {
+  /** The verdict. */
+  verdict: ReceiptVerdict;
+};
+
+/**
  * The game endpoint of purchase receipts.
  *
  * @example
@@ -1305,8 +1342,11 @@ export type SourcemapsApi = {
  */
 export type ReceiptsApi = {
   /**
-   * Checks one purchase with its store and records the verdict by the hash of the purchase id.
-   * Any failure to check, or the day's receipt budget used up, is `unverified`.
+   * Checks one purchase with its store and records the verdict by the hash of the purchase id: a
+   * new purchase is `valid`, a second check of it `duplicate`. Any failure to check (a store that
+   * throws or does not answer in `limits.requestMs`, a database that refuses), the day's
+   * `limits.receipts` used up and a purchase date more than 30 days back are `unverified`, and the
+   * last two store nothing. The player's analytics switch is not read. Never throws.
    *
    * @param env - The request's bindings.
    * @param request - The `POST /v1/receipt/{project}?sig=…` request.

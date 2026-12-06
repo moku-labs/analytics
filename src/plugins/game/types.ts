@@ -294,6 +294,8 @@ export type State = {
   sending: boolean;
   /** The last verified server time, if any. */
   clock: ClockState | undefined;
+  /** The time endpoint was asked this start: it is asked once. */
+  timeAsked: boolean;
   /** Names `guard` already logged a failure for. */
   warned: Set<string>;
   /** Errors the plugin itself threw: the error listeners never report them as the game's. */
@@ -607,7 +609,9 @@ export type ReceiptsApi = {
   /**
    * Asks the server about a store purchase, after the first `flow:rest`. The answer comes as the
    * event `analytics:receipt`, exactly once per call: `"unverified"` on anything but a `200`, on a
-   * timeout, when the fuse is blown or the project is not set. Never touches the purchase.
+   * timeout, before the first rest, in a quiet period of the server, when the fuse is blown or the
+   * project is not set. Sent whatever the player's analytics switch says. Never touches the
+   * purchase; the proof is not stored and not logged.
    *
    * @param input - The store, the product, the purchase id and the proof.
    * @example

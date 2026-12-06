@@ -1,10 +1,12 @@
 /**
  * @file game plugin — `createApi`: composes the module factories into `app.analytics`. The contract
  * of each member is on `Api` in `types.ts`. Every method runs through `guard`, returns at once and
- * does nothing before `start` ran with a project; `receipts` stays a no-op until build stage 7.
+ * does nothing before `start` ran with a project, except `receipts.check`, which still owes its one
+ * `analytics:receipt` (`"unverified"`).
  */
 import { blown } from "./guard/api";
 import { createKit, createScope } from "./kit";
+import { noop } from "./store";
 import type { Api, GameContext, Status } from "./types";
 
 /**
@@ -54,15 +56,22 @@ export function createApi(ctx: GameContext): Api {
           fuse: blown(state),
           queued: state.queue.length,
           dropped: state.dropped,
-          clock: state.clock?.source ?? "device",
+          clock: kit.clock.source(),
           // oxlint-disable-next-line unicorn/no-null -- `Status.player` is `null` while consent is off (spec 04)
           player: state.consent && state.player !== undefined ? state.player : null
         }),
         neutralStatus
       ),
+    // `read`, not `wrap`: after the fuse the call still owes its one event.
     receipts: {
-      check: () => {
-        // stage 7: the server's verdict on a store purchase
+      check: input => {
+        read(
+          "receipts",
+          () => {
+            kit.receipts.check(input);
+          },
+          noop
+        );
       }
     },
     support: { mailto: () => mailto() ?? "" }

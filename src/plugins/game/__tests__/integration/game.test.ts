@@ -7,8 +7,18 @@ import { checkPacket, defaultSwitches } from "../../../../protocol";
 import { trackOf } from "../../effect";
 import { analyticsPlugin } from "../../index";
 import type { Api, Config } from "../../types";
-import { testGame } from "../fixtures/game";
-import { drain, type Fake, fakeSeams, schema, sentPackets } from "../fixtures/scope";
+import { type Heard, testGame } from "../fixtures/game";
+import {
+  accepted,
+  drain,
+  type Fake,
+  fakeSeams,
+  noon,
+  schema,
+  sentPackets,
+  signedReply,
+  signing
+} from "../fixtures/scope";
 
 /**
  * Builds a game app of the engine with the plugin. Typed here, called only by the runtime test.
@@ -247,6 +257,81 @@ describe("game plugin in an app of the engine", () => {
     const { app, run } = await play(analyticsOf(on));
     expect(app.analytics.status().player).toBe(JSON.parse(on.stored.get("player") ?? "").id);
     await run.stop();
+  });
+
+  // Bug: the hooks are not wired: the first rest never asks for the time, a background never moves
+  // the source, or a check never answers in a real app.
+  it("clock and receipts in an app: the first rest asks the time, a background moves the source, a check answers by event", async () => {
+    const fake = fakeSeams();
+    signing(fake);
+    fake.reply = request => {
+      if (request.url.includes("/v1/receipt/")) {
+        return { status: 200, text: JSON.stringify({ verdict: "duplicate" }) };
+      }
+      return request.method === "GET" ? signedReply("good")(request) : accepted();
+    };
+    const heard: Heard = [];
+    const { app } = testGame(analyticsOf(fake, { timeKey: "pub" }), heard).headless();
+    const run = await createHeadless(app);
+    expect(fake.requests).toHaveLength(0);
+
+    await run.walk([{ at: "home", intent: "learn" }]);
+    await drain();
+    expect(fake.requests.map(request => request.method)).toEqual(["GET"]);
+    expect(app.analytics.status().clock).toBe("server");
+
+    app.lifecycle.push("background");
+    await drain();
+    expect(app.analytics.status().clock).toBe("counter");
+    app.lifecycle.pop("background");
+    await drain();
+    app.analytics.receipts.check({
+      store: "google",
+      product: "crystals.small",
+      purchase: "G-1",
+      proof: "token"
+    });
+    await drain();
+
+    expect(heard).toEqual([
+      { name: "analytics:time", payload: { now: noon, source: "server" } },
+      { name: "analytics:time", payload: { now: noon, source: "counter" } },
+      { name: "analytics:receipt", payload: { purchase: "G-1", verdict: "duplicate" } }
+    ]);
+    await run.stop();
+  });
+
+  // Bug: a fault of the world makes the clock or a receipt check throw, leave a check without its
+  // event, or take a time that was never verified.
+  it.each<ChaosKind>([
+    "throws",
+    "stalls",
+    "full",
+    "jumps"
+  ])("chaos: the clock and receipts.check never throw and every check ends in one unverified event (%s)", async kind => {
+    const heard: Heard = [];
+    const config = analyticsOf(fakeSeams(), {
+      transport: { dev: "send", requestMs: 20 },
+      timeKey: "pub"
+    });
+    const { app } = testGame({ ...config, seams: chaos(kind) }, heard).headless();
+    const run = await createHeadless(app);
+    await run.walk([{ at: "home", intent: "learn" }]);
+
+    expect(() => {
+      app.analytics.receipts.check({ store: "apple", product: "p", purchase: "1", proof: "x" });
+      app.lifecycle.push("background");
+      app.analytics.receipts.check({ store: "google", product: "p", purchase: "2", proof: "y" });
+      app.lifecycle.pop("background");
+    }).not.toThrow();
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    expect(heard.map(event => event.payload)).toEqual([
+      { purchase: "1", verdict: "unverified" },
+      { purchase: "2", verdict: "unverified" }
+    ]);
+    expect(app.analytics.status().clock).toBe("device");
+    await expect(run.stop()).resolves.toBeUndefined();
   });
 
   // Bug: a game that did not set a project still collects, listens or writes.

@@ -7,6 +7,7 @@
 import type { Packet, PacketFrom, Platform } from "../../../protocol";
 import { sign } from "../../../protocol";
 import { dayMs, dayOf, hourMs } from "../calendar";
+import type { ClockApi } from "../clock/api";
 import type { GuardApi } from "../guard/api";
 import { isObject, readKey, writeKey } from "../store";
 import type { QueuedPacket, Scope } from "../types";
@@ -110,13 +111,33 @@ function fromOf(scope: Scope): PacketFrom {
 }
 
 /**
+ * The id of a queued packet: the nonce the signed time of its answer must carry.
+ *
+ * @param body - The packet's JSON text.
+ * @returns The id, or `""` for a body that is not a packet.
+ */
+function packetIdOf(body: string): string {
+  try {
+    const packet: unknown = JSON.parse(body);
+    return isObject(packet) && typeof packet.packet === "string" ? packet.packet : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
  * Builds the transport module.
  *
  * @param scope - The module scope.
  * @param guard - The guard, for the request's timer and callbacks.
+ * @param clock - The clock, which takes the signed time of an accepted answer.
  * @returns The transport module.
  */
-export function createTransportApi(scope: Scope, guard: GuardApi): TransportApi {
+export function createTransportApi(
+  scope: Scope,
+  guard: GuardApi,
+  clock: Pick<ClockApi, "sample">
+): TransportApi {
   const { state, config, seams, transport } = scope;
   const network = state.network;
   const today = () => dayOf(seams.now());
@@ -216,6 +237,7 @@ export function createTransportApi(scope: Scope, guard: GuardApi): TransportApi 
     remove(entry, false);
     state.control = answer.control;
     if (!answer.control.collect) state.on = false;
+    if (answer.time !== undefined) clock.sample(answer.time, packetIdOf(entry.body));
     network.pause = { length: 0, left: 0 };
     network.quietUntil = seams.now() + answer.control.quietHours * hourMs;
     saveControl();

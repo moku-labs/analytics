@@ -6,9 +6,8 @@ metric tables on a schedule, groups errors into issues, signs the server time, c
 receipts, and gives the console data through a read API with roles and an audit log. It emits no
 events and has no `onStart` or `onStop`: bindings arrive with each call as `env`.
 
-**Status: skeleton.** Every file exists with its final types and signatures; every method throws
-"not implemented" and every endpoint list is empty until its build stage (see the change's
-`stages.md`).
+**Status: built through stage 7**, except the Google receipt check (see "Receipts"). The forget
+endpoint and its cron come with stage 8 (see the change's `stages.md`).
 
 ## Wiring
 
@@ -49,6 +48,24 @@ unmapped, by type and message.
 | `read/` | the read API, its role table and the under-5 rule | 4, 6 |
 | `issues/` | grouping errors into issues | 5 |
 | `sourcemaps/` | the upload and the lookup-file reader | 5 |
-| `receipts/` | the Apple and Google checks | 7 |
+| `receipts/` | the receipt check, the Apple check, the Google check | 7 |
+
+## Receipts
+
+`POST /v1/receipt/{project}?sig=…` with `{ store, product, proof }`. The layers come in the order
+of contract 02 (`413`, `404`, `401`, `429`, `400`), then the day's `limits.receipts` (checks counted
+in `receipts.<verdict>` of `counters`), then the store, then one write: a new purchase is `valid`,
+a second check of it `duplicate`. The key of a row is the SHA-256 of the store's purchase id; the
+proof is never stored or logged, and nothing on the server reads the player's analytics switch.
+Past the day's budget, for a store that throws or does not answer in `limits.requestMs`, and for a
+purchase dated more than 30 days back (the date of the store's verified answer, never the game's
+body), the answer is `unverified`; the last two kinds of check stop at the budget or at the date and
+write nothing. A `receipts` row is deleted by the nightly run 30 days after its purchase day, last
+of the one tenth of the budget that players and issues share.
+
+`apple.ts` verifies the signed transaction against the chain it carries, the root pinned to Apple
+Root CA - G3. It does not read the certificates' dates and does not compare the bundle id or the
+product of the transaction. `google.ts` is not built: the check needs the application's package
+name, which no spec names, so every Google proof is `unverified`.
 
 The specification is `.planning/specs/02-server.md` as changed by `.planning/specs/04-players.md`.

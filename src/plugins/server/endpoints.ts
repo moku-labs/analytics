@@ -39,6 +39,9 @@ export function gameEndpoints(): Server.Endpoint[] {
     endpoint("/v1/time/{project}").get(({ env, request, require }) =>
       require(analyticsPlugin).time.answer(env, request)
     ),
+    endpoint("/v1/receipt/{project}").post(({ env, request, require }) =>
+      require(analyticsPlugin).receipts.check(env, request)
+    ),
     endpoint("/v1/sourcemaps/{project}/{build}/{platform}/{file}").put(
       ({ env, request, require }) => require(analyticsPlugin).sourcemaps.put(env, request)
     )

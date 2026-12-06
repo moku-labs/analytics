@@ -51,6 +51,7 @@ export function createState(): State {
     },
     sending: false,
     clock: undefined,
+    timeAsked: false,
     warned: new Set(),
     own: new WeakSet(),
     disposers: []

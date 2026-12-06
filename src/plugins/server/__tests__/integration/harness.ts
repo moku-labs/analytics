@@ -202,6 +202,8 @@ export type BenchOptions = {
   bucket?: boolean;
   /** The build key whose hash the project row holds. */
   buildKey?: string;
+  /** More secrets of the app's environment, such as `ANALYTICS_GOOGLE_SERVICE_ACCOUNT`. */
+  secrets?: Record<string, string>;
 };
 
 /** The hash of a build key as `project:create` stores it: base64url of its SHA-256. */
@@ -267,6 +269,7 @@ export async function bench(options: BenchOptions = {}) {
     ...(allow ? { LIMITER: { limit: async () => ({ success: allow() }) } } : {})
   };
   const secret = options.keys?.pkcs8;
+  const secrets = { ...(secret ? { ANALYTICS_TIME_KEY: secret } : {}), ...options.secrets };
   const newApp = (sharedKey = "shared") =>
     createApp({
       config: { name: "console", compatibilityDate: "2026-12-05" },
@@ -274,7 +277,7 @@ export async function bench(options: BenchOptions = {}) {
       pluginConfigs: {
         log: { mode: "test" },
         env: {
-          providers: [{ name: "test", load: () => (secret ? { ANALYTICS_TIME_KEY: secret } : {}) }]
+          providers: [{ name: "test", load: () => secrets }]
         },
         d1: {
           shared: { name: "shared", binding: "DB_SHARED" },

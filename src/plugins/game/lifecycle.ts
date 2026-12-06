@@ -31,6 +31,7 @@ export function createHooks(ctx: GameContext): GameHooks {
   const watcher = createWatcher(scope, kit);
   const lost = createDeviceLostHandler(scope, kit);
   const wrap = kit.guard.wrap;
+  const clockChanged = wrap("clock", kit.clock.changed);
 
   return {
     "model:committed": wrap("committed", event => {
@@ -57,10 +58,14 @@ export function createHooks(ctx: GameContext): GameHooks {
       kit.perf.screen(event.path);
       kit.sessions.rest();
       kit.transport.rest();
+      kit.clock.ask();
     }),
     "flow:error": createFlowErrorHandler(scope, kit),
     "lifecycle:changed": wrap("lifecycle", event => {
       if (!state.started) return;
+      // The clock first, so a session that starts on resume reads the right source; on its own
+      // guard, so a failure there leaves the session untouched.
+      clockChanged(event);
       kit.sessions.changed(event);
       lost(event);
     })

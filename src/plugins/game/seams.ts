@@ -86,10 +86,15 @@ function randomBytes(): Uint8Array {
   return bytes.map(() => Math.floor(Math.random() * 256));
 }
 
+/** The bytes of an uncompressed P-256 point: the raw form of the public time key. */
+const rawKeyBytes = 65;
+
 /**
- * Checks an ECDSA P-256 signature with `crypto.subtle`; `false` without it or on any fault.
+ * Checks an ECDSA P-256 signature with `crypto.subtle`; `false` without it or on any fault. The
+ * public key is the raw point in base64url (spec 03); the SPKI form in base64, which
+ * `project:create` prints, is read too: it is told apart by its length.
  *
- * @param key - The public key, raw, base64url.
+ * @param key - The public key, raw base64url or SPKI base64.
  * @param text - The signed text.
  * @param signature - The signature, base64url.
  * @returns Whether the signature holds.
@@ -97,11 +102,12 @@ function randomBytes(): Uint8Array {
 async function verifySignature(key: string, text: string, signature: string): Promise<boolean> {
   try {
     const subtle = pageGlobal<Crypto>("crypto")?.subtle;
-    const keyBytes = fromBase64url(key);
+    const keyBytes = fromBase64url(key.replaceAll("+", "-").replaceAll("/", "_"));
     const signed = fromBase64url(signature);
     if (subtle === undefined || keyBytes === undefined || signed === undefined) return false;
     const algorithm = { name: "ECDSA", namedCurve: "P-256" };
-    const publicKey = await subtle.importKey("raw", Uint8Array.from(keyBytes), algorithm, false, [
+    const format = keyBytes.length === rawKeyBytes ? "raw" : "spki";
+    const publicKey = await subtle.importKey(format, Uint8Array.from(keyBytes), algorithm, false, [
       "verify"
     ]);
     const check = { name: "ECDSA", hash: "SHA-256" };

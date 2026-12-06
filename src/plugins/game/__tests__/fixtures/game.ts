@@ -3,7 +3,7 @@
  * effect, a shop edge `shop/buyDeal` that spends 25 crystals, a node that toggles the analytics
  * switch of the save, and a node that throws. The game lists the plugin under `headless.plugins`.
  */
-import { defineGame, type } from "@moku-labs/game";
+import { createPlugin, defineGame, type } from "@moku-labs/game";
 import { defineGameApp } from "@moku-labs/game/app";
 import { trackOf } from "../../effect";
 import { analyticsPlugin } from "../../index";
@@ -91,14 +91,39 @@ export const startingPlayer: TestPlayer = {
   tutorial: { step: "" }
 };
 
+/** The events of the plugin a listener of the game heard, in order. */
+export type Heard = { name: "analytics:time" | "analytics:receipt"; payload: unknown }[];
+
+/**
+ * A plugin of the game that listens to both events of the analytics plugin, as the game's purchases
+ * plugin and its clock would.
+ *
+ * @param heard - Where it writes what it hears.
+ * @returns The plugin.
+ */
+const listenerOf = (heard: Heard) =>
+  createPlugin("listener", {
+    depends: [analyticsPlugin],
+    hooks: () => ({
+      "analytics:time": payload => {
+        heard.push({ name: "analytics:time", payload });
+      },
+      "analytics:receipt": payload => {
+        heard.push({ name: "analytics:receipt", payload });
+      }
+    })
+  });
+
 /**
  * Makes the fixture game. Each call is a fresh game.
  *
  * @param analytics - The plugin config, or `undefined` for a game without the plugin.
+ * @param heard - Where a listener plugin of the game writes the events it hears; none without it.
  * @returns The game.
  */
-export function testGame(analytics: Partial<Config> | undefined) {
-  const plugins = analytics === undefined ? [] : [analyticsPlugin];
+export function testGame(analytics: Partial<Config> | undefined, heard?: Heard) {
+  const plugins =
+    analytics === undefined ? [] : heard ? [analyticsPlugin, listenerOf(heard)] : [analyticsPlugin];
   return defineGameApp({
     flow: mainFlow,
     safeNode: "home",

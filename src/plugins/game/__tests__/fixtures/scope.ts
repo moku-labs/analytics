@@ -8,7 +8,7 @@ import type { Control } from "../../../../protocol";
 import { defineSchema } from "../../../../protocol";
 import { createKit, createScope, type Kit } from "../../kit";
 import { createState } from "../../state";
-import type { Config, GameTeardownContext, Scope, Seams } from "../../types";
+import type { Config, GameContext, GameTeardownContext, Scope, Seams } from "../../types";
 
 /** The schema of the tests: a value in every list, a progress path, consent and support. */
 export const schema = defineSchema({
@@ -211,6 +211,73 @@ export function started(fake: Fake = fakeSeams(), patch: Partial<Config> = {}) {
   return parts;
 }
 
+/**
+ * A verify seam that accepts only the signature `"good"` and records what it was asked. Set it
+ * before the scope is made: `settings` copies the seams then.
+ *
+ * @param fake - The seams.
+ * @returns The questions it was asked.
+ */
+export function signing(fake: Fake) {
+  const asked: { key: string; text: string; sig: string }[] = [];
+  fake.seams.verify = (key, text, sig) => {
+    asked.push({ key, text, sig });
+    return Promise.resolve(sig === "good");
+  };
+  return asked;
+}
+
+/**
+ * The nonce a request carries: the `nonce` of a time URL or the `packet` of an ingest body.
+ *
+ * @param request - The request the fake fetch saw.
+ * @returns The nonce.
+ */
+export const nonceOf = (request: Request): string =>
+  request.method === "GET"
+    ? (new URL(request.url).searchParams.get("nonce") ?? "")
+    : (JSON.parse(request.body) as { packet: string }).packet;
+
+/**
+ * A reply that signs the server time with the nonce the request carried: the time endpoint answers
+ * the signed time, the ingest endpoint an accepted answer that carries it.
+ *
+ * @param signature - The signature to put on it.
+ * @param now - The server time.
+ * @returns The reply function.
+ */
+export const signedReply =
+  (signature: string, now = noon) =>
+  (request: Request): Reply => {
+    const time = { now, nonce: nonceOf(request), sig: signature };
+    return request.method === "GET"
+      ? { status: 200, text: JSON.stringify(time) }
+      : accepted({ time });
+  };
+
+/** One event the fake host emitted. */
+export type Emitted = { name: string; payload: unknown };
+
+/**
+ * A started collector whose scope has a host that records every `emit`, so a module that emits can
+ * be read without an engine.
+ *
+ * @param fake - The seams.
+ * @param patch - Config members to change.
+ * @returns The scope, the kit, the state and the emitted events.
+ */
+export function hosted(fake: Fake = fakeSeams(), patch: Partial<Config> = {}) {
+  const parts = started(fake, patch);
+  const emitted: Emitted[] = [];
+  const host = {
+    emit: (name: string, payload: unknown) => {
+      emitted.push({ name, payload });
+    }
+  } as unknown as GameContext;
+  const scope: Scope = { ...parts.scope, host };
+  return { ...parts, scope, kit: createKit(scope), emitted };
+}
+
 /** Lets pending promises run out. */
 export const drain = async (): Promise<void> => {
   for (let turn = 0; turn < 10; turn += 1) {
@@ -219,10 +286,12 @@ export const drain = async (): Promise<void> => {
 };
 
 /**
- * The packets the fake fetch saw, parsed.
+ * The packets the fake fetch saw (the requests to the ingest endpoint), parsed.
  *
  * @param fake - The seams.
  * @returns The bodies as objects.
  */
 export const sentPackets = (fake: Fake): Record<string, unknown>[] =>
-  fake.requests.map(request => JSON.parse(request.body) as Record<string, unknown>);
+  fake.requests
+    .filter(request => request.url.includes("/v1/ingest/"))
+    .map(request => JSON.parse(request.body) as Record<string, unknown>);

@@ -1,20 +1,38 @@
 /**
  * @file The receipts module (build stage 7): project, signature, rate limit, the day's receipt
  * budget, the store check, then one upsert of `receipts` keyed by the hash of the purchase id. The
- * proof is never stored or logged.
+ * proof is never stored or logged, and nothing here reads the player's analytics switch.
  */
-import type { ReceiptsApi, ServerContext } from "../types";
+import type { WorkerEnv } from "@moku-labs/worker";
+import { limits } from "../../../protocol";
+import { dayOf } from "../calendar";
+import { answerJson, projectOf } from "../ingest/answer";
+import { overRateLimit, rateLimitSeconds, readCapped, signedByProject } from "../ingest/layers";
+import type { ProjectsModule } from "../projects/api";
+import { warnOnce } from "../state";
+import { notConfigured } from "../time/api";
+import type {
+  ProjectRow,
+  ReceiptRequest,
+  ReceiptsApi,
+  ReceiptVerdict,
+  ServerContext
+} from "../types";
 import { verifyApple } from "./apple";
 import { verifyGoogle } from "./google";
+import { countCheck, isWithinWindow, record, usedToday } from "./ledger";
+import { readRequest } from "./request";
+import { within } from "./wait";
 
 /**
- * A store's verdict on a proof, before the duplicate check.
+ * A store's verdict on a proof, before the duplicate check. `purchasedAt` is the purchase time of
+ * the store's verified answer (never of the game's body), in ms since the epoch.
  *
  * @example
- * const check: StoreCheck = { verdict: "valid", purchase: "2000000812345678" };
+ * const check: StoreCheck = { verdict: "valid", purchase: "2000000812345678", purchasedAt: 1796385600000 };
  */
 export type StoreCheck =
-  | { verdict: "valid"; purchase: string }
+  | { verdict: "valid"; purchase: string; purchasedAt: number }
   | { verdict: "invalid" }
   | { verdict: "unverified" };
 
@@ -35,17 +53,153 @@ export type Verifiers = {
  * The real store calls.
  *
  * @example
- * createReceiptsApi(ctx, realVerifiers);
+ * createReceiptsApi(ctx, projects, realVerifiers);
  */
 export const realVerifiers: Verifiers = Object.freeze({ apple: verifyApple, google: verifyGoogle });
 
 /**
- * Builds the receipts module with the given store calls.
+ * The name of the secret that holds the Google service account: its JSON.
  *
- * @param _ctx - The plugin context.
- * @param _verify - The store calls.
- * @throws {Error} Always, until build stage 7.
+ * @example
+ * ctx.env.get(googleAccountSecret); // '{"client_email":"…","private_key":"…"}'
  */
-export function createReceiptsApi(_ctx: ServerContext, _verify: Verifiers): ReceiptsApi {
-  throw new Error("not implemented");
+export const googleAccountSecret = "ANALYTICS_GOOGLE_SERVICE_ACCOUNT";
+
+/** A request that passed the layers: its project row and its body. */
+type Passed = { project: string; row: ProjectRow; receipt: ReceiptRequest };
+
+/** The module's dependencies. */
+type Parts = { ctx: ServerContext; projects: ProjectsModule; verify: Verifiers };
+
+/**
+ * A refusal with an error code.
+ *
+ * @param status - The HTTP status.
+ * @param error - The code.
+ * @returns The refusal.
+ */
+function refused(status: number, error: string): { refused: Response } {
+  return { refused: answerJson(status, { error }) };
+}
+
+/**
+ * The layers in the order of contract 02: the body under its cap (`413`), the project (`404`), the
+ * signature (`401`), the rate limit (`429`) and the body's shape (`400`). None reads a database
+ * but the shared project row, and none writes.
+ *
+ * @param parts - The dependencies.
+ * @param env - The request's bindings.
+ * @param request - The request.
+ * @returns The refusal, or the project and the checked body.
+ */
+async function pass(
+  parts: Parts,
+  env: WorkerEnv,
+  request: Request
+): Promise<Passed | { refused: Response }> {
+  const { ctx, projects } = parts;
+  const bytes = await readCapped(request, limits.packetBytes);
+  if (!bytes) return refused(413, "too-large");
+  const url = new URL(request.url);
+  const project = projectOf(url, "receipt");
+  const found = await projects.lookup(env, project);
+  if (!found || found.row.status === "paused") return refused(404, "unknown-project");
+  const sig = url.searchParams.get("sig") ?? "";
+  if (!(await signedByProject(bytes, sig, found.row.keys))) return refused(401, "bad-signature");
+  if (await overRateLimit(env, ctx.config.rateLimit, project, request)) {
+    const headers = { "retry-after": String(rateLimitSeconds) };
+    return { refused: answerJson(429, { error: "rate-limit" }, headers) };
+  }
+  const receipt = readRequest(bytes);
+  return receipt ? { project, row: found.row, receipt } : refused(400, "bad-input");
+}
+
+/**
+ * Asks the proof's store. A store that throws, rejects or does not answer in `limits.requestMs`
+ * (the time the game waits for the whole call) could not check: `unverified`. Google needs its
+ * service-account secret; without it nothing is asked.
+ *
+ * @param parts - The dependencies.
+ * @param receipt - The checked body.
+ * @returns The store's verdict.
+ */
+async function askStore(parts: Parts, receipt: ReceiptRequest): Promise<StoreCheck> {
+  const { ctx, verify } = parts;
+  const call = async (): Promise<StoreCheck> => {
+    if (receipt.store === "apple") return verify.apple(receipt.proof);
+    const account = ctx.env.get(googleAccountSecret);
+    if (account === undefined) {
+      warnOnce(ctx, "analytics:no-google-account");
+      return { verdict: "unverified" };
+    }
+    return verify.google(receipt.proof, receipt.product, account);
+  };
+  const answer = await within(call(), limits.requestMs);
+  if (!answer) warnOnce(ctx, "analytics:receipt-store-failed");
+  return answer ?? { verdict: "unverified" };
+}
+
+/**
+ * The verdict of a passed request: the day's budget, the store, the 30-day rule, then the write.
+ * Past the budget nothing is asked and nothing is written; a purchase date more than 30 days back
+ * is `unverified` and writes nothing. A database that refuses a write is `unverified` too (a
+ * counter that cannot be written does not change the verdict of an `invalid` or `unverified`).
+ *
+ * @param parts - The dependencies.
+ * @param env - The request's bindings.
+ * @param passed - The project and the checked body.
+ * @returns The verdict.
+ */
+async function decide(parts: Parts, env: WorkerEnv, passed: Passed): Promise<ReceiptVerdict> {
+  const { ctx, projects } = parts;
+  const database = projects.db(passed.project);
+  const now = Date.now();
+  const today = dayOf(now);
+  try {
+    if ((await usedToday(database, env, today)) >= passed.row.limits.receipts) return "unverified";
+    const checked = await askStore(parts, passed.receipt);
+    if (checked.verdict !== "valid") {
+      await countCheck(database, env, today, checked.verdict).catch(() => {
+        warnOnce(ctx, "analytics:receipt-failed");
+      });
+      return checked.verdict;
+    }
+    if (!isWithinWindow(checked.purchasedAt, now)) return "unverified";
+    const { store, product } = passed.receipt;
+    const day = dayOf(checked.purchasedAt);
+    return await record(database, env, today, { purchase: checked.purchase, store, product, day });
+  } catch {
+    warnOnce(ctx, "analytics:receipt-failed");
+    return "unverified";
+  }
+}
+
+/**
+ * Builds the receipts module over the store calls. The tests pass fakes; the plugin passes
+ * `realVerifiers`.
+ *
+ * @param ctx - The plugin context.
+ * @param projects - The projects module.
+ * @param verify - The store calls.
+ * @returns The module.
+ */
+export function createReceiptsApi(
+  ctx: ServerContext,
+  projects: ProjectsModule,
+  verify: Verifiers = realVerifiers
+): ReceiptsApi {
+  const parts: Parts = { ctx, projects, verify };
+  return {
+    check: async (env, request) => {
+      if (ctx.config.shared === "") return notConfigured(ctx);
+      try {
+        const passed = await pass(parts, env, request);
+        if ("refused" in passed) return passed.refused;
+        return answerJson(200, { verdict: await decide(parts, env, passed) });
+      } catch {
+        warnOnce(ctx, "analytics:receipt-unavailable");
+        return answerJson(503, { error: "unavailable" });
+      }
+    }
+  };
 }

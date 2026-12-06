@@ -7,6 +7,7 @@
 import type { WorkerEnv } from "@moku-labs/worker";
 import { addDays, addMonths, dayOf } from "../calendar";
 import { type ProjectsModule, rowsOf } from "../projects/api";
+import { deleteOld } from "../receipts/ledger";
 import { warnOnce } from "../state";
 import { dropBelow, playerCallIds } from "../store/api";
 import type { ProjectRow, ServerContext } from "../types";
@@ -338,6 +339,32 @@ function runStatement(
 }
 
 /**
+ * Closes the night's delete work of the shared tenth (delta spec A4, C, H): the receipts past
+ * their 30 days go last, with what the players and the issues left of the tenth, then the day's
+ * `deletes.rows` counter takes every row the work deleted. The first delete of the work (players
+ * past 25 months) is not held by the tenth, so it is not subtracted from what is left.
+ *
+ * @param database - The game database.
+ * @param today - Server UTC day.
+ * @param rest - The rows of the tenth that today's counter left before the night's batch.
+ * @param written - The rows the four delete statements of the batch wrote, in their order.
+ * @returns The rows written here: the receipts deleted and the counter's row.
+ */
+async function closeDeletes(
+  database: D1Database,
+  today: string,
+  rest: number,
+  written: readonly number[]
+): Promise<number> {
+  const spent = written.slice(1).reduce((sum, rows) => sum + rows, 0);
+  const receipts = rest > spent ? await deleteOld(database, today, rest - spent).run() : undefined;
+  const receiptRows = receipts?.meta.rows_written ?? 0;
+  const deleted = written.reduce((sum, rows) => sum + rows, 0) + receiptRows;
+  const counted = deleted > 0 ? await addDeleteRows(database, today, deleted).run() : undefined;
+  return receiptRows + (counted?.meta.rows_written ?? 0);
+}
+
+/**
  * Builds the retention module over the game databases.
  *
  * @param ctx - The plugin context.
@@ -369,9 +396,8 @@ export function createRetentionApi(ctx: ServerContext, projects: ProjectsModule)
       ...termStatements(raw, row, today),
       ...work
     ]);
-    let deleted = 0;
-    for (const result of results.slice(-work.length)) deleted += result.meta.rows_written;
-    const counted = deleted > 0 ? await addDeleteRows(raw, today, deleted).run() : undefined;
+    const written = results.slice(-work.length).map(result => result.meta.rows_written);
+    const closing = await closeDeletes(raw, today, terms.rest, written);
     await projects
       .shared()
       .run(
@@ -380,9 +406,7 @@ export function createRetentionApi(ctx: ServerContext, projects: ProjectsModule)
         project,
         now - row.retention.auditDays * dayMs
       );
-    const rows =
-      results.reduce((sum, result) => sum + result.meta.rows_written, 0) +
-      (counted?.meta.rows_written ?? 0);
+    const rows = results.reduce((sum, result) => sum + result.meta.rows_written, 0) + closing;
     return {
       cut,
       deleted: (results[0]?.meta.changes ?? 0) + (results[1]?.meta.changes ?? 0),
