@@ -1,9 +1,9 @@
 /**
- * @file game plugin — the two events of the plugin, emitted through the host context. A scope with no
+ * @file game plugin — the three events of the plugin, emitted through the host context. A scope with no
  * host (`onStop`) emits nothing. No listener has to exist or answer, and a listener of the game that
  * throws never reaches the plugin: the event is a notification, not a call.
  */
-import type { ReceiptEvent, Scope, TimeEvent } from "./types";
+import type { ForgottenEvent, ReceiptEvent, Scope, TimeEvent } from "./types";
 
 /**
  * Emits `analytics:time`.
@@ -28,6 +28,20 @@ export function emitTime(scope: Scope, event: TimeEvent): void {
 export function emitReceipt(scope: Scope, event: ReceiptEvent): void {
   try {
     scope.host?.emit("analytics:receipt", event);
+  } catch {
+    // A listener of the game failed: its error is the game's, the plugin goes on.
+  }
+}
+
+/**
+ * Emits `analytics:forgotten`.
+ *
+ * @param scope - The module scope.
+ * @param event - How the request ended; the id only with `"refused"`.
+ */
+export function emitForgotten(scope: Scope, event: ForgottenEvent): void {
+  try {
+    scope.host?.emit("analytics:forgotten", event);
   } catch {
     // A listener of the game failed: its error is the game's, the plugin goes on.
   }

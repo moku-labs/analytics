@@ -94,7 +94,7 @@ export type ProjectRetention = {
  * The daily limits of a project, stored in its row (spec 02 "Config", spec 04).
  *
  * @example
- * const limits: ProjectLimits = { quarantineRows: 200, metricsRows: 20_000, receipts: 200, uniqueRows: 100_000, funnelRead: 1_000_000, playersRead: 1_000_000 };
+ * const limits: ProjectLimits = { quarantineRows: 200, metricsRows: 20_000, receipts: 200, uniqueRows: 100_000, funnelRead: 1_000_000, playersRead: 1_000_000, forgetRead: 1_000_000 };
  */
 export type ProjectLimits = {
   /** Quarantine rows a day. */
@@ -109,6 +109,8 @@ export type ProjectLimits = {
   funnelRead: number;
   /** Rows the nightly players-per-cell count may read (N39). */
   playersRead: number;
+  /** Rows the forget steps of a day may read (N45, delta spec A4). */
+  forgetRead: number;
 };
 
 /**
@@ -288,9 +290,11 @@ export type ReadResult<T> =
  */
 export type RunReport = {
   /** Which run. */
-  kind: "hourly" | "daily";
-  /** One entry per configured game. */
+  kind: "hourly" | "daily" | "forget";
+  /** One entry per game the run reached (every configured game, but for `forget`). */
   games: { project: string; packets: number; rows: number; note: string }[];
+  /** `forget` only: the games the run did not reach; they wait for the next run. */
+  left?: number;
 };
 
 /**
@@ -675,7 +679,7 @@ export type SummaryInput = ProjectInput & {
  * The answer of `quality.summary` (contract 03 "Data quality", contract 07).
  *
  * @example
- * const summary: QualitySummary = { packets: { accepted: 41_200, duplicate: 310, quarantined: 12, counted: 0 }, quarantine: [], dropped: { packets: 180, records: 2240 }, schemas: [], receipts: { valid: 51, duplicate: 2, invalid: 1, unverified: 4 }, clock: { server: 40_100, counter: 900, device: 200 }, retention: { lastRun: "2026-12-05", deletedPackets: 1300 }, approximate: ["duplicate", "quarantined", "counted"] };
+ * const summary: QualitySummary = { packets: { accepted: 41_200, duplicate: 310, quarantined: 12, counted: 0 }, quarantine: [], dropped: { packets: 180, records: 2240 }, schemas: [], receipts: { valid: 51, duplicate: 2, invalid: 1, unverified: 4 }, clock: { server: 40_100, counter: 900, device: 200 }, retention: { lastRun: "2026-12-05", deletedPackets: 1300 }, approximate: ["duplicate", "quarantined", "counted"], deletes: { pending: 1, overdue: 0, requests: 3, rows: 412, read: 48_100 } };
  */
 export type QualitySummary = {
   /** Packets by what the server did with them. */
@@ -694,6 +698,12 @@ export type QualitySummary = {
   retention: { lastRun: string; deletedPackets: number } | null;
   /** The counters that are lower bounds. */
   approximate: ("duplicate" | "quarantined" | "counted")[];
+  /**
+   * Deletions asked by games (delta spec A5): `pending` not finished, `overdue` those taken 7 or
+   * more days ago, and today's `deletes.requests`, `deletes.rows` and `deletes.read`. Not of the
+   * range: the state of today. No method lists the ids.
+   */
+  deletes: { pending: number; overdue: number; requests: number; rows: number; read: number };
 };
 
 /**
@@ -1197,6 +1207,54 @@ export type IngestApi = {
    * ```
    */
   accept(env: WorkerEnv, exec: ExecutionContext, request: Request): Promise<Response>;
+};
+
+/**
+ * Deletion asked by a game (delta spec A, contract 0.7.0 "Forget"): the endpoint of the request
+ * and the run that sweeps the packets of every pending id.
+ *
+ * @example
+ * ```ts
+ * // In the endpoint the console mounts for POST /v1/forget/{project}:
+ * const answer = await app.analytics.forget.accept(env, exec, request); // 200 { "taken": true }
+ * ```
+ */
+export type ForgetApi = {
+  /**
+   * Takes one request to delete a player's data. Refusals come cheapest first (`413` over 256
+   * bytes, `404`, `401`, `429` with `{}`, `400`) and write nothing. Past the day's requests (a
+   * third of a tenth of the budget, at least 1) it answers `200 { taken: false, quietHours }`; a
+   * database error answers the same with `quietHours: 1`. Otherwise `200 { taken: true }`, for a
+   * known id and an unknown one alike; the `players` row is gone in the request and the rest goes
+   * in a run handed to `exec.waitUntil`. Never throws; no answer holds the id.
+   *
+   * @param env - The request's bindings.
+   * @param exec - The request's execution context; the run goes to its `waitUntil`.
+   * @param request - The `POST /v1/forget/{project}?sig=…` request, body `{ "v": 1, "player": … }`.
+   * @returns `200` with `{ taken }` (and `quietHours` when not taken), or a refusal with its code.
+   * @example
+   * ```ts
+   * // A player pressed "Delete my data"; the console's worker hands the request over.
+   * const answer = await app.analytics.forget.accept(env, exec, request);
+   * await answer.json(); // { taken: true }
+   * ```
+   */
+  accept(env: WorkerEnv, exec: ExecutionContext, request: Request): Promise<Response>;
+  /**
+   * The scheduled sweep: steps of the games from a rotating start, until nothing is left, a day's
+   * allowance is used up (`deletes.rows`, `deletes.read`), 20 s have passed or 50 D1 calls were
+   * made. A game that deleted something gets a `runs` row of kind `forget`. Never throws.
+   *
+   * @param env - The bindings of the cron invocation.
+   * @returns What the run did per game it reached, and `left`, the games it did not reach.
+   * @example
+   * ```ts
+   * // Every 5 minutes, from the cron endpoint the plugin lists:
+   * const report = await app.analytics.forget.run(env);
+   * report.left; // 0
+   * ```
+   */
+  run(env: WorkerEnv): Promise<RunReport>;
 };
 
 /**
@@ -1920,6 +1978,15 @@ export type Api = {
    * ```
    */
   ingest: IngestApi;
+  /**
+   * Deletion asked by a game: the request and the sweep.
+   *
+   * @example
+   * ```ts
+   * endpoint("/v1/forget/{project}").post(({ env, exec, request, require }) => require(analyticsPlugin).forget.accept(env, exec, request));
+   * ```
+   */
+  forget: ForgetApi;
   /**
    * The signed server time.
    *

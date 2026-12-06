@@ -5,6 +5,7 @@ const gameTables = [
   "counters",
   "cursors",
   "days",
+  "forget",
   "frames",
   "funnel_players",
   "funnel_work",

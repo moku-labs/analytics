@@ -1,7 +1,7 @@
 /**
  * @file game plugin — `identity`: the random player id (spec 04, "Game"). Stored under
  * `moku.analytics.player` as `{ id, month }`, rotated every 13 months, created only while
- * collection is on.
+ * collection is on. A stored id equal to the id of a pending forget request counts as absent.
  */
 import { monthOf, monthsBetween } from "../calendar";
 import type { GuardApi } from "../guard/api";
@@ -22,7 +22,7 @@ export type IdentityApi = {
 };
 
 /** A player id: 22 characters of `[A-Za-z0-9_-]`. */
-const playerPattern = /^[\w-]{22}$/;
+export const playerPattern = /^[\w-]{22}$/;
 
 /** An id lives this many months. */
 const lifeMonths = 13;
@@ -44,6 +44,20 @@ function keptId(stored: unknown, month: string): string | undefined {
 }
 
 /**
+ * The id stored under `player`, of any age: the server holds data under it until it is deleted.
+ * Reads only; never makes an id.
+ *
+ * @param scope - The module scope.
+ * @returns The stored id, or `undefined`.
+ */
+export function storedPlayer(scope: Scope): string | undefined {
+  const stored = readKey(scope, "player");
+  return isObject(stored) && typeof stored.id === "string" && playerPattern.test(stored.id)
+    ? stored.id
+    : undefined;
+}
+
+/**
  * Builds the identity module.
  *
  * @param scope - The module scope.
@@ -57,7 +71,8 @@ export function createIdentityApi(scope: Scope, guard: GuardApi): IdentityApi {
     if (state.player !== undefined) return state.player;
     const month = monthOf(seams.now());
     const kept = keptId(readKey(scope, "player"), month);
-    if (kept !== undefined) {
+    // An id that was asked to be forgotten never runs a session, whether or not its key could be removed.
+    if (kept !== undefined && kept !== state.forget?.id) {
       state.player = kept;
       return kept;
     }

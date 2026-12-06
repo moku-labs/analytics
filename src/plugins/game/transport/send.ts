@@ -1,7 +1,7 @@
 /**
  * @file game plugin — one request to the collector's server and the reading of its answer by
- * contract 02: `POST {endpoint}/v1/ingest/{project}?sig=…`, `POST …/v1/receipt/{project}?sig=…` or
- * `GET …/v1/time/{project}?nonce=…`, `content-type: text/plain;charset=UTF-8` (set by the fetch
+ * contract 02: `POST {endpoint}/v1/ingest/{project}?sig=…`, `POST …/v1/receipt/{project}?sig=…`,
+ * `POST …/v1/forget/{project}?sig=…` or `GET …/v1/time/{project}?nonce=…`, `content-type: text/plain;charset=UTF-8` (set by the fetch
  * seam), no custom header, an `AbortController` at `requestMs`.
  */
 import type { Control, SignedTime } from "../../../protocol";
@@ -37,6 +37,23 @@ export function timeUrl(endpoint: string, project: string, nonce: string): strin
 export function receiptUrl(endpoint: string, project: string, sig: string): string {
   return `${endpoint.replace(/\/+$/, "")}/v1/receipt/${encodeURIComponent(project)}?sig=${sig}`;
 }
+
+/**
+ * The URL of one forget request.
+ *
+ * @param endpoint - The analytics server.
+ * @param project - The project id.
+ * @param sig - The signature of the body.
+ * @returns The URL.
+ * @example
+ * forgetUrl("https://analytics.kitto.studio", "mm", "c2ln"); // "https://analytics.kitto.studio/v1/forget/mm?sig=c2ln"
+ */
+export function forgetUrl(endpoint: string, project: string, sig: string): string {
+  return `${endpoint.replace(/\/+$/, "")}/v1/forget/${encodeURIComponent(project)}?sig=${sig}`;
+}
+
+/** The longest pause after failed sends, in starts. */
+export const longestPause = 8;
 
 /**
  * What the transport does with a packet after an answer: `accepted` (drop it, store `control`,
@@ -139,6 +156,27 @@ export function quietHoursOf(text: string): number {
     return typeof hours === "number" && Number.isFinite(hours) && hours > 0 ? hours : 1;
   } catch {
     return 1;
+  }
+}
+
+/**
+ * The parsed body of a `200` of the forget endpoint, or `undefined` when it is not
+ * `{ taken: boolean }`. `quietHours` is the server's, `1` when the body does not say.
+ *
+ * @param text - The body text.
+ * @returns Whether the server took the request, and how long to stay quiet when it did not.
+ */
+export function readForgetAnswer(text: string): { taken: boolean; quietHours: number } | undefined {
+  try {
+    const body: unknown = JSON.parse(text);
+    if (!isObject(body) || typeof body.taken !== "boolean") return undefined;
+    const hours = body.quietHours;
+    return {
+      taken: body.taken,
+      quietHours: typeof hours === "number" && Number.isFinite(hours) && hours > 0 ? hours : 1
+    };
+  } catch {
+    return undefined;
   }
 }
 

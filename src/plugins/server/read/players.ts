@@ -55,7 +55,8 @@ export async function uniqueOf(
 }
 
 /**
- * `players.get`: the player row and the held days; `404` for an id with no `players` row.
+ * `players.get`: the player row and the held days; `404` for an id with no `players` row, or with
+ * a `forget` row (a deletion the player asked for still runs, delta spec A5).
  *
  * @param input - The project and the exact id.
  * @param scope - The game database.
@@ -72,7 +73,8 @@ export async function playerOf(
 }
 
 /**
- * `players.export`: one call of what is held; `404` for an unknown id, `400` for a bad cursor.
+ * `players.export`: one call of what is held; `404` for an unknown id or one with a `forget` row,
+ * `400` for a bad cursor.
  *
  * @param input - The project, the exact id and the cursor.
  * @param scope - The game database.
@@ -90,7 +92,9 @@ export async function exportOf(
 }
 
 /**
- * `players.delete`: one batch; `404` for an unknown id, `400` for a bad cursor.
+ * `players.delete`: one batch; `404` for an id with neither a `players` nor a `forget` row, `400`
+ * for a bad cursor. With `hotDays` above 32 its last call leaves a `forget` row, so the sweep
+ * finishes packets older than `player_days` (delta spec A5).
  *
  * @param input - The project, the exact id and the cursor.
  * @param scope - The game database.
@@ -102,7 +106,13 @@ export async function deleteOf(
   input: PlayerInput,
   scope: ReadScope
 ): Promise<ReadResult<PlayerDeletion>> {
-  const part = await deletePlayer(scope.database, input.id, dayOf(Date.now()), input.cursor);
+  const part = await deletePlayer(
+    scope.database,
+    input.id,
+    dayOf(Date.now()),
+    input.cursor,
+    scope.found.row.retention.hotDays
+  );
   if (part === "bad-cursor") return refused(400, "bad-input");
   return part ? ok(part) : refused(404, "not-found");
 }

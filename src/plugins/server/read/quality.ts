@@ -2,10 +2,14 @@
  * @file The `quality` group of the read API (`summary`: build stage 4, `quarantine`: stage 6):
  * what the server did with the packets of a range, from `days` (accepted: each day's last id minus
  * its first), `counters` (the counters with no packet row and the receipt verdicts), the
- * `quarantine` rows by reason, the quality cells of `metrics` and the last retention `runs` row.
+ * `quarantine` rows by reason, the quality cells of `metrics` and the last retention `runs` row;
+ * and `deletes` (stage 8): the `forget` rows and today's three delete counters, not the range's.
  * The three counters with no packet row are lower bounds: an isolate that dies loses its own.
  */
+import { addDays, dayOf } from "../calendar";
+import { overdueDays, readName, requestsName } from "../forget/sql";
 import { rowsOf } from "../projects/api";
+import { deleteRowsName } from "../retention/api";
 import type { Page, QualitySummary, QuarantineRow, RangeInput, SummaryInput } from "../types";
 import { isRange } from "./input";
 import { none } from "./suppress";
@@ -76,16 +80,40 @@ type QualityCell = { metric: string; k1: string; count: number; sessions: number
 const approximate: QualitySummary["approximate"] = ["duplicate", "quarantined", "counted"];
 
 /**
+ * Today's value of a counter, over `?2` (the day).
+ *
+ * @param name - The counter.
+ * @returns The SQL.
+ */
+function counter(name: string): string {
+  return `COALESCE((SELECT value FROM counters WHERE day = ?2 AND name = '${name}'), 0)`;
+}
+
+/**
  * The statements of a summary, in one batch.
  *
  * @param database - The game database.
  * @param input - The project and the range.
- * @returns The statements: accepted, counters, quarantine reasons, cells, last retention run.
+ * @param today - Server UTC day: the day of the deletion counters.
+ * @returns The statements: deletions, accepted, counters, quarantine reasons, cells, last
+ * retention run.
  */
-function summaryStatements(database: D1Database, input: SummaryInput): D1PreparedStatement[] {
+function summaryStatements(
+  database: D1Database,
+  input: SummaryInput,
+  today: string
+): D1PreparedStatement[] {
   const { from, to } = input.range;
   const ranged = (sql: string) => database.prepare(sql).bind(from, to);
   return [
+    database
+      .prepare(
+        `SELECT (SELECT COUNT(*) FROM forget) AS pending,
+           (SELECT COUNT(*) FROM forget WHERE day <= ?1) AS overdue,
+           ${counter(requestsName)} AS requests, ${counter(deleteRowsName)} AS rows,
+           ${counter(readName)} AS read`
+      )
+      .bind(addDays(today, -overdueDays), today),
     ranged(
       `SELECT COALESCE(SUM(COALESCE((SELECT MIN(n.first_id) FROM days n WHERE n.day > d.day),
          (SELECT MAX(id) + 1 FROM packets)) - d.first_id), 0) AS value
@@ -153,19 +181,22 @@ function sumsOf(
 /**
  * Answers one checked `quality.summary` from the game database, in one `batch()`. Packet counts
  * are packets as stored; `dropped.records` is a count, multiplied by the sample like every count.
+ * `deletes` is the state of today, whatever the range (delta spec A5).
  *
  * @param database - The game database.
  * @param input - The input, checked by `isSummaryInput`.
+ * @param today - Server UTC day, for `deletes`.
  * @returns The summary.
  * @example
  * await querySummary(database, { project: "mm7k2", range: { from: "2026-12-01", to: "2026-12-05" } });
  */
 export async function querySummary(
   database: D1Database,
-  input: SummaryInput
+  input: SummaryInput,
+  today = dayOf(Date.now())
 ): Promise<QualitySummary> {
-  const [accepted, counters, quarantine, cells, retention] = await database.batch(
-    summaryStatements(database, input)
+  const [deletes, accepted, counters, quarantine, cells, retention] = await database.batch(
+    summaryStatements(database, input, today)
   );
   const counted = new Map(rowsOf<Named>(counters).map(row => [row.name, row.value]));
   const counter = (name: string) => counted.get(name) ?? 0;
@@ -203,6 +234,13 @@ export async function querySummary(
       device: clock.get("device") ?? 0
     },
     retention: run ? { lastRun: run.day, deletedPackets: run.rows } : none,
-    approximate: [...approximate]
+    approximate: [...approximate],
+    deletes: rowsOf<QualitySummary["deletes"]>(deletes)[0] ?? {
+      pending: 0,
+      overdue: 0,
+      requests: 0,
+      rows: 0,
+      read: 0
+    }
   };
 }

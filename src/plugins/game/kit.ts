@@ -5,6 +5,7 @@
  */
 import { type ClockApi, createClockApi } from "./clock/api";
 import { createErrorsApi, type ErrorsApi } from "./errors/api";
+import { createForgetApi, type ForgetApi } from "./forget/api";
 import { createGuardApi, type GuardApi } from "./guard/api";
 import { createIdentityApi, type IdentityApi } from "./identity/api";
 import { createPerfApi, type PerfApi } from "./perf/api";
@@ -40,6 +41,8 @@ export type Kit = {
   clock: ClockApi;
   /** Purchase receipts, checked by the server. */
   receipts: ReceiptsApi;
+  /** The request to delete the player's data. */
+  forget: ForgetApi;
 };
 
 /**
@@ -72,5 +75,18 @@ export function createKit(scope: Scope): Kit {
   const errors = createErrorsApi(scope, { guard, records, sessions, transport });
   const support = createSupportApi(scope, records);
   const receipts = createReceiptsApi(scope, guard);
-  return { guard, records, identity, perf, transport, sessions, errors, support, clock, receipts };
+  const forget = createForgetApi(scope, { records, sessions, transport });
+  return {
+    guard,
+    records,
+    identity,
+    perf,
+    transport,
+    sessions,
+    errors,
+    support,
+    clock,
+    receipts,
+    forget
+  };
 }

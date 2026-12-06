@@ -204,6 +204,8 @@ export type BenchOptions = {
   buildKey?: string;
   /** More secrets of the app's environment, such as `ANALYTICS_GOOGLE_SERVICE_ACCOUNT`. */
   secrets?: Record<string, string>;
+  /** More configured projects with the same row, over the same game database. */
+  extraProjects?: string[];
 };
 
 /** The hash of a build key as `project:create` stores it: base64url of its SHA-256. */
@@ -229,6 +231,7 @@ export async function bench(options: BenchOptions = {}) {
     uniqueRows: 1_000_000,
     funnelRead: 1_000_000,
     playersRead: 1_000_000,
+    forgetRead: 1_000_000,
     ...options.limits
   };
   const retention: ProjectRetention = {
@@ -239,22 +242,25 @@ export async function bench(options: BenchOptions = {}) {
     auditDays: 90,
     ...options.retention
   };
-  await shared
-    .prepare(
-      "INSERT INTO projects (project, name, status, database, keys, build_key_hash, budget, control, switches, retention, limits, created_at) VALUES (?, 'memory-missing', ?, 'game', ?, ?, ?, ?, ?, ?, ?, '2026-11-01')"
-    )
-    .bind(
-      project,
-      options.status ?? "active",
-      JSON.stringify([{ key: projectKey, createdAt: "2026-11-01" }]),
-      options.buildKey === undefined ? "h" : buildKeyHash(options.buildKey),
-      budget,
-      JSON.stringify({ collect: true, sample: 1, off: [] }),
-      JSON.stringify(defaultSwitches),
-      JSON.stringify(retention),
-      JSON.stringify(limits)
-    )
-    .run();
+  const projectIds = [project, ...(options.extraProjects ?? [])];
+  for (const id of projectIds) {
+    await shared
+      .prepare(
+        "INSERT INTO projects (project, name, status, database, keys, build_key_hash, budget, control, switches, retention, limits, created_at) VALUES (?, 'memory-missing', ?, 'game', ?, ?, ?, ?, ?, ?, ?, '2026-11-01')"
+      )
+      .bind(
+        id,
+        options.status ?? "active",
+        JSON.stringify([{ key: projectKey, createdAt: "2026-11-01" }]),
+        options.buildKey === undefined ? "h" : buildKeyHash(options.buildKey),
+        budget,
+        JSON.stringify({ collect: true, sample: 1, off: [] }),
+        JSON.stringify(defaultSwitches),
+        JSON.stringify(retention),
+        JSON.stringify(limits)
+      )
+      .run();
+  }
   await shared
     .prepare("INSERT INTO schemas (project, schema, data, registered_at) VALUES (?, ?, ?, 0)")
     .bind(project, schema.version, JSON.stringify(schemaData(schema)))
@@ -289,7 +295,7 @@ export async function bench(options: BenchOptions = {}) {
         },
         analytics: {
           shared: sharedKey,
-          projects: { [project]: { database: "game" } },
+          projects: Object.fromEntries(projectIds.map(id => [id, { database: "game" }])),
           ...(allow ? { rateLimit: "LIMITER" } : {}),
           ...(options.bucket ? { bucket: "maps" } : {})
         }

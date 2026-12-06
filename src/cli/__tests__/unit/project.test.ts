@@ -81,7 +81,8 @@ describe("project:create", () => {
       receipts: 300,
       uniqueRows: 1_000_000,
       funnelRead: 1_000_000,
-      playersRead: 1_000_000
+      playersRead: 1_000_000,
+      forgetRead: 1_000_000
     });
   });
 
@@ -91,6 +92,16 @@ describe("project:create", () => {
     const limits = /'(\{"quarantineRows"[^']*)'/.exec(insertOf(calls))?.[1] ?? "{}";
     const parsed: { playersRead?: number } = JSON.parse(limits);
     expect(parsed.playersRead).toBe(1_000_000);
+  });
+
+  // Catches a project made without the read ceiling of the forget steps (N45): the server would
+  // compare against nothing and never stop on reads.
+  it("project:create writes limits.forgetRead", async () => {
+    const { io, calls } = fakeIo();
+    await createProject(input, io);
+    const limits = /'(\{"quarantineRows"[^']*)'/.exec(insertOf(calls))?.[1] ?? "{}";
+    const parsed: { forgetRead?: number } = JSON.parse(limits);
+    expect(parsed.forgetRead).toBe(1_000_000);
   });
 
   it("refuses a name the registry has for the stage and the eleventh database", async () => {

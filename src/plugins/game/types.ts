@@ -236,6 +236,26 @@ export type NetworkState = {
 };
 
 /**
+ * The stored request to delete a player's data, under the key `forget`. Its pause and quiet time
+ * are its own: they survive a restart and never move the packets'.
+ *
+ * @example
+ * const request: ForgetRequest = {
+ *   id: "Qm3x0c1bq7yJfT2aV9dKzA", since: "2026-12-05", pause: { length: 0, left: 0 }, quietUntil: 0
+ * };
+ */
+export type ForgetRequest = {
+  /** The player id whose history is to be deleted. */
+  id: string;
+  /** The day the game asked, `YYYY-MM-DD`. */
+  since: string;
+  /** The pause after failed sends, in starts: its length (0, 1, 2, 4, 8) and the starts left. */
+  pause: { length: number; left: number };
+  /** No call before this wall-clock moment: `quietHours` of an answer, an hour after a `429`, a day after a `404`. */
+  quietUntil: number;
+};
+
+/**
  * The last verified server time: the source, the server's moment and the ticks it was taken at.
  */
 export type ClockState = {
@@ -290,8 +310,12 @@ export type State = {
   queue: QueuedPacket[];
   /** The network side of the transport. */
   network: NetworkState;
-  /** One request at a time. */
+  /** One request at a time, a packet or the forget request. */
   sending: boolean;
+  /** The request to delete the player's data, until the server took it or it ended. */
+  forget: ForgetRequest | undefined;
+  /** No more forget sends this start: a failed send, a quiet answer or a pause of earlier starts. */
+  forgetHeld: boolean;
   /** The last verified server time, if any. */
   clock: ClockState | undefined;
   /** The time endpoint was asked this start: it is asked once. */
@@ -526,7 +550,7 @@ export type Track<S extends SchemaInput> = TrackCreators<S, TrackDescriptor> & {
  * What the collector is doing, for a settings screen, the editor and tests.
  *
  * @example
- * const status: Status = { collecting: true, fuse: false, queued: 1, dropped: 0, clock: "server", player: "Qm3x0c1bq7yJfT2aV9dKzA" };
+ * const status: Status = { collecting: true, fuse: false, queued: 1, dropped: 0, clock: "server", player: "Qm3x0c1bq7yJfT2aV9dKzA", forget: "none" };
  */
 export type Status = {
   /** The collector is on. */
@@ -541,6 +565,8 @@ export type Status = {
   clock: ClockSource;
   /** The player id, `null` while collection never was on. */
   player: string | null;
+  /** `"pending"` while a request to delete the player's data waits for the server. */
+  forget: "none" | "pending";
 };
 
 /**
@@ -587,6 +613,22 @@ export type ReceiptEvent = {
 };
 
 /**
+ * Payload of `analytics:forgotten`: how one request to delete the player's data ended. `id` comes
+ * only with `"refused"`, so a game can show it for a letter to support.
+ *
+ * @example
+ * const event: ForgottenEvent = { taken: false, reason: "refused", id: "Qm3x0c1bq7yJfT2aV9dKzA" };
+ */
+export type ForgottenEvent = {
+  /** The server took the request: the history of the id is deleted there. */
+  taken: boolean;
+  /** Why it did not end as taken. */
+  reason?: "no-id" | "storage" | "no-project" | "dev" | "pending" | "refused" | "expired";
+  /** The refused id, only with `"refused"`. */
+  id?: string;
+};
+
+/**
  * The events of the plugin.
  *
  * @example
@@ -597,6 +639,8 @@ export type Events = {
   "analytics:time": TimeEvent;
   /** The server's verdict on a store purchase. */
   "analytics:receipt": ReceiptEvent;
+  /** How a request to delete the player's data ended. */
+  "analytics:forgotten": ForgottenEvent;
 };
 
 /**
@@ -705,6 +749,30 @@ export type Api = {
    * ```
    */
   support: SupportApi;
+  /**
+   * Asks for the history of the current player id to be deleted: on the phone at once, on the
+   * server as soon as it can be. Never throws, returns at once, waits for nothing. The call
+   * empties the buffer, the queue and the trail, ends the open session without a record, removes
+   * the stored player id and, when the plugin has started and the player's analytics switch is on,
+   * begins a new session under a new id. The request is kept on the phone and sent after the first
+   * `flow:rest` whatever the switch and `control.collect` say, one request at a time with packets,
+   * with its own pause and quiet time; it survives a restart. How it ends comes as exactly one
+   * `analytics:forgotten` event: `{ taken: true }` when the server took it, `{ taken: false, reason }`
+   * when it cannot go on (`"no-id"`, `"no-project"`, `"storage"`, `"dev"`, `"pending"`, `"refused"`
+   * with the `id`, `"expired"` after more than 13 months). It does not write the game's consent
+   * value: a game that wants "delete and stop" sets its switch to off and calls `forget()`, in
+   * either order. A call while a request is pending changes nothing and emits `"pending"`; with
+   * the switch left on a new id exists by then, and its history is deleted by a call made after the
+   * first request is answered. `status().forget` is `"pending"` meanwhile.
+   *
+   * @example
+   * ```ts
+   * // The settings screen's "Delete my data" button; the save's analytics switch is already off.
+   * app.analytics.forget(); // returns at once; the server is asked after the next flow:rest
+   * // later: analytics:forgotten { taken: true }
+   * ```
+   */
+  forget(): void;
 };
 
 /**

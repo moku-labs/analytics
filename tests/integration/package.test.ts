@@ -15,12 +15,20 @@ import {
 } from "../../src/plugins/game/__tests__/fixtures/scope";
 import { realSeams } from "../../src/plugins/game/seams";
 import {
+  heldOf,
+  nothing,
+  withError
+} from "../../src/plugins/server/__tests__/integration/forget-kit";
+import {
   at,
   type Bench,
   bench,
+  packet,
   project,
   projectKey,
+  record,
   rows,
+  send,
   timeKeys
 } from "../../src/plugins/server/__tests__/integration/harness";
 import { base64url, type SignedTime, schemaData } from "../../src/protocol";
@@ -72,6 +80,7 @@ async function knowSchema(server: Bench): Promise<void> {
 function connect(server: Bench, fake: Fake, rewrite?: Rewrite) {
   const ingest: Exchange[] = [];
   const times: Exchange[] = [];
+  const forgets: Exchange[] = [];
   let inFlight = 0;
   const answer = (url: string, init: { method: string; body?: string }) => {
     if (url.includes("/v1/time/"))
@@ -81,7 +90,9 @@ function connect(server: Bench, fake: Fake, rewrite?: Rewrite) {
       headers: { "content-type": "text/plain;charset=UTF-8" },
       body: init.body ?? ""
     });
-    return server.app.analytics.ingest.accept(server.env, server.exec, request);
+    return url.includes("/v1/forget/")
+      ? server.app.analytics.forget.accept(server.env, server.exec, request)
+      : server.app.analytics.ingest.accept(server.env, server.exec, request);
   };
   const forged = (isTime: boolean, body: Record<string, unknown>): Record<string, unknown> => {
     const time = (isTime ? body : body.time) as SignedTime | undefined;
@@ -96,13 +107,14 @@ function connect(server: Bench, fake: Fake, rewrite?: Rewrite) {
       const response = await answer(url, init);
       const parsed = (await response.json()) as Record<string, unknown>;
       const body = response.status === 200 ? forged(isTime, parsed) : parsed;
-      (isTime ? times : ingest).push({ url, sent: init.body ?? "", status: response.status, body });
+      const kept = isTime ? times : url.includes("/v1/forget/") ? forgets : ingest;
+      kept.push({ url, sent: init.body ?? "", status: response.status, body });
       return { status: response.status, text: () => Promise.resolve(JSON.stringify(body)) };
     } finally {
       inFlight -= 1;
     }
   };
-  return { ingest, times, busy: () => inFlight > 0 };
+  return { ingest, times, forgets, busy: () => inFlight > 0 };
 }
 
 describe("package: game plugin and server plugin", () => {
@@ -283,6 +295,85 @@ describe("package: game plugin and server plugin", () => {
     expect(net.ingest.length).toBeGreaterThanOrEqual(1);
     expect(heard).toEqual([]);
     expect(app.analytics.status().clock).toBe("device");
+    app.lifecycle.pop("background");
+    await run.stop();
+  });
+
+  // Catches a request the game builds in a way the server does not take (the url, the signature or
+  // the body), a sweep that leaves a table holding the old id, and a new session that goes on
+  // under the old id: each unit is green alone, only the two together show it.
+  it("a headless game forgets its player end to end", async () => {
+    at("2026-12-05T12:00:00.000Z");
+    const server = await bench();
+    await knowSchema(server);
+    const fake = fakeSeams();
+    const net = connect(server, fake);
+    const heard: Heard = [];
+    const { app } = testGame(
+      {
+        project,
+        endpoint: "https://analytics.test",
+        key: projectKey,
+        version: "1.0.3",
+        build: 31,
+        schema: gameSchema,
+        transport: { dev: "send" },
+        seams: fake.seams
+      },
+      heard
+    ).headless();
+    const run = await createHeadless(app);
+    const old = app.analytics.status().player ?? "";
+    expect(old).toMatch(/^[\w-]{22}$/);
+
+    // The old id has real packets, and rows in every table a deletion must reach.
+    await run.walk([
+      { at: "home", intent: "buy" },
+      { at: "home", intent: "learn" }
+    ]);
+    app.lifecycle.push("background");
+    await settle(() => !net.busy() && app.analytics.status().queued === 0);
+    app.lifecycle.pop("background");
+    await send(server, withError("p-old-error", old));
+    await send(server, packet("p-old-quarantine", old, { records: [record("forget.unknown")] }));
+    const before = await heldOf(server.game, old);
+    expect(net.ingest.length).toBeGreaterThanOrEqual(1);
+    expect(before.packets).toBeGreaterThanOrEqual(2);
+    expect(before).toMatchObject({ quarantine: 1, pairs: 1, players: 1, forget: 0 });
+    expect(before.days).toBeGreaterThanOrEqual(1);
+
+    // The game asks; its request reaches the endpoint of the server and is taken.
+    app.analytics.forget();
+    const fresh = app.analytics.status().player;
+    expect(fresh).toMatch(/^[\w-]{22}$/);
+    expect(fresh).not.toBe(old);
+    await run.walk([{ at: "home", intent: "learn" }]);
+    await settle(() => !net.busy());
+    expect(net.forgets).toHaveLength(1);
+    const [exchange] = net.forgets;
+    expect(exchange?.url.startsWith(`https://analytics.test/v1/forget/${project}?sig=`)).toBe(true);
+    expect(JSON.parse(exchange?.sent ?? "{}")).toEqual({ v: 1, player: old });
+    expect(exchange).toMatchObject({ status: 200, body: { taken: true } });
+    expect(heard).toEqual([{ name: "analytics:forgotten", payload: { taken: true } }]);
+    expect(app.analytics.status().player).toBe(fresh);
+
+    // The server's runs remove every row of the old id.
+    for (let turn = 0; turn < 12; turn += 1) {
+      await server.app.analytics.forget.run(server.env);
+      const held = await heldOf(server.game, old);
+      if (held.forget === 0) break;
+    }
+    expect(await heldOf(server.game, old)).toEqual(nothing);
+
+    // A later packet arrives under the new id, and nothing of the old one is made again.
+    app.lifecycle.push("background");
+    await settle(() => !net.busy() && app.analytics.status().queued === 0);
+    const owners = await rows<{ player: string }>(
+      server.game,
+      "SELECT DISTINCT player FROM packets WHERE player <> ''"
+    );
+    expect(owners).toEqual([{ player: app.analytics.status().player }]);
+    expect(await heldOf(server.game, old)).toEqual(nothing);
     app.lifecycle.pop("background");
     await run.stop();
   });

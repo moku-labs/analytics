@@ -50,6 +50,8 @@ export function createState(): State {
       last: { day: "", sent: 0 }
     },
     sending: false,
+    forget: undefined,
+    forgetHeld: false,
     clock: undefined,
     timeAsked: false,
     warned: new Set(),

@@ -207,7 +207,7 @@ async function makeValues(
 
 /**
  * The insert of the `projects` row: keys, the build key's hash, budget, default control and
- * switches, retention and the limits (N1 to N3, N26, N35, N39).
+ * switches, retention and the limits (N1 to N3, N26, N35, N39, N45).
  *
  * @param input - The project to create.
  * @param made - The values.
@@ -223,7 +223,8 @@ function projectRowSql(input: CreateProjectInput, made: Made): string {
     receipts: Math.max(100, percent),
     uniqueRows: 1_000_000,
     funnelRead: 1_000_000,
-    playersRead: 1_000_000
+    playersRead: 1_000_000,
+    forgetRead: 1_000_000
   };
   const retention = {
     hotDays: 30,

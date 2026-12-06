@@ -334,6 +334,87 @@ describe("game plugin in an app of the engine", () => {
     await expect(run.stop()).resolves.toBeUndefined();
   });
 
+  // Bug: the hooks or the event are not wired: the request never leaves at a rest, the game never
+  // hears the answer, or the next session runs under the old id.
+  it("forget in an app: a call opens a session under a new id, the request leaves at the next rest under the old id and the game hears the answer", async () => {
+    const fake = fakeSeams();
+    fake.reply = request =>
+      request.url.includes("/v1/forget/")
+        ? { status: 200, text: JSON.stringify({ taken: true }) }
+        : accepted();
+    const heard: Heard = [];
+    const { app } = testGame(analyticsOf(fake), heard).headless();
+    const run = await createHeadless(app);
+    const old = app.analytics.status().player;
+
+    app.analytics.forget();
+
+    expect(app.analytics.status().forget).toBe("pending");
+    expect(app.analytics.status().player).toMatch(/^[\w-]{22}$/);
+    expect(app.analytics.status().player).not.toBe(old);
+    expect(fake.requests).toHaveLength(0);
+    await run.walk([{ at: "home", intent: "learn" }]);
+    await drain();
+
+    const requests = fake.requests.filter(request => request.url.includes("/v1/forget/"));
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(requests[0]?.body ?? "{}")).toEqual({ v: 1, player: old });
+    expect(heard).toEqual([{ name: "analytics:forgotten", payload: { taken: true } }]);
+    expect(app.analytics.status().forget).toBe("none");
+    await run.stop();
+  });
+
+  // Bug: a fault of the plugin's world makes forget throw, awaits the network, or loses the game's save.
+  it.each<ChaosKind>([
+    "throws",
+    "stalls",
+    "full",
+    "jumps"
+  ])("chaos: forget never throws under throws, stalls, full and jumps (%s)", async kind => {
+    const route = [
+      { at: "home", intent: "buy" },
+      { at: "home", intent: "toggle" },
+      { at: "home", intent: "toggle" }
+    ];
+    const plain = await play(undefined);
+    await plain.run.walk(route);
+    const expected = plain.app.model.store.snapshot().player;
+    await plain.run.stop();
+
+    const heard: Heard = [];
+    const config = analyticsOf(fakeSeams(), { transport: { dev: "send", requestMs: 20 } });
+    const { app } = testGame({ ...config, seams: chaos(kind) }, heard).headless();
+    const run = await createHeadless(app);
+    await run.walk(route);
+
+    let answers: unknown[] = [];
+    expect(() => {
+      answers = [app.analytics.forget(), app.analytics.forget()];
+    }).not.toThrow();
+    app.lifecycle.push("background");
+    app.lifecycle.pop("background");
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    expect(answers).toEqual([undefined, undefined]);
+    expect(app.model.store.snapshot().player).toEqual(expected);
+    const reasons = heard.map(event => event.payload);
+    if (kind === "throws") {
+      expect(reasons).toEqual([
+        { taken: false, reason: "no-id" },
+        { taken: false, reason: "no-id" }
+      ]);
+    } else if (kind === "full") {
+      expect(reasons).toEqual([
+        { taken: false, reason: "storage" },
+        { taken: false, reason: "storage" }
+      ]);
+    } else if (kind === "stalls") {
+      expect(reasons).toEqual([{ taken: false, reason: "pending" }]);
+      expect(app.analytics.status().forget).toBe("pending");
+    }
+    await expect(run.stop()).resolves.toBeUndefined();
+  });
+
   // Bug: a game that did not set a project still collects, listens or writes.
   it('with project "" the plugin registers nothing', async () => {
     const fake = fakeSeams();

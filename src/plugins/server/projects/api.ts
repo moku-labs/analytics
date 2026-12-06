@@ -38,6 +38,15 @@ export type ProjectsModule = {
   shared(): D1.D1DatabaseApi;
 };
 
+/**
+ * The read ceiling of the forget steps, in rows a day, for a project row made before
+ * `limits.forgetRead` existed (N45).
+ *
+ * @example
+ * const forgetRead = stored.forgetRead ?? defaultForgetRead; // 1 000 000
+ */
+export const defaultForgetRead = 1_000_000;
+
 /** One row of the shared `projects` table as D1 returns it: the JSON columns as text. */
 type ProjectRecord = {
   project: string;
@@ -85,7 +94,7 @@ function projectRow(record: ProjectRecord): ProjectRow {
     control: JSON.parse(record.control),
     switches: JSON.parse(record.switches),
     retention: JSON.parse(record.retention),
-    limits: JSON.parse(record.limits),
+    limits: { forgetRead: defaultForgetRead, ...JSON.parse(record.limits) },
     createdAt: record.created_at
   };
 }

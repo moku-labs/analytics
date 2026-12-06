@@ -2,7 +2,7 @@
  * @file game plugin — `createApi`: composes the module factories into `app.analytics`. The contract
  * of each member is on `Api` in `types.ts`. Every method runs through `guard`, returns at once and
  * does nothing before `start` ran with a project, except `receipts.check`, which still owes its one
- * `analytics:receipt` (`"unverified"`).
+ * `analytics:receipt` (`"unverified"`), and `forget`, whose local part runs at any time.
  */
 import { blown } from "./guard/api";
 import { createKit, createScope } from "./kit";
@@ -15,8 +15,16 @@ import type { Api, GameContext, Status } from "./types";
  * @returns The neutral status.
  */
 function neutralStatus(): Status {
-  // oxlint-disable-next-line unicorn/no-null -- `Status.player` is `null` while no id is shown (spec 04)
-  return { collecting: false, fuse: false, queued: 0, dropped: 0, clock: "device", player: null };
+  return {
+    collecting: false,
+    fuse: false,
+    queued: 0,
+    dropped: 0,
+    clock: "device",
+    // oxlint-disable-next-line unicorn/no-null -- `Status.player` is `null` while no id is shown (spec 04)
+    player: null,
+    forget: "none"
+  };
 }
 
 /**
@@ -58,7 +66,8 @@ export function createApi(ctx: GameContext): Api {
           dropped: state.dropped,
           clock: kit.clock.source(),
           // oxlint-disable-next-line unicorn/no-null -- `Status.player` is `null` while consent is off (spec 04)
-          player: state.consent && state.player !== undefined ? state.player : null
+          player: state.consent && state.player !== undefined ? state.player : null,
+          forget: state.forget === undefined ? "none" : "pending"
         }),
         neutralStatus
       ),
@@ -74,6 +83,16 @@ export function createApi(ctx: GameContext): Api {
         );
       }
     },
-    support: { mailto: () => mailto() ?? "" }
+    support: { mailto: () => mailto() ?? "" },
+    // `read`, not `wrap`: its local part is not skipped by a blown fuse; only sending is.
+    forget: () => {
+      read(
+        "forget",
+        () => {
+          kit.forget.request();
+        },
+        noop
+      );
+    }
   };
 }

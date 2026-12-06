@@ -2,7 +2,7 @@
  * @file The endpoint lists the console spreads into its server table, and the cron strings
  * (contract 06). A route exists only once its module is built: stage 2 adds ingest, time and the
  * daily cron; 4 the hourly cron and the first read routes; 5 source maps; 6 the rest of read; 7
- * receipts. A list holds only the routes built so far.
+ * receipts; 8 the forget route and the 5-minute cron. A list holds only the routes built so far.
  */
 import {
   endpoint,
@@ -14,18 +14,24 @@ import { analyticsPlugin } from "./index";
 import type { Actor, Api, ReadResult } from "./types";
 
 /**
- * The cron strings of the two scheduled runs, UTC: hourly at minute 17, daily at 03:23. Both are
- * away from 00:00 UTC, when Cloudflare's daily allowances reset.
+ * The cron strings of the three scheduled runs, UTC: hourly at minute 17, daily at 03:23 (both
+ * away from 00:00 UTC, when Cloudflare's daily allowances reset), and the forget sweep every 5
+ * minutes (N41).
  *
  * @example
  * createApp({ pluginConfigs: { deploy: { wrangler: { triggers: { crons: [...crons] } } } } });
  */
-export const crons: readonly ["17 * * * *", "23 3 * * *"] = ["17 * * * *", "23 3 * * *"];
+export const crons: readonly ["17 * * * *", "23 3 * * *", "*/5 * * * *"] = [
+  "17 * * * *",
+  "23 3 * * *",
+  "*/5 * * * *"
+];
 
 /**
- * The public game routes: `POST /v1/ingest/{project}`, `GET /v1/time/{project}`,
- * `POST /v1/receipt/{project}`, `PUT /v1/sourcemaps/{project}/{build}/{platform}/{file}`. No
- * guard: each is protected by its own layers.
+ * The public game routes: `POST /v1/ingest/{project}`, `POST /v1/forget/{project}`,
+ * `GET /v1/time/{project}`, `POST /v1/receipt/{project}`,
+ * `PUT /v1/sourcemaps/{project}/{build}/{platform}/{file}`. No guard: each is protected by its own
+ * layers.
  *
  * @returns The routes built so far.
  * @example
@@ -35,6 +41,9 @@ export function gameEndpoints(): Server.Endpoint[] {
   return [
     endpoint("/v1/ingest/{project}").post(({ env, exec, request, require }) =>
       require(analyticsPlugin).ingest.accept(env, exec, request)
+    ),
+    endpoint("/v1/forget/{project}").post(({ env, exec, request, require }) =>
+      require(analyticsPlugin).forget.accept(env, exec, request)
     ),
     endpoint("/v1/time/{project}").get(({ env, request, require }) =>
       require(analyticsPlugin).time.answer(env, request)
@@ -167,6 +176,9 @@ export function scheduledEndpoints(): Server.Endpoint[] {
     ),
     endpoint(crons[1]).all(async ({ env, require }) =>
       Response.json(await require(analyticsPlugin).rollup.daily(env))
+    ),
+    endpoint(crons[2]).all(async ({ env, require }) =>
+      Response.json(await require(analyticsPlugin).forget.run(env))
     )
   ];
 }

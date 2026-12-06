@@ -8,8 +8,9 @@ Two rules hold everywhere. No method throws (every call runs inside `guard`; the
 blows the fuse and the collector goes quiet for the session). Nothing waits on the network: a request
 is sent only after the first `flow:rest`, and a failure loses data and never hurts the game.
 
-The verified server time (`clock`) and purchase receipts (`receipts`) are described below. Neither
-reads the player's analytics switch: they are not statistics.
+The verified server time (`clock`), purchase receipts (`receipts`) and the deletion of a player's data
+(`forget`) are described below. None of them reads the player's analytics switch: they are not
+statistics.
 
 ## Config
 
@@ -27,7 +28,8 @@ Set it through `pluginConfigs: { analytics: { ... } }`. `project: ""` switches t
 
 ## API
 
-`app.analytics`: `track(input)`, `flush()`, `status()`, `receipts.check(input)`, `support.mailto()`.
+`app.analytics`: `track(input)`, `flush()`, `status()`, `receipts.check(input)`, `support.mailto()`,
+`forget()`.
 
 `track` records one game event and returns at once. Build the input with `trackOf(schema)`, which
 types every name, field, track, step, offer and place from the schema:
@@ -45,7 +47,7 @@ A name or field the schema does not know is dropped and counted in `status().dro
 The player's switch lives in the game's save, at the path `schema.consent`. Off means nothing is
 sent, the buffer, the queue and the trail are emptied, the session ends without a record, and
 `status().player` is `null`. On again starts a new session with the stored player id. A schema
-without `consent` counts as on.
+without `consent` counts as on. `forget()` does not write this value: see "Forgetting a player".
 
 ## Server time
 
@@ -69,7 +71,60 @@ server's on a `200`; anything else is `"unverified"`: another status, a timeout,
 quiet period of the server, no first `flow:rest` yet, a blown fuse, no project, a malformed input. It
 never touches the purchase. The proof is sent and then forgotten: it is not stored and not logged.
 
+## Forgetting a player
+
+`forget()` is the game's "Delete my data" button. It never throws, returns at once and waits for
+nothing. It deletes the history of the **current player id**, on the phone at once and on the server as
+soon as the server can be asked:
+
+- On the phone, in the call: the request is stored (key `forget`: the id, the day of the call, its own
+  pause and quiet time), the buffer, the queue and the trail are emptied, the session ends without a
+  record, and the stored player id is removed. If the request cannot be stored (storage full or
+  failing) nothing else is done and `analytics:forgotten { taken: false, reason: "storage" }` comes. A
+  blown fuse does not stop this local part; it only stops sending.
+- On the server: the request is sent after the first `flow:rest`, whatever the player's analytics
+  switch and `control.collect` say, one request at a time with packets, through
+  `POST {endpoint}/v1/forget/{project}?sig=…`. It has its own growing pause (in starts) and quiet time,
+  is not held by the packets' pause or quiet time, does not count against `packetsPerDay`, and survives
+  a restart. A packet in flight is answered first.
+
+**Consent is not written by `forget()`.** The switch is a value of the game's save, read on every
+load and every `flow:edge`. A game that wants "delete and stop" sets its consent value to off and calls
+`forget()`, in either order. With consent left on, `forget()` itself begins a new session under a new
+id (once the plugin has started; before the start, the start does) and collection goes on under it; a
+schema without `consent` always behaves so. Each session after the call runs under a new id: a stored
+`player` key equal to the id of the pending request counts as absent, so an id that was asked to be
+forgotten never runs a session, even when the storage could not remove its key.
+
+**One request at a time.** A call while a request is pending changes nothing and emits
+`analytics:forgotten { taken: false, reason: "pending" }`. With consent left on, a new id exists by
+then and its own history is deleted by a call made after the first request is answered.
+`status().forget` is `"pending"` until the request ends.
+
+How a request ends (every ending is one `analytics:forgotten` event):
+
+| Answer | What happens |
+|---|---|
+| `200` `{ taken: true }` | the request is removed; `{ taken: true }` |
+| `200` `{ taken: false, quietHours }` | kept; no send for `quietHours` |
+| `429` | kept; quiet for 1 hour |
+| `404` | kept; quiet for 1 day |
+| `400`, `401`, `413` | removed; `{ taken: false, reason: "refused", id }` |
+| anything else, a timeout, a stall | kept; the growing pause |
+| the month of the call is 14 or more months back | removed; `{ taken: false, reason: "expired" }`: the server's own term has deleted the rows by then |
+
+A build whose project key was retired gets `401`, so its request ends as `refused`. The `id` of that
+event is the only place the plugin shows an id of a forget request (no log line, no other event does):
+show it to the player for a letter to support. The other reasons without a request are `"no-id"` (no
+player id exists), `"no-project"` (`project: ""`; the local part still runs), `"dev"` (a dev build logs
+one line without the id and sends nothing) and `"pending"`. If removing the stored request fails after
+a `200`, it is sent again at a later start (the server answers `taken: true` and writes nothing) and
+the event is emitted again. An app that died inside the local part finishes it at the next start,
+before anything is collected.
+
 ## Events
 
 - `analytics:time`: a verified time sample or a change of the time source.
 - `analytics:receipt`: the server's verdict on one `receipts.check`.
+- `analytics:forgotten`: how one `forget()` request ended: `{ taken, reason?, id? }`; `id` only with
+  `"refused"`.

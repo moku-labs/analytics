@@ -41,6 +41,7 @@ export function limitsOf(overrides: Partial<ProjectLimits> = {}): ProjectLimits 
     uniqueRows: 1_000_000,
     funnelRead: 1_000_000,
     playersRead: 1_000_000,
+    forgetRead: 1_000_000,
     ...overrides
   };
 }

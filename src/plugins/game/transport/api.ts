@@ -11,9 +11,18 @@ import type { ClockApi } from "../clock/api";
 import type { GuardApi } from "../guard/api";
 import { isObject, readKey, writeKey } from "../store";
 import type { QueuedPacket, Scope } from "../types";
+import { createForgetSender } from "./forget";
 import { fitPacket } from "./pack";
 import { readQueue, trimQueue, writeQueue } from "./queue";
-import { ingestUrl, isControl, outcomeOf, post, quietHoursOf, readAnswer } from "./send";
+import {
+  ingestUrl,
+  isControl,
+  longestPause,
+  outcomeOf,
+  post,
+  quietHoursOf,
+  readAnswer
+} from "./send";
 
 /**
  * The transport module.
@@ -42,9 +51,6 @@ export type TransportApi = {
   /** Packets waiting on the phone. */
   queued(): number;
 };
-
-/** The longest pause after failed sends, in starts. */
-const longestPause = 8;
 
 /** The platforms of contract 01. */
 const platforms: ReadonlySet<string> = new Set<Platform>(["android", "ios", "web"]);
@@ -257,11 +263,16 @@ export function createTransportApi(
       quietFor(dayMs);
     } else if (outcome === "quiet") quietFor(quietHoursOf(text) * hourMs);
     else retry();
+    // A forget request that waited for this packet's answer goes next.
+    if (!state.sending) forgetSender.send();
   };
 
+  const forgetSender = createForgetSender(scope, guard, { devLog, after: () => send() });
+
   const send: TransportApi["send"] = () => {
+    if (state.sending || forgetSender.send()) return;
     const entry = state.queue[0];
-    if (!network.open || network.held || state.sending || entry === undefined || devLog()) return;
+    if (!network.open || network.held || entry === undefined || devLog()) return;
     const now = seams.now();
     if (now < network.quietUntil) return;
     const day = dayOf(now);

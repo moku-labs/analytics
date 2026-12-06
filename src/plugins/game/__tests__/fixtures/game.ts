@@ -92,11 +92,14 @@ export const startingPlayer: TestPlayer = {
 };
 
 /** The events of the plugin a listener of the game heard, in order. */
-export type Heard = { name: "analytics:time" | "analytics:receipt"; payload: unknown }[];
+export type Heard = {
+  name: "analytics:time" | "analytics:receipt" | "analytics:forgotten";
+  payload: unknown;
+}[];
 
 /**
- * A plugin of the game that listens to both events of the analytics plugin, as the game's purchases
- * plugin and its clock would.
+ * A plugin of the game that listens to the three events of the analytics plugin, as the game's
+ * purchases plugin, its clock and its settings screen would.
  *
  * @param heard - Where it writes what it hears.
  * @returns The plugin.
@@ -110,6 +113,9 @@ const listenerOf = (heard: Heard) =>
       },
       "analytics:receipt": payload => {
         heard.push({ name: "analytics:receipt", payload });
+      },
+      "analytics:forgotten": payload => {
+        heard.push({ name: "analytics:forgotten", payload });
       }
     })
   });

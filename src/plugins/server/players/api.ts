@@ -8,7 +8,7 @@
 import { rowsOf } from "../projects/api";
 import { whereOf } from "../read/cells";
 import { isSmall, none } from "../read/suppress";
-import { addDeleteRows } from "../retention/api";
+import { addDeleteRows, playerDaysKept } from "../retention/api";
 import { dropPlayer, type IdRange, packetsOf, playerCallIds, playerPackets } from "../store/api";
 import type {
   IssuePair,
@@ -131,14 +131,18 @@ type StoredRange = IdRange & { day: string; open: number };
 type StoredDay = { day: string; version: string; crashed: number; paid: number };
 
 /**
- * The statements that read a player: the row, the held days, the id ranges of those days.
+ * The statements that read a player: the row, the held days, the id ranges of those days, whether
+ * a deletion asked by the game is running for the id (a `forget` row), and the open day (the
+ * newest of `days`) with its first id.
  *
  * @param database - The game database.
  * @param id - The exact player id.
- * @returns The three statements.
+ * @returns The five statements.
  */
 function readStatements(database: D1Database, id: string): D1PreparedStatement[] {
   return [
+    database.prepare("SELECT 1 AS pending FROM forget WHERE player = ?").bind(id),
+    database.prepare("SELECT day, first_id AS first FROM days ORDER BY day DESC LIMIT 1"),
     database
       .prepare(
         "SELECT first_day, last_month, version, platform, country FROM players WHERE player = ?"
@@ -167,28 +171,42 @@ function readStatements(database: D1Database, id: string): D1PreparedStatement[]
 type DayRange = IdRange & { day: string; open: boolean };
 
 /** What the read of a player gives. */
-type Found = { player: PlayerRow; days: PlayerDay[]; ranges: DayRange[] };
+type Found = {
+  /** The `players` row, absent once a deletion asked by the game took it. */
+  player: PlayerRow | undefined;
+  /** Whether a `forget` row exists for the id. */
+  forgotten: boolean;
+  /** The newest day of `days` and its first id, absent without a day. */
+  open: { day: string; first: number } | undefined;
+  days: PlayerDay[];
+  ranges: DayRange[];
+};
 
 /**
- * The player row, the held days and the id ranges of those days, or `undefined` without a
- * `players` row.
+ * The player row, the held days and the id ranges of those days, or `undefined` for an id with
+ * neither a `players` row nor a `forget` row.
  *
  * @param database - The game database.
  * @param id - The exact player id.
  * @returns What is held.
  */
 async function foundOf(database: D1Database, id: string): Promise<Found | undefined> {
-  const [players, days, ranges] = await database.batch(readStatements(database, id));
+  const [pending, newest, players, days, ranges] = await database.batch(
+    readStatements(database, id)
+  );
   const [row] = rowsOf<StoredPlayer>(players);
-  if (!row) return;
+  const forgotten = rowsOf(pending).length > 0;
+  if (!row && !forgotten) return;
   return {
-    player: {
+    player: row && {
       firstDay: row.first_day,
       lastMonth: row.last_month,
       version: row.version,
       platform: row.platform,
       country: row.country
     },
+    forgotten,
+    open: rowsOf<{ day: string; first: number }>(newest)[0],
     days: rowsOf<StoredDay>(days).map(day => ({
       day: day.day,
       version: day.version,
@@ -209,7 +227,21 @@ async function foundOf(database: D1Database, id: string): Promise<Found | undefi
 }
 
 /**
- * `players.get`: the row and the held days, or `undefined` for an id with no `players` row.
+ * What `players.get` and `players.export` may show: the row and its read, or `undefined` for an id
+ * with no `players` row or with a deletion asked by the game running (also when a late packet has
+ * made its `players` row again, delta spec A3).
+ *
+ * @param found - What is held.
+ * @returns The row and what is held.
+ */
+function shown(found: Found | undefined): (Found & { player: PlayerRow }) | undefined {
+  if (!found?.player || found.forgotten) return;
+  return { ...found, player: found.player };
+}
+
+/**
+ * `players.get`: the row and the held days, or `undefined` for an id with no `players` row or a
+ * `forget` row.
  *
  * @param database - The game database.
  * @param id - The exact player id.
@@ -218,7 +250,7 @@ async function foundOf(database: D1Database, id: string): Promise<Found | undefi
  * await getPlayer(database, "Qm3x0c1bq7yJfT2aV9dKzA"); // { firstDay: "2026-11-02", lastMonth: "2026-12", …, days: [ … ] }
  */
 export async function getPlayer(database: D1Database, id: string): Promise<PlayerView | undefined> {
-  const found = await foundOf(database, id);
+  const found = shown(await foundOf(database, id));
   return found ? { ...found.player, days: found.days } : undefined;
 }
 
@@ -283,7 +315,7 @@ export async function exportPlayer(
   id: string,
   cursor?: string
 ): Promise<PlayerExport | "bad-cursor" | undefined> {
-  const found = await foundOf(database, id);
+  const found = shown(await foundOf(database, id));
   if (!found) return;
   const walk = walkOf(found.ranges, cursor);
   if (!walk) return "bad-cursor";
@@ -300,7 +332,7 @@ export async function exportPlayer(
 }
 
 /** What one statement of a delete call removes, for the counts of the answer. */
-type Kind = "packets" | "quarantine" | "days" | "player" | "pairs";
+type Kind = "packets" | "quarantine" | "days" | "player" | "pairs" | "forget";
 
 /**
  * The statements of a delete call, each with what it removes: for each walked range the packets
@@ -326,28 +358,71 @@ function deleteSteps(
   const dropDay = (day: string) =>
     database.prepare("DELETE FROM player_days WHERE day = ? AND player = ?").bind(day, id);
   const steps: { kind: Kind; statement: D1PreparedStatement }[] = [];
+  let openWalked = false;
   for (const range of walk.ranges) {
     const whole = found.ranges.find(held => held.day === range.day);
     const reaches = whole !== undefined && range.to === whole.to;
     const open = walk.last && range.open && reaches;
+    openWalked ||= open;
     const { empty, drop } = dropPlayer(database, id, open ? { from: range.from } : range);
     steps.push(
       { kind: "packets", statement: empty },
       { kind: "packets", statement: drop },
-      ...(reaches ? [{ kind: "days" as const, statement: dropDay(range.day) }] : [])
+      ...(reaches && !open ? [{ kind: "days" as const, statement: dropDay(range.day) }] : [])
     );
   }
   if (!walk.last) return steps;
+  return [...steps, ...lastSteps(database, id, found, openWalked)];
+}
+
+/**
+ * The statements only the last delete call runs. The open day (the newest of `days`) keeps the
+ * rule of delta spec A3 whether or not the player had a row on it: its packets of the id with no
+ * upper bound, in the batch that deletes the `player_days` rows of that day and of any later day
+ * (a newer day may open between the reads and the batch). Then the quarantine rows that hold the
+ * id, the `player_days` rows of the older days with no packet range, the `players` row and the
+ * issue pairs.
+ *
+ * @param database - The game database.
+ * @param id - The exact player id.
+ * @param found - What is held.
+ * @param openWalked - Whether the walk already deleted the open day without an upper bound.
+ * @returns The statements.
+ */
+function lastSteps(
+  database: D1Database,
+  id: string,
+  found: Found,
+  openWalked: boolean
+): { kind: Kind; statement: D1PreparedStatement }[] {
+  const steps: { kind: Kind; statement: D1PreparedStatement }[] = [];
+  const open = found.open;
+  if (open && !openWalked) {
+    const { empty, drop } = dropPlayer(database, id, { from: open.first });
+    steps.push({ kind: "packets", statement: empty }, { kind: "packets", statement: drop });
+  }
+  if (open) {
+    steps.push({
+      kind: "days",
+      statement: database
+        .prepare("DELETE FROM player_days WHERE day >= ? AND player = ?")
+        .bind(open.day, id)
+    });
+  }
   const ranged = new Set(found.ranges.map(range => range.day));
+  const older = found.days.filter(held => !ranged.has(held.day) && held.day < (open?.day ?? ""));
   return [
     ...steps,
     {
       kind: "quarantine",
       statement: database.prepare("DELETE FROM quarantine WHERE instr(body, ?) > 0").bind(id)
     },
-    ...found.days
-      .filter(held => !ranged.has(held.day))
-      .map(held => ({ kind: "days" as const, statement: dropDay(held.day) })),
+    ...older.map(held => ({
+      kind: "days" as const,
+      statement: database
+        .prepare("DELETE FROM player_days WHERE day = ? AND player = ?")
+        .bind(held.day, id)
+    })),
     {
       kind: "player",
       statement: database.prepare("DELETE FROM players WHERE player = ?").bind(id)
@@ -366,12 +441,17 @@ function deleteSteps(
  * reads goes with the row). The last call also deletes the quarantine rows that hold the id, the
  * `players` row and the issue pairs. The newest packet row of the table is emptied, not deleted
  * (delta spec A3). Aggregated metrics stay. The rows the batch wrote are added to `deletes.rows` of
- * the day. `undefined` without a `players` row; `"bad-cursor"` for a cursor that is not an id.
+ * the day; the allowance of the sweep does not hold an admin act back. An id exists when it has a
+ * `players` row or a `forget` row; a `forget` row is never deleted here, and for a game that keeps
+ * packets longer than `player_days` (`hotDays` above 32) the last call inserts one (not counted in
+ * `deletes.requests`), so the sweep removes what this walk cannot prove gone. `undefined` for an
+ * unknown id; `"bad-cursor"` for a cursor that is not an id.
  *
  * @param database - The game database.
  * @param id - The exact player id.
  * @param today - Server UTC day, for `deletes.rows`.
  * @param cursor - Where this call starts.
+ * @param hotDays - The project's `hotDays`.
  * @returns What this call deleted.
  * @example
  * await deletePlayer(database, "Qm3x0c1bq7yJfT2aV9dKzA", "2026-12-05"); // { deleted: { packets: 41, quarantine: 0, days: 3, player: 1 }, more: false }
@@ -380,22 +460,31 @@ export async function deletePlayer(
   database: D1Database,
   id: string,
   today: string,
-  cursor?: string
+  cursor?: string,
+  hotDays = 0
 ): Promise<PlayerDeletion | "bad-cursor" | undefined> {
   const found = await foundOf(database, id);
   if (!found) return;
   const walk = walkOf(found.ranges, cursor);
   if (!walk) return "bad-cursor";
-  const steps = deleteSteps(database, id, found, {
-    ranges: walk.ranges,
-    last: walk.next === undefined
-  });
+  const last = walk.next === undefined;
+  const steps = deleteSteps(database, id, found, { ranges: walk.ranges, last });
+  if (last && hotDays > playerDaysKept) {
+    steps.push({
+      kind: "forget",
+      statement: database
+        .prepare("INSERT OR IGNORE INTO forget (player, day, pass) VALUES (?, ?, 0)")
+        .bind(id, today)
+    });
+  }
   const results = await database.batch(steps.map(step => step.statement));
   const written = results.reduce((sum, result) => sum + result.meta.rows_written, 0);
   if (written > 0) await addDeleteRows(database, today, written).run();
   const deleted = { packets: 0, quarantine: 0, days: 0, player: 0 };
   for (const [index, step] of steps.entries()) {
-    if (step.kind !== "pairs") deleted[step.kind] += results[index]?.meta.changes ?? 0;
+    if (step.kind !== "pairs" && step.kind !== "forget") {
+      deleted[step.kind] += results[index]?.meta.changes ?? 0;
+    }
   }
   if (walk.next === undefined) return { deleted, more: false };
   return { deleted, more: true, cursor: String(walk.next) };

@@ -244,6 +244,15 @@ CREATE TABLE IF NOT EXISTS player_days (
   PRIMARY KEY (day, player)
 ) WITHOUT ROWID;
 
+-- One row per deletion asked by the game that is not finished (delta spec A2): `day` is the UTC day
+-- the request was taken, `pass` is 0 (waiting), 1 (in the running pass) or 2 (put back because a
+-- packet of the id landed meanwhile). An ending batch of its pass deletes it.
+CREATE TABLE IF NOT EXISTS forget (
+  player TEXT PRIMARY KEY,
+  day TEXT NOT NULL,
+  pass INTEGER NOT NULL
+) WITHOUT ROWID;
+
 -- Players of an install week seen on a funnel step (spec 04), and its scratch table.
 CREATE TABLE IF NOT EXISTS funnel_players (
   week TEXT NOT NULL,

@@ -166,6 +166,7 @@ const cases: Case[] = [
       expect(keysOf(body as object)).toEqual([
         "approximate",
         "clock",
+        "deletes",
         "dropped",
         "packets",
         "quarantine",

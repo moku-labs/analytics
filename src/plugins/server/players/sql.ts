@@ -49,6 +49,18 @@ export const gate =
   "EXISTS (SELECT 1 FROM packets WHERE packet = ? AND received_at = ? AND player = ?)";
 
 /**
+ * The day a packet is stored under (delta spec A3, "The rule everything rests on"): the handler's
+ * clock day, or the newest day of `days` when that is later. A packet read on day D that commits
+ * after the first packet of D+1 is stored on D+1, so the id range of a day holds every packet of it
+ * and a day that has a later day never gains one. One seek of `days` (its key), no written row.
+ * Bind the handler's day once in its place.
+ *
+ * @example
+ * database.prepare(`INSERT INTO player_days (day, …) SELECT ${storedDay}, …`).bind(facts.day, …);
+ */
+export const storedDay = "MAX(?, COALESCE((SELECT MAX(day) FROM days), ''))";
+
+/**
  * The values of the gate.
  *
  * @param facts - The packet's player facts.
@@ -75,7 +87,7 @@ function flagStatement(
 ): D1PreparedStatement {
   return database
     .prepare(
-      `UPDATE player_days SET ${flag} = 1 WHERE day = ? AND player = ? AND ${flag} = 0 AND ${gate}`
+      `UPDATE player_days SET ${flag} = 1 WHERE day = ${storedDay} AND player = ? AND ${flag} = 0 AND ${gate}`
     )
     .bind(facts.day, facts.player, ...gateOf(facts));
 }
@@ -118,7 +130,9 @@ export function pairStatements(
 
 /**
  * The player statements of one accepted packet, in batch order: insert the player, move its last
- * month, insert its day, then set `crashed` and `paid` when the flags say so.
+ * month, insert its day, then set `crashed` and `paid` when the flags say so. The player's own
+ * facts (`first_day`, `first_week`, `last_month`) keep the handler's day; the `player_days` row and
+ * its flags take the stored day (`storedDay`), the row of the packet's own batch.
  *
  * @param database - The game database of the request.
  * @param facts - The packet's player facts.
@@ -139,7 +153,7 @@ export function playerStatements(database: D1Database, facts: PlayerFacts): D1Pr
       .bind(month, player, month, ...gateOf(facts)),
     database
       .prepare(
-        `INSERT OR IGNORE INTO player_days (day, player, version, platform, country, sample) SELECT ?, ?, ?, ?, ?, ? WHERE ${gate}`
+        `INSERT OR IGNORE INTO player_days (day, player, version, platform, country, sample) SELECT ${storedDay}, ?, ?, ?, ?, ? WHERE ${gate}`
       )
       .bind(day, player, version, platform, country, sample, ...gateOf(facts))
   ];

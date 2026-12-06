@@ -176,6 +176,7 @@ describe("read", { timeout: 30_000 }, () => {
       receipts: { valid: 2, duplicate: 0, invalid: 0, unverified: 1 },
       clock: { server: 12, counter: 0, device: 1 },
       retention: { lastRun: "2026-12-05", deletedPackets: 0 },
+      deletes: { pending: 0, overdue: 0, requests: 0, rows: 0, read: 0 },
       approximate: ["duplicate", "quarantined", "counted"]
     });
   });

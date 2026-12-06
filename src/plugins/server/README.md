@@ -6,8 +6,8 @@ metric tables on a schedule, groups errors into issues, signs the server time, c
 receipts, and gives the console data through a read API with roles and an audit log. It emits no
 events and has no `onStart` or `onStop`: bindings arrive with each call as `env`.
 
-**Status: built through stage 7**, except the Google receipt check (see "Receipts"). The forget
-endpoint and its cron come with stage 8 (see the change's `stages.md`).
+**Status: built through stage 8**, except the Google receipt check (see "Receipts"). Stage 8 adds
+the forget endpoint and its 5-minute cron (see "Forget").
 
 ## Wiring
 
@@ -25,7 +25,8 @@ export const server = createApp({
 });
 ```
 
-`crons` are the strings of the two scheduled runs, for the deploy triggers.
+`crons` are the strings of the three scheduled runs (hourly, daily, forget every 5 minutes), for
+the deploy triggers.
 
 Source maps need `storagePlugin` of `@moku-labs/worker` with an R2 bucket, and `analytics.bucket`
 set to its key (for example `storage: { maps: { name: "maps", binding: "MAPS" } }` and
@@ -49,6 +50,7 @@ unmapped, by type and message.
 | `issues/` | grouping errors into issues | 5 |
 | `sourcemaps/` | the upload and the lookup-file reader | 5 |
 | `receipts/` | the receipt check, the Apple check, the Google check | 7 |
+| `forget/` | a game's request to delete its player's data, and the sweep | 8 |
 
 ## Receipts
 
@@ -68,4 +70,27 @@ Root CA - G3. It does not read the certificates' dates and does not compare the 
 product of the transaction. `google.ts` is not built: the check needs the application's package
 name, which no spec names, so every Google proof is `unverified`.
 
-The specification is `.planning/specs/02-server.md` as changed by `.planning/specs/04-players.md`.
+## Forget
+
+`POST /v1/forget/{project}?sig=…` with `{ v: 1, player }`. The layers are those of a packet (`413`,
+`404`, `401` also for a retired key, `429`, `400`), then the day's request cap (a third of a tenth of
+the budget, in `deletes.requests`). An id the server holds (a `players` row, or a `player_days` row
+on one of the 33 days) gets a `forget` row and loses its `players` row in one batch, and the answer
+is `{ taken: true }`; an unknown id writes nothing and gets the same answer. A game whose `hotDays`
+is above 32 takes every id. A packet whose every record was quarantined leaves no `players` row,
+so its id is unknown here.
+
+The sweep runs from the request's `waitUntil` and from the 5-minute cron: a cursor row
+(`cursors.name = 'forget'`) moves idle, listing, walking (50 000 packet ids a step), ending (50 ids
+a slice), and every step changes the cursor by compare-and-set, so two invocations never repeat a
+deletion. An invocation stops at 20 s, at 50 D1 calls, at `limits.forgetRead` rows read in
+`deletes.read`, or at a tenth of the budget in `deletes.rows` while no request is 7 days old. An id
+whose packet landed on a day the pass did not walk is put back for the next pass, one hour later.
+`players.get` and `players.export` of an id with a `forget` row answer `404`; `quality.summary`
+carries `deletes`.
+
+Ingest stores a packet on the newest stored day when the clock is behind it, so the days of
+`packets` never go back (the sweep walks them in order).
+
+The specification is `.planning/specs/02-server.md` as changed by `.planning/specs/04-players.md`
+and the change's `delta-spec-forget.md`.

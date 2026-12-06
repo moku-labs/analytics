@@ -260,8 +260,11 @@ function dropWhere(
 ): Drop {
   return {
     empty: emptyNewest(database, where, values),
+    // `<>`, not `<`: a second upper bound on the id would let SQLite range-scan from the lower
+    // bound to the end of the table instead of to the bound of `where` (measured: a walking step
+    // read every packet after its range).
     drop: database
-      .prepare(`DELETE FROM packets WHERE id < (SELECT MAX(id) FROM packets) AND ${where}`)
+      .prepare(`DELETE FROM packets WHERE id <> (SELECT MAX(id) FROM packets) AND ${where}`)
       .bind(...values)
   };
 }
@@ -290,6 +293,41 @@ export function dropPlayer(
   return range.to === undefined
     ? dropWhere(database, "id >= ? AND player = ?", [range.from, player])
     : dropWhere(database, "id >= ? AND id < ? AND player = ?", [range.from, range.to, player]);
+}
+
+/**
+ * `store.dropForgotten` (delta spec A3): the statements that delete, inside one id range, the
+ * packets of the ids being forgotten: those of the running pass (`forget.pass = 1`), or the ids of
+ * one ending slice. Without `to` the range has no upper bound (the ending batch of an open day). Both
+ * statements carry the cursor gate, so a walker whose view is stale deletes nothing; the newest row
+ * of the table is emptied, not deleted.
+ *
+ * @param database - The game database.
+ * @param range - The ids to walk; `to` absent means no upper bound.
+ * @param range.from - The first id inside.
+ * @param range.to - The first id past it, if bounded.
+ * @param gate - The cursor gate's SQL and the cursor value the step read.
+ * @param gate.sql - The gate, with one `?`.
+ * @param gate.was - The value it compares.
+ * @param slice - The ids of an ending slice; absent means every id of the running pass.
+ * @returns The statements; run `empty` before `drop`.
+ * @example
+ * const { empty, drop } = dropForgotten(database, { from: 41_201, to: 91_201 }, { sql: cursorGate, was });
+ */
+export function dropForgotten(
+  database: D1Database,
+  range: { from: number; to?: number },
+  gate: { sql: string; was: string },
+  slice?: readonly string[]
+): Drop {
+  const ids = slice ? slice.map(() => "?").join(", ") : "SELECT player FROM forget WHERE pass = 1";
+  const bounded = range.to === undefined ? "" : " AND id < ?";
+  return dropWhere(database, `id >= ?${bounded} AND player IN (${ids}) AND ${gate.sql}`, [
+    range.from,
+    ...(range.to === undefined ? [] : [range.to]),
+    ...(slice ?? []),
+    gate.was
+  ]);
 }
 
 /**

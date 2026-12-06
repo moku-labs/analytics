@@ -1,10 +1,19 @@
 /**
  * @file The one `batch()` of an accepted packet (spec 02 ingest step 7, spec 04): the packet row,
  * the day's first id, the player statements, the pending counters, and the read of the day's
- * count. Every statement is `INSERT OR IGNORE` or gated, so a repeat writes no row.
+ * count. Every statement is `INSERT OR IGNORE` or gated, so a repeat writes no row. Each statement
+ * that keys a row of `packets`, `days` or `player_days` by the day uses the stored day
+ * (`storedDay`, delta spec A3), which never goes back.
  */
 import type { CheckResult } from "../../../protocol";
-import { gate, gateOf, type PlayerFacts, pairStatements, playerStatements } from "../players/sql";
+import {
+  gate,
+  gateOf,
+  type PlayerFacts,
+  pairStatements,
+  playerStatements,
+  storedDay
+} from "../players/sql";
 import { storeColumn } from "../store/api";
 import { pendingStatement } from "./pending";
 
@@ -39,7 +48,7 @@ function packetStatement(database: D1Database, input: PacketInput): D1PreparedSt
   const { packet, from, session } = clean.packet;
   return database
     .prepare(
-      "INSERT OR IGNORE INTO packets (packet, day, received_at, schema, version, build, platform, os, device, ram_gb, locale, country, player, install_week, sample, session, records, dropped, facts, errors, steps, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT first_week FROM players WHERE player = ?), ?), ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?)"
+      `INSERT OR IGNORE INTO packets (packet, day, received_at, schema, version, build, platform, os, device, ram_gb, locale, country, player, install_week, sample, session, records, dropped, facts, errors, steps, body) VALUES (?, ${storedDay}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT first_week FROM players WHERE player = ?), ?), ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?)`
     )
     .bind(
       packet,
@@ -85,7 +94,7 @@ export function packetStatements(database: D1Database, input: PacketInput): D1Pr
     packetStatement(database, input),
     database
       .prepare(
-        "INSERT OR IGNORE INTO days (day, first_id) SELECT ?, last_insert_rowid() WHERE changes() > 0"
+        `INSERT OR IGNORE INTO days (day, first_id) SELECT ${storedDay}, last_insert_rowid() WHERE changes() > 0`
       )
       .bind(facts.day),
     ...playerStatements(database, facts),
@@ -97,7 +106,7 @@ export function packetStatements(database: D1Database, input: PacketInput): D1Pr
     ...(pending ? [pendingStatement(database, pending, gate, gateOf(facts))] : []),
     database
       .prepare(
-        "SELECT (SELECT first_id FROM days WHERE day = ?) AS first, (SELECT MAX(id) FROM packets) AS last"
+        `SELECT (SELECT first_id FROM days WHERE day = ${storedDay}) AS first, (SELECT MAX(id) FROM packets) AS last`
       )
       .bind(facts.day)
   ];

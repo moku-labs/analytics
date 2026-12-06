@@ -1,12 +1,12 @@
 /**
  * @file game plugin — the plugin's keys on the phone (`player`, `last`, `trail`, `queue`,
- * `control`), read and written through `seams.storage`. A storage that throws or answers garbage
+ * `control`, `forget`), read and written through `seams.storage`. A storage that throws or answers garbage
  * only loses what it held: a read gives `undefined`, a failed write is counted in `dropped`.
  */
 import type { Scope } from "./types";
 
 /** The keys the plugin keeps, all under the prefix `moku.analytics.`. */
-export type StoreKey = "player" | "last" | "trail" | "queue" | "control";
+export type StoreKey = "player" | "last" | "trail" | "queue" | "control" | "forget";
 
 /**
  * Reads one key as JSON. Storage that throws, a missing key and text that is not JSON all give

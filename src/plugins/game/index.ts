@@ -1,6 +1,6 @@
 /**
- * Very Complex tier: the analytics collector of a game. Emits `analytics:time` and
- * `analytics:receipt`.
+ * Very Complex tier: the analytics collector of a game. Emits `analytics:time`,
+ * `analytics:receipt` and `analytics:forgotten`.
  *
  * @see README.md
  */
@@ -17,7 +17,7 @@ import { createApi } from "./api-root";
 import { createHooks, start, stop } from "./lifecycle";
 import { defaultTransport, realSeams } from "./seams";
 import { createState } from "./state";
-import type { Config, ReceiptEvent, TimeEvent } from "./types";
+import type { Config, ForgottenEvent, ReceiptEvent, TimeEvent } from "./types";
 
 const defaultConfig: Config = {
   project: "",
@@ -34,8 +34,9 @@ const defaultConfig: Config = {
 
 /**
  * The analytics plugin for a game on `@moku-labs/game`: telemetry, errors, sessions, logs, the
- * verified server time and purchase-receipt checks. No method throws, none waits on the network.
- * Emits `analytics:time` and `analytics:receipt`.
+ * verified server time, purchase-receipt checks and the deletion of the player's data. No method
+ * throws, none waits on the network. Emits `analytics:time`, `analytics:receipt` and
+ * `analytics:forgotten`.
  *
  * @see README.md
  * @example
@@ -48,7 +49,10 @@ export const analyticsPlugin = createPlugin("analytics", {
   createState,
   events: (register: RegisterFunction) => ({
     "analytics:time": register<TimeEvent>("A verified time sample or a change of the time source."),
-    "analytics:receipt": register<ReceiptEvent>("The server's verdict on a store purchase.")
+    "analytics:receipt": register<ReceiptEvent>("The server's verdict on a store purchase."),
+    "analytics:forgotten": register<ForgottenEvent>(
+      "How a request to delete the player's data ended."
+    )
   }),
   api: ctx => createApi(ctx),
   hooks: createHooks,

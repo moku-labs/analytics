@@ -1,8 +1,10 @@
 /**
- * @file Composes the module factories into the `Api` of the server plugin: ingest, time, the
- * scheduled runs with the issues, the source-map upload, receipts, the read API and the audit log.
+ * @file Composes the module factories into the `Api` of the server plugin: ingest, forget, time,
+ * the scheduled runs with the issues, the source-map upload, receipts, the read API and the audit
+ * log.
  */
 import { createAuditApi } from "./audit/api";
+import { createForgetApi } from "./forget/api";
 import { createIngestApi } from "./ingest/api";
 import { createIssuesApi } from "./issues/api";
 import { createProjectsApi } from "./projects/api";
@@ -33,6 +35,7 @@ export function createApi(ctx: ServerContext): Api {
   const issues = createIssuesApi(projects, sourcemaps);
   return {
     ingest: createIngestApi(ctx, { projects, time }),
+    forget: createForgetApi(ctx, projects),
     time: { answer: time.answer },
     rollup: createRollupApi(ctx, { projects, retention, issues }),
     sourcemaps: { put: sourcemaps.put },
