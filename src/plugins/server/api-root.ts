@@ -1,14 +1,14 @@
 /**
  * @file Composes the module factories into the `Api` of the server plugin. Built: ingest, time,
- * the scheduled runs with the issues, the source-map upload, `audit.record` and the read methods
- * of build stage 4 (`metrics.query`, `sessions.health`, `quality.summary`); every other method
- * throws "not implemented" until its stage.
+ * the scheduled runs with the issues, the source-map upload, the read API and the audit log;
+ * `receipts.check` (stage 7) throws "not implemented".
  */
 import { createAuditApi } from "./audit/api";
 import { createIngestApi } from "./ingest/api";
 import { createIssuesApi } from "./issues/api";
 import { createProjectsApi } from "./projects/api";
 import { createReadApi } from "./read/api";
+import { auditList } from "./read/audit";
 import { createRetentionApi } from "./retention/api";
 import { createRollupApi } from "./rollup/api";
 import { createSourcemapsApi } from "./sourcemaps/api";
@@ -35,7 +35,8 @@ export function createApi(ctx: ServerContext): Api {
   const projects = createProjectsApi(ctx);
   const time = createTimeApi(ctx, projects);
   const audit = createAuditApi(ctx, projects);
-  const read = createReadApi(ctx, { projects, audit });
+  const modules = { projects, audit };
+  const read = createReadApi(ctx, modules);
   const sourcemaps = createSourcemapsApi(ctx, projects);
   const retention = createRetentionApi(ctx, projects);
   const issues = createIssuesApi(projects, sourcemaps);
@@ -45,24 +46,7 @@ export function createApi(ctx: ServerContext): Api {
     rollup: createRollupApi(ctx, { projects, retention, issues }),
     sourcemaps: { put: sourcemaps.put },
     receipts: { check: notBuilt },
-    read: {
-      projects: {
-        list: notBuilt,
-        get: notBuilt,
-        setControl: notBuilt,
-        setBudget: notBuilt,
-        setRetention: notBuilt,
-        rotateKey: notBuilt,
-        retireKey: notBuilt,
-        registerSchema: notBuilt
-      },
-      metrics: read.metrics,
-      sessions: read.sessions,
-      quality: { summary: read.quality.summary, quarantine: notBuilt },
-      issues: { list: notBuilt, get: notBuilt, setStatus: notBuilt },
-      records: { search: notBuilt, session: notBuilt },
-      players: { unique: notBuilt, get: notBuilt, export: notBuilt, delete: notBuilt }
-    },
-    audit
+    read,
+    audit: { ...audit, list: auditList(ctx, modules) }
   };
 }

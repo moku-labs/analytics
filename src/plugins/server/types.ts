@@ -269,16 +269,16 @@ export type AuditActor = {
 
 /**
  * The answer of a read method: a value, or a refusal with its status. Read methods never throw.
- * The codes (contract 10 §11): `400` `bad-input` (or `range` for a range that is too long), `403`
- * `forbidden`, `404` `not-found`, `503` `stale` (the database refused the read) or
- * `not-configured`.
+ * The codes (contract 10 §11): `400` `bad-input` (or `range` for a range that is too long, `schema`
+ * with the `problems` of a schema `registerSchema` refuses), `403` `forbidden`, `404` `not-found`,
+ * `503` `stale` (the database refused the read) or `not-configured`.
  *
  * @example
  * const refused: ReadResult<MetricsAnswer> = { ok: false, status: 403, error: "forbidden" };
  */
 export type ReadResult<T> =
   | { ok: true; value: T }
-  | { ok: false; status: 400 | 403 | 404 | 503; error: string };
+  | { ok: false; status: 400 | 403 | 404 | 503; error: string; problems?: string[] };
 
 /**
  * What one scheduled run did, per game.
@@ -409,14 +409,15 @@ export type TodayCard = {
 };
 
 /**
- * One game of `projects.list`; `card` is `null` past the invocation's query limit.
+ * One game of `projects.list`; `card` is `null` past the invocation's query limit and for a
+ * project the plugin's config does not name. A view names its own key `id` (contract 10 §11, D1).
  *
  * @example
- * const entry: ProjectEntry = { project: "mm7k2", name: "memory-missing", status: "active", card };
+ * const entry: ProjectEntry = { id: "mm7k2", name: "memory-missing", status: "active", card };
  */
 export type ProjectEntry = {
   /** The project id. */
-  project: string;
+  id: string;
   /** Slug. */
   name: string;
   /** Active or paused. */
@@ -426,14 +427,28 @@ export type ProjectEntry = {
 };
 
 /**
- * One project as `projects.get` returns it. `keys` only for admin.
+ * The collection settings as `projects.get` shows them: the project's own settings and `only`, the
+ * record families today's budget step keeps (`null` at every step but `errors-only`; contract 10
+ * §11, D2).
  *
  * @example
- * const view: ProjectView = { project: "mm7k2", name: "memory-missing", status: "active", schemas: ["1-0-0"], budget: { day: "2026-12-05", limit: 20_000, used: 3120, step: "full" }, control, retention, limits, rawDays: 30 };
+ * const control: ControlView = { collect: true, sample: 1, only: null, off: [] };
+ */
+export type ControlView = ProjectControl & {
+  /** The only families the step keeps, or `null`. */
+  only: string[] | null;
+};
+
+/**
+ * One project as `projects.get` returns it. `keys` only for admin. A view names its own key `id`
+ * (contract 10 §11, D1).
+ *
+ * @example
+ * const view: ProjectView = { id: "mm7k2", name: "memory-missing", status: "active", schemas: ["1-0-0"], budget: { day: "2026-12-05", limit: 20_000, used: 3120, step: "full" }, control, retention, limits, rawDays: 30 };
  */
 export type ProjectView = {
   /** The project id. */
-  project: string;
+  id: string;
   /** Slug. */
   name: string;
   /** Active or paused. */
@@ -443,7 +458,7 @@ export type ProjectView = {
   /** Today's budget and the step in force. */
   budget: { day: string; limit: number; used: number; step: BudgetStep };
   /** The collection settings. */
-  control: ProjectControl;
+  control: ControlView;
   /** The retention terms. */
   retention: ProjectRetention;
   /** The daily limits. */
@@ -456,12 +471,18 @@ export type ProjectView = {
 
 /**
  * A value of a metric row: a group key, a number, a hidden number, or `null`. No boolean
- * (contract 10 §11, N14).
+ * (contract 10 §11, N14). The `sums` of a `game.<name>` row is a field -> sum object, each sum
+ * `null` when the row is small (contract 0.6.2).
  *
  * @example
  * const value: CellValue = { value: null, suppressed: true };
  */
-export type CellValue = string | number | null | Suppressed;
+export type CellValue =
+  | string
+  | number
+  | null
+  | Suppressed
+  | Readonly<Record<string, number | null>>;
 
 /**
  * One row of `metrics.query`: `day`, the group keys of `by`, the metric's values, `sessions`
@@ -728,14 +749,14 @@ export type IssuesQuery = RangeInput & {
 };
 
 /**
- * One row of `issues.list`.
+ * One row of `issues.list`. A view names its own key `id` (contract 10 §11, D16).
  *
  * @example
- * const row: IssueRow = { issue: "i-41", type: "TypeError", message: "x is undefined", frame: "board.ts:88", mapped: true, firstDay: "2026-12-01", lastDay: "2026-12-05", firstVersion: "1.0.2", lastVersion: "1.0.3", sessions: 61, players: 40, playersCapped: false, status: "open", days: [{ day: "2026-12-05", count: 12 }] };
+ * const row: IssueRow = { id: "41", type: "TypeError", message: "x is undefined", frame: "board.ts:88", mapped: true, firstDay: "2026-12-01", lastDay: "2026-12-05", firstVersion: "1.0.2", lastVersion: "1.0.3", sessions: 61, players: 40, playersCapped: false, status: "open", days: [{ day: "2026-12-05", count: 12 }] };
  */
 export type IssueRow = {
-  /** Issue id. */
-  issue: string;
+  /** Issue id, the `{issue}` of `issues.get`. */
+  id: string;
   /** Error type. */
   type: string;
   /** Message. */
@@ -765,13 +786,28 @@ export type IssueRow = {
 };
 
 /**
- * One issue as `issues.get` returns it: the row, the phones, the screens, the source line, and one
- * sample with its trail when the packet is still held.
+ * A page of `issues.list`, with `estimated` when a day of the range had sampled packets (contract
+ * 10 §11, D14).
  *
  * @example
- * const view: IssueView = { ...row, file: "src/board.ts", line: 88, phones: [{ device: "SM-A266B", count: 9 }], screens: [{ screen: "board", count: 12 }] };
+ * const page: IssuePage = { estimated: false, rows: [], more: false };
+ */
+export type IssuePage = Page<IssueRow> & {
+  /** Sampled players were counted: `players` counts kept players only. */
+  estimated: boolean;
+};
+
+/**
+ * One issue as `issues.get` returns it: the row, the phones, the screens, the source line, and one
+ * sample with its trail when the packet is still held. `estimated` when a day the issue was seen
+ * on had sampled packets (contract 10 §11, D14).
+ *
+ * @example
+ * const view: IssueView = { ...row, estimated: false, file: "src/board.ts", line: 88, phones: [{ device: "SM-A266B", count: 9 }], screens: [{ screen: "board", count: 12 }] };
  */
 export type IssueView = IssueRow & {
+  /** Sampled players were counted: `players` counts kept players only. */
+  estimated: boolean;
   /** Source file after the map. */
   file?: string;
   /** Source line after the map. */
@@ -817,8 +853,8 @@ export type RecordsQuery = RangeInput & {
   filters?: Filters;
   /** Record name. */
   name?: string;
-  /** Lowest severity, warn and above. */
-  sev?: Severity;
+  /** Lowest severity: `warn` or `error` (contract 10 §11, D19). */
+  sev?: Extract<Severity, "warn" | "error">;
   /** The part of the game that wrote it. */
   by?: string;
   /** Phone model. */
@@ -828,10 +864,11 @@ export type RecordsQuery = RangeInput & {
 };
 
 /**
- * One row of `records.search`.
+ * One row of `records.search`. A packet is referenced by its string packet id (contract 10 §11,
+ * D17, D18).
  *
  * @example
- * const row: RecordRow = { day: "2026-12-05", version: "1.0.3", device: "SM-A266B", session: "s-91c2", packet: 41_230, record };
+ * const row: RecordRow = { day: "2026-12-05", version: "1.0.3", device: "SM-A266B", session: "s-91c2", packet: "p-7f3a", record };
  */
 export type RecordRow = {
   /** UTC day. */
@@ -842,8 +879,8 @@ export type RecordRow = {
   device: string | null;
   /** Session id. */
   session: string;
-  /** Row id of the packet. */
-  packet: number;
+  /** The packet's own id, the `{packet}` of `records.session`. */
+  packet: string;
   /** The record. */
   record: PacketRecord;
 };
@@ -863,11 +900,11 @@ export type StoredPacket = Omit<Packet, "player"> & {
  * The input of `records.session`.
  *
  * @example
- * const input: PacketInput = { project: "mm7k2", packet: 41_230 };
+ * const input: PacketInput = { project: "mm7k2", packet: "p-7f3a" };
  */
 export type PacketInput = ProjectInput & {
-  /** Row id of the packet. */
-  packet: number;
+  /** The packet's own id. */
+  packet: string;
 };
 
 /**
@@ -912,15 +949,26 @@ export type UniqueAnswer = {
 };
 
 /**
- * The input of a method that names one player by the exact id, in a `POST` body.
+ * The input of `players.get`: one player by the exact id, in a `POST` body; no cursor (contract 10
+ * §11, D23).
  *
  * @example
- * const input: PlayerInput = { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" };
+ * const input: PlayerIdInput = { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" };
  */
-export type PlayerInput = ProjectInput & {
+export type PlayerIdInput = ProjectInput & {
   /** The exact player id. */
   id: string;
-  /** The cursor of the next call, for `export` and `delete`. */
+};
+
+/**
+ * The input of `players.export` and `players.delete`: one player by the exact id, in a `POST`
+ * body, and the cursor of the next call.
+ *
+ * @example
+ * const input: PlayerInput = { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA", cursor: "50001" };
+ */
+export type PlayerInput = PlayerIdInput & {
+  /** The cursor of the next call. */
   cursor?: string;
 };
 
@@ -972,10 +1020,24 @@ export type PlayerView = PlayerRow & {
 };
 
 /**
- * One call of `players.export`: what is still held, 50 000 packet ids a call.
+ * One issue-player pair of a player: the raw fingerprint and the month it was written.
  *
  * @example
- * const part: PlayerExport = { player, days: [], packets: [], more: false };
+ * const pair: IssuePair = { raw: "9f2c41aa…", month: "2026-12" };
+ */
+export type IssuePair = {
+  /** The raw fingerprint of the error. */
+  raw: string;
+  /** `YYYY-MM` of the packet that wrote the pair. */
+  month: string;
+};
+
+/**
+ * One call of `players.export`: what is still held, 50 000 packet ids a call. The issue pairs come
+ * on the last call only, `[]` before it (delta spec F).
+ *
+ * @example
+ * const part: PlayerExport = { player, days: [], packets: [], issues: [], more: false };
  */
 export type PlayerExport = {
   /** The player row. */
@@ -984,6 +1046,8 @@ export type PlayerExport = {
   days: PlayerDay[];
   /** The held packets of this call. */
   packets: StoredPacket[];
+  /** The player's issue pairs, on the last call; `[]` before it. */
+  issues: IssuePair[];
   /** Whether another call follows. */
   more: boolean;
   /** The cursor of the next call, when `more`. */
@@ -1278,7 +1342,7 @@ export type ReadProjectsApi = {
    * ```ts
    * // The console's start screen.
    * const games = await app.analytics.read.projects.list(env, { id: "anna@kitto.studio", role: "read" }, {});
-   * games; // { ok: true, value: [{ project: "mm7k2", name: "memory-missing", status: "active", card: { playersToday: 412, … } }] }
+   * games; // { ok: true, value: [{ id: "mm7k2", name: "memory-missing", status: "active", card: { playersToday: 412, … } }] }
    * ```
    */
   list(
@@ -1296,7 +1360,7 @@ export type ReadProjectsApi = {
    * @example
    * ```ts
    * const game = await app.analytics.read.projects.get(env, actor, { project: "mm7k2" });
-   * game; // { ok: true, value: { project: "mm7k2", budget: { step: "full", … }, rawDays: 30, … } }
+   * game; // { ok: true, value: { id: "mm7k2", budget: { step: "full", … }, control: { collect: true, sample: 1, only: null, off: [] }, rawDays: 30, … } }
    * ```
    */
   get(env: WorkerEnv, actor: Actor, input: ProjectInput): Promise<ReadResult<ProjectView>>;
@@ -1379,7 +1443,7 @@ export type ReadProjectsApi = {
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
    * @param input - The project and the schema data.
-   * @returns The version stored, or `400` with the problems, `403`, `404`.
+   * @returns The version stored, or `400` `schema` with the `problems` of `schemaProblems`, `403`, `404`.
    * @example
    * ```ts
    * await app.analytics.read.projects.registerSchema(env, admin, { project: "mm7k2", data: schemaData(schema) });
@@ -1525,21 +1589,25 @@ export type ReadIssuesApi = {
    * @example
    * ```ts
    * const issues = await app.analytics.read.issues.list(env, actor, { project: "mm7k2", range: { from: "2026-12-01", to: "2026-12-05" }, sort: "sessions" });
-   * issues; // { ok: true, value: { rows: [{ issue: "i-41", type: "TypeError", sessions: 61, players: 40, … }], more: false } }
+   * issues; // { ok: true, value: { estimated: false, rows: [{ id: "41", type: "TypeError", sessions: 61, players: 40, playersCapped: false, … }], more: false } }
    * ```
    */
-  list(env: WorkerEnv, actor: Actor, input: IssuesQuery): Promise<ReadResult<Page<IssueRow>>>;
+  list(env: WorkerEnv, actor: Actor, input: IssuesQuery): Promise<ReadResult<IssuePage>>;
   /**
    * One issue with its phones, screens, source line and one sample with its trail. All roles.
+   * `players` counts the players of the issue's last 13 months up to 1 000; at 1 000
+   * `playersCapped` is `true` and the value means "at least". The sample carries no player id.
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
-   * @param input - The project and the issue.
-   * @returns The issue, or `403`, `404`, `503` `stale`.
+   * @param input - The project and the issue id (`id` of an `issues.list` row).
+   * @returns The issue, or `403`, `404` `not-found`, `503` `stale`.
    * @example
    * ```ts
-   * const issue = await app.analytics.read.issues.get(env, actor, { project: "mm7k2", issue: "i-41" });
-   * issue; // { ok: true, value: { issue: "i-41", file: "src/board.ts", line: 88, phones: [ … ], sample: { … } } }
+   * // The console opens one issue from the list: a crash on the board screen seen by 1 000 players and more.
+   * const issue = await app.analytics.read.issues.get(env, actor, { project: "mm7k2", issue: "1" });
+   * issue; // { ok: true, value: { id: "1", type: "TypeError", players: 1000, playersCapped: true, estimated: false,
+   * //   phones: [{ device: "SM-A266B", count: 1 }], screens: [{ screen: "board", count: 1 }], sample: { record: { name: "error.exception", … }, trail: [ … ] }, … } }
    * ```
    */
   get(env: WorkerEnv, actor: Actor, input: IssueInput): Promise<ReadResult<IssueView>>;
@@ -1588,11 +1656,11 @@ export type ReadRecordsApi = {
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
-   * @param input - The project and the packet's row id.
+   * @param input - The project and the packet's own id (`packet` of a `records.search` row).
    * @returns The packet, or `403`, `404`, `503` `stale`.
    * @example
    * ```ts
-   * const packet = await app.analytics.read.records.session(env, dev, { project: "mm7k2", packet: 41_230 });
+   * const packet = await app.analytics.read.records.session(env, dev, { project: "mm7k2", packet: "p-7f3a" });
    * packet; // { ok: true, value: { packet: "p-7f3a", session: { id: "s-91c2", sample: 1 }, records: [ … ], … } }
    * ```
    */
@@ -1638,7 +1706,7 @@ export type ReadPlayersApi = {
    * player; // { ok: true, value: { firstDay: "2026-11-02", lastMonth: "2026-12", days: [ … ], … } }
    * ```
    */
-  get(env: WorkerEnv, actor: Actor, input: PlayerInput): Promise<ReadResult<PlayerView>>;
+  get(env: WorkerEnv, actor: Actor, input: PlayerIdInput): Promise<ReadResult<PlayerView>>;
   /**
    * A copy of what is still held for one player, 50 000 packet ids a call. Admin.
    *
@@ -1649,7 +1717,7 @@ export type ReadPlayersApi = {
    * @example
    * ```ts
    * const part = await app.analytics.read.players.export(env, admin, { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" });
-   * part; // { ok: true, value: { player: { … }, days: [ … ], packets: [ … ], more: false } }
+   * part; // { ok: true, value: { player: { … }, days: [ … ], packets: [ … ], issues: [{ raw: "9f2c41aa…", month: "2026-12" }], more: false } }
    * ```
    */
   export(env: WorkerEnv, actor: Actor, input: PlayerInput): Promise<ReadResult<PlayerExport>>;
@@ -1731,7 +1799,7 @@ export type ReadApi = {
    *
    * @example
    * ```ts
-   * const packet = await app.analytics.read.records.session(env, dev, { project: "mm7k2", packet: 41_230 });
+   * const packet = await app.analytics.read.records.session(env, dev, { project: "mm7k2", packet: "p-7f3a" });
    * ```
    */
   records: ReadRecordsApi;

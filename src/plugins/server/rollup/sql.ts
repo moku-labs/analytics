@@ -84,7 +84,8 @@ export function counting(
 /**
  * The chunk test of a packet's player in SQL (spec 04): `(unicode(c1) * 64 + unicode(c2)) % B`
  * equals the chunk, with `B` bound as `?4` and the chunk as `?5`. Distinct players of disjoint
- * chunks add up.
+ * chunks add up. The emptied newest row (`player = ''`, delta spec A3) has no code point: `NULL`,
+ * so it is in no chunk.
  *
  * @example
  * `FROM packets p WHERE p.id >= ?2 AND p.id < ?3 AND ${inChunk}`;
@@ -129,7 +130,7 @@ export function factCells(
        SELECT p.day, f.value ->> 0, p.version, p.platform, f.value ->> 1, f.value ->> 2,
          SUM((f.value ->> 3) * p.sample), SUM((f.value ->> 4) * p.sample), COUNT(*)
        FROM packets p, json_each(p.facts) f
-       WHERE p.id > ?1 AND p.id <= ?2 AND f.value ->> 0 ${filter} 'dist.%'
+       WHERE p.id > ?1 AND p.id <= ?2 AND p.player <> '' AND f.value ->> 0 ${filter} 'dist.%'
        GROUP BY 1, 2, 3, 4, 5, 6
        ON CONFLICT DO UPDATE SET count = metrics.count + excluded.count,
          sum = metrics.sum + excluded.sum, sessions = metrics.sessions + excluded.sessions`

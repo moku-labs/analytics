@@ -2,7 +2,7 @@
 // plugin, a counter of `meta.rows_written` over every statement the plugin runs, and packet helpers.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { createApp, d1Plugin, storagePlugin } from "@moku-labs/worker";
+import { createApp, d1Plugin, endpoint, storagePlugin } from "@moku-labs/worker";
 import { Miniflare } from "miniflare";
 import { afterAll, afterEach, vi } from "vitest";
 import type { Packet, PacketRecord } from "../../../../protocol";
@@ -14,9 +14,9 @@ import {
   sha256,
   sign
 } from "../../../../protocol";
-import { gameEndpoints, scheduledEndpoints } from "../../endpoints";
+import { gameEndpoints, readEndpoints, scheduledEndpoints } from "../../endpoints";
 import { analyticsPlugin } from "../../index";
-import type { ProjectLimits, ProjectRetention } from "../../types";
+import type { Actor, ProjectLimits, ProjectRetention } from "../../types";
 
 export const project = "mm7k2";
 export const projectKey = "k3y-of-the-test-project";
@@ -32,6 +32,18 @@ export const schema = defineSchema({
 });
 
 const migrationsDir = new URL("../../../../../migrations/", import.meta.url);
+
+/**
+ * The fake guard of the read routes: the actor from the `x-actor` and `x-role` headers, `401`
+ * without a role. The console's real guard (Cloudflare Access) is not part of this package.
+ */
+export const readFactory = endpoint.new(({ request }): Response | { actor: Actor } => {
+  const role = request.headers.get("x-role");
+  if (role !== "admin" && role !== "dev" && role !== "read") {
+    return new Response(undefined, { status: 401 });
+  }
+  return { actor: { id: request.headers.get("x-actor") ?? "tester@example.com", role } };
+});
 
 /**
  * The statements of one migration file, comments removed.
@@ -269,7 +281,9 @@ export async function bench(options: BenchOptions = {}) {
           game: { name: "game", binding: "DB_GAME" }
         },
         storage: { maps: { name: "maps", binding: "MAPS" } },
-        server: { endpoints: [...gameEndpoints(), ...scheduledEndpoints()] },
+        server: {
+          endpoints: [...gameEndpoints(), ...scheduledEndpoints(), ...readEndpoints(readFactory)]
+        },
         analytics: {
           shared: sharedKey,
           projects: { [project]: { database: "game" } },

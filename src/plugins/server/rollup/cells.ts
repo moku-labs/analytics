@@ -111,7 +111,7 @@ function factDetail(
        SELECT ?1, f.value ->> 0, p.version, p.platform, IIF(?2, '', p.country), IIF(?2, '', p.install_week),
          f.value ->> 1, f.value ->> 2, SUM((f.value ->> 3) * p.sample), SUM((f.value ->> 4) * p.sample), COUNT(*)
        FROM packets p, json_each(p.facts) f
-       WHERE p.id >= ?3 AND p.id < ?4 AND f.value ->> 0 NOT LIKE 'dist.%'
+       WHERE p.id >= ?3 AND p.id < ?4 AND p.player <> '' AND f.value ->> 0 NOT LIKE 'dist.%'
        GROUP BY 2, 3, 4, 5, 6, 7, 8 ${replaceDetail}`
     )
     .bind(day, folded ? 1 : 0, range.first, range.next);

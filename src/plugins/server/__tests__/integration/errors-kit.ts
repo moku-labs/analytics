@@ -41,7 +41,11 @@ export function uploadRequest(
 ): Request {
   return new Request(`https://analytics.test/v1/sourcemaps/${target}/${build}/android/${file}`, {
     method: "PUT",
-    headers: { authorization: `Bearer ${key}`, "content-type": "application/octet-stream" },
+    headers: {
+      authorization: `Bearer ${key}`,
+      "content-type": "application/octet-stream",
+      "content-length": String(body.byteLength)
+    },
     body
   });
 }

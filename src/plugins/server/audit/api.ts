@@ -1,22 +1,29 @@
 /**
- * @file The audit module (`record`: build stage 4, `list`: stage 6): one row of the shared database
+ * @file The audit module (`record`, build stage 4; `list` is `read/audit.ts`): one row of the shared database
  * per call. `record` never throws: a failed write is logged and the read still answers (else a full
  * database would lock the console out). A call that names a player records a hash of the id, never
  * the id.
  */
+import { sha256 } from "../../../protocol";
 import type { ProjectsModule } from "../projects/api";
 import type { AuditApi, ServerContext } from "../types";
 
+/** Hex characters of the hash an audit row keeps of a player id (spec 04 "Read API"). */
+const hashChars = 16;
+
 /**
  * The first 16 hex characters of `sha256` of a player id: what an audit row holds instead of it.
+ * The same id gives the same hash, so support can match a request to its audit rows.
  *
- * @param _player - The exact player id.
- * @throws {Error} Always, until build stage 6 (the player methods).
+ * @param player - The exact player id.
+ * @returns 16 hex characters.
  * @example
- * await playerHash("Qm3x0c1bq7yJfT2aV9dKzA"); // 16 hex characters
+ * playerHash("Qm3x0c1bq7yJfT2aV9dKzA"); // 16 hex characters, the same for the same id
  */
-export function playerHash(_player: string): Promise<string> {
-  throw new Error("not implemented");
+export function playerHash(player: string): string {
+  const digest = sha256(new TextEncoder().encode(player));
+  const hex = [...digest].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  return hex.slice(0, hashChars);
 }
 
 /**
@@ -24,9 +31,12 @@ export function playerHash(_player: string): Promise<string> {
  *
  * @param ctx - The plugin context.
  * @param projects - The projects module, for the shared database.
- * @returns The module; `list` throws until build stage 6.
+ * @returns The module without `list`, which `read/audit.ts` builds over the guard.
  */
-export function createAuditApi(ctx: ServerContext, projects: ProjectsModule): AuditApi {
+export function createAuditApi(
+  ctx: ServerContext,
+  projects: ProjectsModule
+): Omit<AuditApi, "list"> {
   return {
     record: async (env, actor, method, project, detail) => {
       try {
@@ -45,9 +55,6 @@ export function createAuditApi(ctx: ServerContext, projects: ProjectsModule): Au
       } catch {
         ctx.log.warn("analytics:audit-failed", { method });
       }
-    },
-    list: () => {
-      throw new Error("not implemented");
     }
   };
 }

@@ -147,10 +147,6 @@ export async function uploadMaps(
   io: UploadIo
 ): Promise<CliResult<{ files: number; bytes: number }>> {
   const base = input.endpoint.endsWith("/") ? input.endpoint.slice(0, -1) : input.endpoint;
-  const headers = {
-    authorization: `Bearer ${input.buildKey}`,
-    "content-type": "application/octet-stream"
-  };
   let files = 0;
   let bytes = 0;
   for (const path of await io.list(input.dir)) {
@@ -165,6 +161,12 @@ export async function uploadMaps(
       };
     }
     const url = `${base}/v1/sourcemaps/${encodeURIComponent(input.project)}/${input.build}/${input.platform}/${encodeURIComponent(file)}`;
+    // The server reads the size from `content-length` before it reads the body (cap of 50 MB).
+    const headers = {
+      authorization: `Bearer ${input.buildKey}`,
+      "content-type": "application/octet-stream",
+      "content-length": String(body.byteLength)
+    };
     const answer = await io.put(url, body, headers);
     if (answer.status !== 200) {
       return { ok: false, error: `${file}: the server answered ${answer.status}` };

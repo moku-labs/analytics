@@ -53,7 +53,8 @@ describe("cli", () => {
     ]);
     expect(puts[0]?.headers).toEqual({
       authorization: `Bearer ${buildKey}`,
-      "content-type": "application/octet-stream"
+      "content-type": "application/octet-stream",
+      "content-length": String(compileMap(fixture).byteLength)
     });
     expect(puts[0]?.body).toEqual(compileMap(fixture));
     expect(printed.join("\n")).not.toContain(buildKey);

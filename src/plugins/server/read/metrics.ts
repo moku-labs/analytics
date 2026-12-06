@@ -4,6 +4,8 @@
  * `read/roles.ts` names: its cells (`cells.ts`), its summed buckets (`dist.ts`) or its install
  * weeks (`cohort.ts`).
  */
+
+import type { Schema } from "../../../protocol";
 import { dayOf } from "../calendar";
 import type { MetricsAnswer, MetricsQuery } from "../types";
 import { queryCells } from "./cells";
@@ -17,6 +19,7 @@ import { shapeOf } from "./roles";
  * @param database - The game database.
  * @param query - The query, checked by `isMetricsQuery`.
  * @param now - Server time, ms; its day is "today".
+ * @param schemas - The project's schemas, for the number fields of a `game.<name>` event.
  * @returns The answer.
  * @example
  * await queryMetric(database, { project: "mm7k2", metric: "economy.spend", range }, Date.now());
@@ -24,11 +27,12 @@ import { shapeOf } from "./roles";
 export function queryMetric(
   database: D1Database,
   query: MetricsQuery,
-  now: number
+  now: number,
+  schemas: readonly Schema[] = []
 ): Promise<MetricsAnswer> {
   const shape = shapeOf(query.metric);
   if (shape.kind === "dist") return queryDistribution(database, query, shape);
   if (shape.kind === "cohort") return queryCohort(database, query);
   if (shape.kind === "retention") return queryRetention(database, query);
-  return queryCells(database, query, shape, dayOf(now));
+  return queryCells(database, query, shape, { today: dayOf(now), schemas });
 }

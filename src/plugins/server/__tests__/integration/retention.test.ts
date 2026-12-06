@@ -92,6 +92,8 @@ describe("retention", () => {
     expect(players.map(({ player }) => player).toSorted()).toEqual(["kept", "old-3"]);
     const [run] = await rows<{ note: string }>(test.game, "SELECT note FROM runs");
     expect(JSON.parse(run?.note ?? "{}")).toMatchObject({ playersLeft: 1 });
+    // The tenth is one for the day (delta spec C): the second night is the next day.
+    at("2026-12-06T03:23:00Z");
     await test.app.analytics.rollup.daily(test.env);
     const left = await rows<{ player: string }>(test.game, "SELECT player FROM players");
     expect(left).toEqual([{ player: "kept" }]);

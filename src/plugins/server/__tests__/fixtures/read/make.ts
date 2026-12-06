@@ -331,7 +331,8 @@ function packetRow(spec: Spec): Row {
     // oxlint-disable-next-line unicorn/no-null -- `packets.errors` is SQL NULL in a packet with no errors
     errors: null,
     steps,
-    body: "{}"
+    // As ingest stores it (`storeColumn`): the clean packet's JSON, read back through `store`.
+    body: JSON.stringify(packet)
   };
 }
 
@@ -403,18 +404,24 @@ const fixture = {
     { day: "2026-12-04", name: "receipts.unverified", value: 1 },
     { day: "2026-12-05", name: "packets.counted", value: 1 }
   ],
-  quarantine: ["unknown-name", "unknown-name", "wrong-type"].map((reason, index) => ({
-    day: "2026-12-04",
-    received_at: Date.parse("2026-12-04T13:00:00Z") + index,
-    reason,
-    detail: "shop.open",
-    schema: "1-0-0",
-    version: "1.0.3",
-    build: 31,
-    platform: "android",
-    size: 2,
-    body: "{}"
-  }))
+  quarantine: ["unknown-name", "unknown-name", "wrong-type"].map((reason, index) => {
+    // The wrong-type row holds P1's id, as a quarantined packet of P1 would: `players.delete`
+    // removes it on its last call.
+    const body =
+      reason === "wrong-type" ? JSON.stringify({ player: { id: P1 }, records: [] }) : "{}";
+    return {
+      day: "2026-12-04",
+      received_at: Date.parse("2026-12-04T13:00:00Z") + index,
+      reason,
+      detail: "shop.open",
+      schema: "1-0-0",
+      version: "1.0.3",
+      build: 31,
+      platform: "android",
+      size: body.length,
+      body
+    };
+  })
 };
 
 const here = path.dirname(fileURLToPath(import.meta.url));

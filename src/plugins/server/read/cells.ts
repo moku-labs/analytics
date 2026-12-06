@@ -5,12 +5,13 @@
  * row is exactly one stored row of `metric_players`. Unique counts are never added up: any other
  * row is `null` with `"filter"`.
  */
+import type { Schema } from "../../../protocol";
 import { rowsOf } from "../projects/api";
 import type { Filters, MetricRow, MetricsAnswer, MetricsQuery, PlayersWhy } from "../types";
 import { type DayState, dayStatements, daysOf, dayWhy, detailOf, sampled, scaleOf } from "./days";
 import { listOf } from "./input";
 import type { MetricShape } from "./roles";
-import { missing, none, type PlayersValue, playersOf, suppress } from "./suppress";
+import { isSmall, missing, none, type PlayersValue, playersOf, suppress } from "./suppress";
 
 /**
  * One group of `by` besides `day`, with its SQL over the stored row.
@@ -155,6 +156,65 @@ function cellsStatement(
 }
 
 /**
+ * The number fields of a `game.<name>` event in the schemas of the project, each once, in the order
+ * the schemas list them.
+ *
+ * @param schemas - The project's schemas.
+ * @param metric - The metric, `game.<name>`.
+ * @returns The field names.
+ * @example
+ * fieldsOf([schema], "game.album.packOpened"); // ["cards"]
+ */
+export function fieldsOf(schemas: readonly Schema[], metric: string): string[] {
+  const names = new Set<string>();
+  for (const schema of schemas) {
+    const kinds = Object.hasOwn(schema.fields, metric) ? schema.fields[metric] : undefined;
+    for (const [field, kind] of Object.entries(kinds ?? {})) {
+      if (kind === "number") names.add(field);
+    }
+  }
+  return [...names];
+}
+
+/**
+ * The grouped `SELECT` of the `game.<name>#<field>` cells of an event: the sum of each field per
+ * day and group, the same groups and filters as the event's own cells.
+ *
+ * @param database - The game database.
+ * @param source - The table, the event and the filters to apply.
+ * @param source.table - `metrics` or `metrics_detail`.
+ * @param source.metric - The event, `game.<name>`.
+ * @param source.applied - The filter names to apply.
+ * @param query - The query.
+ * @param groups - The groups.
+ * @param fields - The number fields.
+ * @returns The statement; its rows carry `field` and `sum`.
+ */
+function sumsStatement(
+  database: D1Database,
+  source: { table: string; metric: string; applied: readonly string[] },
+  query: MetricsQuery,
+  groups: readonly Group[],
+  fields: readonly string[]
+): D1PreparedStatement {
+  const where = whereOf(query.filters, source.applied, 4);
+  const columns = groups.map((group, index) => `${group.column} AS g${index}, `).join("");
+  const order = ["day", ...groups.map((_group, index) => `g${index}`), "metric"].join(", ");
+  return database
+    .prepare(
+      `SELECT day, ${columns}metric, SUM(sum) AS sum
+       FROM ${source.table} WHERE metric IN (SELECT value FROM json_each(?1)) AND day >= ?2 AND day <= ?3${where.sql}
+       GROUP BY ${order}`
+    )
+    .bind(
+      JSON.stringify(fields.map(field => `${source.metric}#${field}`)),
+      query.range.from,
+      query.range.to,
+      ...where.values
+    );
+}
+
+/**
  * Why no row of the query can be one stored row of `metric_players`, or `undefined` when each
  * can: a metric without players per cell, the detail table, a list of versions or platforms, or a
  * `by` that is neither both keys of the metric nor its first alone.
@@ -239,6 +299,10 @@ function playersOfRow(context: RowContext, cell: Grouped): PlayersValue & { scal
 
 /** What every row of one answer shares. */
 type RowContext = {
+  /** The number fields of a `game.<name>` event, in the schema's order. */
+  fields: readonly string[];
+  /** Day, groups and field -> the sum of the field's cell. */
+  sums: Map<string, Record<string, number>>;
   shape: MetricShape;
   query: MetricsQuery;
   groups: Group[];
@@ -273,10 +337,27 @@ function valuesOf(context: RowContext, cell: Grouped): MetricRow {
   for (const key of context.shape.values) {
     if (key === "count") values.count = shown(cell.count);
     if (key === "sum") values.sum = shown(cell.sum);
+    if (key === "sums") values.sums = sumsOf(context, cell);
     if (key === "seconds") values.seconds = cell.count > 0 ? shown(cell.sum / cell.count) : none;
     if (key === "perPlayer") values.perPlayer = perPlayerOf(context, cell);
   }
   return values;
+}
+
+/**
+ * The sums of a `game.<name>` row, one per number field of the event; each `null` when the row is
+ * small, 0 for a field no packet of the row carried.
+ *
+ * @param context - What the rows share.
+ * @param cell - The row's cell.
+ * @returns The field -> sum object.
+ */
+function sumsOf(context: RowContext, cell: Grouped): Readonly<Record<string, number | null>> {
+  const found = context.sums.get(cellKey(cell, context.groups));
+  const small = isSmall(cell.sessions);
+  return Object.fromEntries(
+    context.fields.map(field => [field, small ? none : (found?.[field] ?? 0)])
+  );
 }
 
 /**
@@ -317,17 +398,22 @@ function rowOf(context: RowContext, cell: Grouped): { row: MetricRow; scaled: bo
  * @param database - The game database.
  * @param query - A checked query.
  * @param shape - The metric's shape.
- * @param today - Today, UTC.
+ * @param scope - Today (UTC) and the project's schemas, for the number fields of a `game.<name>`
+ * event.
+ * @param scope.today - Today, UTC.
+ * @param scope.schemas - The project's schemas.
  * @returns The answer.
  * @example
- * await queryCells(database, query, shapeOf(query.metric), dayOf(Date.now()));
+ * await queryCells(database, query, shapeOf(query.metric), { today: dayOf(Date.now()), schemas });
  */
 export async function queryCells(
   database: D1Database,
   query: MetricsQuery,
   shape: MetricShape,
-  today: string
+  scope: { today: string; schemas: readonly Schema[] }
 ): Promise<MetricsAnswer> {
+  const { today } = scope;
+  const fields = shape.values.includes("sums") ? fieldsOf(scope.schemas, query.metric) : [];
   const groups = groupsOf(shape, query.by);
   const windowed =
     query.metric === "players.active" ? (windowMetrics[query.window ?? "day"] ?? "") : "";
@@ -345,11 +431,21 @@ export async function queryCells(
         "SELECT day, version, platform, k1, k2, players, behind FROM metric_players WHERE metric = ?1 AND day >= ?2 AND day <= ?3"
       )
       .bind(metric, query.range.from, query.range.to),
-    cellsStatement(database, { table, metric: "players.active", applied }, query, groups)
+    cellsStatement(database, { table, metric: "players.active", applied }, query, groups),
+    ...(fields.length > 0
+      ? [sumsStatement(database, { table, metric, applied }, query, groups, fields)]
+      : [])
   ];
-  const [cells, days, through, stored, active] = await database.batch(statements);
+  const [cells, days, through, stored, active, summed] = await database.batch(statements);
   const known = daysOf(days, through);
+  const sums = new Map<string, Record<string, number>>();
+  for (const cell of rowsOf<Grouped & { metric: string }>(summed)) {
+    const key = cellKey(cell, groups);
+    sums.set(key, { ...sums.get(key), [cell.metric.slice(metric.length + 1)]: cell.sum });
+  }
   const context: RowContext = {
+    fields,
+    sums,
     shape,
     query,
     groups,

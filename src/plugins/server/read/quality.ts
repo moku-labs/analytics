@@ -6,8 +6,65 @@
  * The three counters with no packet row are lower bounds: an isolate that dies loses its own.
  */
 import { rowsOf } from "../projects/api";
-import type { QualitySummary, SummaryInput } from "../types";
+import type { Page, QualitySummary, QuarantineRow, RangeInput, SummaryInput } from "../types";
+import { isRange } from "./input";
 import { none } from "./suppress";
+
+/** The id of the `player` block of a body as sent, up to 22 characters (the body is cut). */
+const playerIdInBody = /("player"\s*:\s*\{\s*"id"\s*:\s*")[\w-]{1,22}/g;
+
+/**
+ * A quarantined body without the id of its `player` block: no answer but the three by-id methods
+ * holds a player id (spec 04 "Read API"). Another shape of malformed body keeps what it holds;
+ * `players.delete` removes such rows by the exact id.
+ *
+ * @param body - The stored body.
+ * @returns The body with `"id":""` in place of the id.
+ * @example
+ * withoutPlayer('{"player":{"id":"Qm3x0c1bq7yJfT2aV9dKzA"}}'); // '{"player":{"id":""}}'
+ */
+export function withoutPlayer(body: string): string {
+  return body.replaceAll(playerIdInBody, "$1");
+}
+
+/**
+ * One page of `quality.quarantine`: the rows of the newest day of the range at or before the
+ * cursor (the cursor is that day; the first page starts at `range.to`), newest first. A page is
+ * one day: its rows are held under `limits.quarantineRows` at ingest, so a page has a named bound.
+ * `undefined` for a cursor that is not a day of the range.
+ *
+ * @param database - The game database.
+ * @param input - The project, the range and the cursor.
+ * @returns The page, or `undefined` for a bad cursor.
+ * @example
+ * await queryQuarantine(database, { project: "mm7k2", range: { from: "2026-12-01", to: "2026-12-05" } }); // { rows: [ … ], more: true, cursor: "2026-12-03" }
+ */
+export async function queryQuarantine(
+  database: D1Database,
+  input: RangeInput
+): Promise<Page<QuarantineRow> | undefined> {
+  const { from } = input.range;
+  const top = input.cursor ?? input.range.to;
+  if (!isRange({ from, to: top }) || top > input.range.to) return;
+  const newest = "(SELECT MAX(day) FROM quarantine WHERE day >= ?1 AND day <= ?2)";
+  const [rows, older] = await database.batch([
+    database
+      .prepare(
+        `SELECT id, day, reason, detail, schema, version, build, platform, size, body FROM quarantine WHERE day = ${newest} ORDER BY id DESC`
+      )
+      .bind(from, top),
+    database
+      .prepare(`SELECT MAX(day) AS day FROM quarantine WHERE day >= ?1 AND day < ${newest}`)
+      .bind(from, top)
+  ]);
+  const [next] = rowsOf<{ day: string | null }>(older);
+  const page: Page<QuarantineRow> = {
+    rows: rowsOf<QuarantineRow>(rows).map(row => ({ ...row, body: withoutPlayer(row.body) })),
+    more: false
+  };
+  if (next?.day) return { ...page, more: true, cursor: next.day };
+  return page;
+}
 
 /** A name and a number, as the grouped queries return them. */
 type Named = { name: string; value: number };

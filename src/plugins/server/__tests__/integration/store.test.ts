@@ -15,7 +15,8 @@ describe("store", () => {
     expect(await readStored(test.game, 1, playerA)).toEqual({ ...withoutPlayer, player });
     expect(await readStored(test.game, 99)).toBeUndefined();
 
-    const [dropped] = await test.game.batch([dropBelow(test.game, 3)]);
+    const cut = dropBelow(test.game, 3);
+    const [, dropped] = await test.game.batch([cut.empty, cut.drop]);
     expect(dropped?.meta.changes).toBe(2);
     expect(await rows(test.game, "SELECT id FROM packets ORDER BY id")).toEqual([
       { id: 3 },

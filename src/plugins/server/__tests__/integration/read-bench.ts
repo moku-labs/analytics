@@ -5,7 +5,18 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Actor, AuditActor } from "../../types";
-import { at, type Bench, bench } from "./harness";
+import { at, type Bench, type BenchOptions, bench } from "./harness";
+
+/** The player ids of the read fixture, P1 to P10 of `../fixtures/read/make.ts`. */
+export const fixturePlayers = ["Ab", "Bb", "Cb", "Db", "Eb", "Fa", "Ga", "Ha", "Pw", "Pm"].map(
+  name => name.padEnd(22, "x")
+);
+
+/** P1 of the fixture: a player on 2026-12-03, 12-04 (paid) and 12-05. */
+export const P1 = "Ab".padEnd(22, "x");
+
+/** P2 of the fixture: a player on 2026-12-03, 12-04 (paid) and 12-05. */
+export const P2 = "Bb".padEnd(22, "x");
 
 /** A viewer of the console. */
 export const reader: Actor = { id: "rita@example.com", role: "read" };
@@ -40,8 +51,8 @@ export async function loadRead(game: D1Database): Promise<void> {
  * A bench with the read fixture after the hourly run of 03:17 and, unless `night` is false, the
  * nightly run of 03:23 on 2026-12-05 (the night of 2026-12-04); the clock is then 10:00.
  */
-export async function readBench(night = true): Promise<Bench> {
-  const test = await bench();
+export async function readBench(night = true, options: BenchOptions = {}): Promise<Bench> {
+  const test = await bench(options);
   await loadRead(test.game);
   at("2026-12-05T03:17:00Z");
   await test.app.analytics.rollup.hourly(test.env);
@@ -61,7 +72,57 @@ export async function auditRows(shared: D1Database) {
   return result.results.map(row => ({ ...row, detail: JSON.parse(row.detail) }));
 }
 
+/** The answer of one read route: its status and its body parsed, with the raw text kept. */
+export type HttpAnswer = { status: number; body: unknown; text: string };
+
+/**
+ * One request through the app's router and the fake guard of `harness.ts`: `GET` without a body,
+ * `POST` with the body as JSON.
+ */
+export async function readHttp(
+  test: Bench,
+  role: Actor["role"],
+  route: string,
+  body?: unknown
+): Promise<HttpAnswer> {
+  const headers = {
+    "x-role": role,
+    "x-actor": `${role}@example.com`,
+    "content-type": "application/json"
+  };
+  const request = new Request(`https://analytics.test${route}`, {
+    method: body === undefined ? "GET" : "POST",
+    headers,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) })
+  });
+  const response = await test.app.server.handle(request, test.env, test.exec);
+  const text = await response.text();
+  return { status: response.status, body: text ? JSON.parse(text) : undefined, text };
+}
+
 /** The sorted keys of an object, for exact key-set checks. */
 export function keysOf(value: object): string[] {
   return Object.keys(value).toSorted();
+}
+
+/**
+ * The parsed body of an answer, for a test that reads one field of it.
+ *
+ * @param answer - The pending answer of `readHttp`.
+ * @returns Its body.
+ */
+export async function bodyOf(answer: Promise<HttpAnswer>): Promise<unknown> {
+  const { body } = await answer;
+  return body;
+}
+
+/**
+ * The status of an answer.
+ *
+ * @param answer - The pending answer of `readHttp`.
+ * @returns Its status.
+ */
+export async function statusOf(answer: Promise<HttpAnswer>): Promise<number> {
+  const { status } = await answer;
+  return status;
 }

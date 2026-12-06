@@ -94,6 +94,7 @@ export function mayCall(role: Role | "none", method: ReadMethod): boolean {
 export type ValueKey =
   | "count"
   | "sum"
+  | "sums"
   | "seconds"
   | "perPlayer"
   | "p50"
@@ -233,6 +234,9 @@ export const metricTable: Readonly<Record<string, MetricShape>> = Object.freeze(
   "perf.slowScreen": cells(["k1"], ["count", "sum"])
 });
 
+/** A free event of the schema: `game.<name>`, not its `game.<name>#<field>` cells. */
+const gameEvent = /^game\.[^#]+$/;
+
 /** Families whose cells get no players per cell (spec 04): player cells, packet counters, losses. */
 const withoutPlayers = /^(?:players|packets|dropped|dist)\./;
 
@@ -246,6 +250,7 @@ const withoutPlayers = /^(?:players|packets|dropped|dist)\./;
  */
 export function shapeOf(metric: string): MetricShape {
   if (Object.hasOwn(metricTable, metric)) return metricTable[metric] ?? perf;
+  if (gameEvent.test(metric)) return cells(["k1", "k2"], ["count", "sums"]);
   return cells(["k1", "k2"], ["count", "sum"], !withoutPlayers.test(metric));
 }
 

@@ -137,7 +137,7 @@ function countStatements(database: D1Database, day: string): D1PreparedStatement
       .bind(day),
     database
       .prepare(
-        `SELECT COUNT(*) AS packets, COALESCE(SUM(json_array_length(facts)), 0) AS elements, COUNT(DISTINCT version || char(31) || platform) AS groups FROM packets WHERE ${dayRange}`
+        `SELECT COUNT(*) AS packets, COALESCE(SUM(json_array_length(facts)), 0) AS elements, COUNT(DISTINCT version || char(31) || platform) AS groups FROM packets WHERE player <> '' AND ${dayRange}`
       )
       .bind(day),
     database.prepare("SELECT COUNT(*) AS players FROM player_days WHERE day = ?1").bind(day)

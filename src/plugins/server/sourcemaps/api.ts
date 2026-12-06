@@ -78,6 +78,27 @@ export type SourcemapsModule = SourcemapsApi & {
 const platforms: ReadonlySet<string> = new Set(["android", "ios", "web"]);
 
 /**
+ * The largest upload, in bytes (N46, from the 27.3 MB lookup file of a game of 3 070 modules). The
+ * handler checks the `content-length` header before it reads a byte of the body.
+ *
+ * @example
+ * if (Number(request.headers.get("content-length")) > sourcemapUploadCap) return answerJson(413, { error: "too-large" });
+ */
+export const sourcemapUploadCap = 50_000_000;
+
+/**
+ * Whether the `content-length` header names a body no larger than the cap. A missing or malformed
+ * header is not: a body of unknown size is not read.
+ *
+ * @param request - The upload.
+ * @returns Whether the declared size is within the cap.
+ */
+function isWithinCap(request: Request): boolean {
+  const length = request.headers.get("content-length");
+  return length !== null && /^\d{1,16}$/.test(length) && Number(length) <= sourcemapUploadCap;
+}
+
+/**
  * The key of a raw frame in a resolution.
  *
  * @param ask - The frame.
@@ -335,6 +356,7 @@ export function createSourcemapsApi(
   };
 
   const store = async (env: WorkerEnv, request: Request): Promise<Response> => {
+    if (!isWithinCap(request)) return answerJson(413, { error: "too-large" });
     const bucket = bucketOf();
     if (!bucket) return answerJson(503, { error: "no-storage" });
     const target = targetOf(new URL(request.url));

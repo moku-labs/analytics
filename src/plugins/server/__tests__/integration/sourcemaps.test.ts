@@ -66,6 +66,7 @@ describe("sourcemaps", () => {
       `https://analytics.test/v1/sourcemaps/${project}/31/android/game.js`,
       {
         method: "PUT",
+        headers: { "content-length": String(body.byteLength) },
         body
       }
     );
@@ -81,6 +82,58 @@ describe("sourcemaps", () => {
     const stored = await test.maps.list();
     expect(stored.objects).toHaveLength(0);
     expect(await rows(test.game, "SELECT * FROM source_maps")).toEqual([]);
+  });
+
+  // Catches a handler that reads the body before it knows the size (a 100 MB body in memory), a cap
+  // that is applied after the key or the storage check, a header that is missing and let through,
+  // and a cap off by one.
+  it("sourcemaps: an upload over the cap, or without a content-length, is 413 and reads no body", async () => {
+    const withoutBucket = await bench({ buildKey });
+    const withBucket = await bench({ bucket: true, buildKey });
+    const url = `https://analytics.test/v1/sourcemaps/${project}/31/android/game.js`;
+    /** A request whose body says whether anyone pulled from it. */
+    const streamed = (headers: Record<string, string>) => {
+      const pulled = { count: 0 };
+      // A high-water mark of 0: the stream pulls only when a reader asks.
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull: controller => {
+            pulled.count += 1;
+            controller.enqueue(new Uint8Array(8));
+            controller.close();
+          }
+        },
+        { highWaterMark: 0 }
+      );
+      const init: RequestInit & { duplex: "half" } = {
+        method: "PUT",
+        headers: { authorization: "Bearer wrong", ...headers },
+        body,
+        duplex: "half"
+      };
+      return { request: new Request(url, init), pulled };
+    };
+    const refused = { status: 413, body: { error: "too-large" } };
+    for (const test of [withBucket, withoutBucket]) {
+      const over = streamed({ "content-length": "50000001" });
+      expect(await upload(test, over.request)).toEqual(refused);
+      expect(over.pulled.count).toBe(0);
+      const missing = streamed({});
+      expect(await upload(test, missing.request)).toEqual(refused);
+      expect(missing.pulled.count).toBe(0);
+      const garbled = streamed({ "content-length": "12abc" });
+      expect(await upload(test, garbled.request)).toEqual(refused);
+    }
+    // 50 000 000 bytes is allowed: the next check (the key, or the storage) answers.
+    const exact = streamed({ "content-length": "50000000" });
+    expect(await upload(withBucket, exact.request)).toEqual({
+      status: 401,
+      body: { error: "bad-key" }
+    });
+    expect(exact.pulled.count).toBe(0);
+    expect(await upload(withoutBucket, streamed({ "content-length": "50000000" }).request)).toEqual(
+      { status: 503, body: { error: "no-storage" } }
+    );
   });
 
   // Catches a resolution that reads the whole object (a 10 ms invocation cannot parse a map) or
