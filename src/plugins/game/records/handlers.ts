@@ -71,7 +71,8 @@ export function createWatcher(scope: Scope, kit: Kit): Watcher {
   const economy = (player: unknown, where: string) => {
     for (const [currency, path] of currencies) {
       const { before, after } = step(player, `economy:${currency}`, path);
-      if (typeof before !== "number" || typeof after !== "number" || before === after) continue;
+      const isChange = typeof before === "number" && typeof after === "number" && before !== after;
+      if (!isChange) continue;
       const name = after > before ? "economy.earn" : "economy.spend";
       const sum = Math.abs(after - before);
       kit.records.add(name, "info", "economy", { currency, sum, balance: after, where });

@@ -36,6 +36,8 @@ const magic = 0x55_4c_4b_4d;
 const formatVersion = 1;
 const indexEntryBytes = 16;
 const recordBytes = 20;
+/** Bytes of one 32-bit word: a count, an offset, a field of a record. */
+const wordBytes = 4;
 
 /**
  * A generated position in the minified file, 1-based line and 0-based column.
@@ -150,12 +152,15 @@ function compare(left: GeneratedPosition, right: GeneratedPosition): number {
 }
 
 /**
- * Encodes one block: the count, the records, the block's string table.
+ * Interns strings of one block: the index of a text in the block's string table, added on its
+ * first use.
  *
- * @param records - At most `blockMappings` records, sorted.
- * @returns The block's bytes.
+ * @returns The strings in the order of their first use, and the function that interns a text.
  */
-function encodeBlock(records: readonly LookupRecord[]): Uint8Array {
+function createStringTable(): {
+  strings: Uint8Array[];
+  intern: (text: string | undefined) => number;
+} {
   const strings: Uint8Array[] = [];
   const known = new Map<string, number>();
   const intern = (text: string | undefined): number => {
@@ -166,6 +171,18 @@ function encodeBlock(records: readonly LookupRecord[]): Uint8Array {
     strings.push(new TextEncoder().encode(text));
     return strings.length - 1;
   };
+  return { strings, intern };
+}
+
+/**
+ * Encodes one block: the count, the records, the block's string table.
+ *
+ * @param records - At most `blockMappings` records, sorted.
+ * @returns The block's bytes.
+ */
+function encodeBlock(records: readonly LookupRecord[]): Uint8Array {
+  // Intern the names of the sources and functions, in the order the records name them.
+  const { strings, intern } = createStringTable();
   const fields = records.map(record => [
     record.line,
     record.column,
@@ -173,23 +190,29 @@ function encodeBlock(records: readonly LookupRecord[]): Uint8Array {
     record.sourceLine,
     intern(record.name)
   ]);
-  const tableAt = 4 + records.length * recordBytes;
-  const dataAt = tableAt + 4 + strings.length * 4;
+
+  // Lay out the block: the count, the records, then the table's count, ends and bytes.
+  const tableAt = wordBytes + records.length * recordBytes;
+  const dataAt = tableAt + wordBytes + strings.length * wordBytes;
   const size = dataAt + strings.reduce((sum, bytes) => sum + bytes.length, 0);
   const bytes = new Uint8Array(size);
   const view = new DataView(bytes.buffer);
+
+  // Write the count and the fixed-width records.
   view.setUint32(0, records.length, true);
   for (const [index, values] of fields.entries()) {
     for (const [field, value] of values.entries()) {
-      view.setInt32(4 + index * recordBytes + field * 4, value, true);
+      view.setInt32(wordBytes + index * recordBytes + field * wordBytes, value, true);
     }
   }
+
+  // Write the string table: its count, the end offset of each string, the UTF-8 bytes.
   view.setUint32(tableAt, strings.length, true);
   let end = 0;
   for (const [index, text] of strings.entries()) {
     bytes.set(text, dataAt + end);
     end += text.length;
-    view.setUint32(tableAt + 4 + index * 4, end, true);
+    view.setUint32(tableAt + wordBytes + index * wordBytes, end, true);
   }
   return bytes;
 }
@@ -209,27 +232,34 @@ export function writeLookup(
   records: readonly LookupRecord[],
   counts: { sources: number; names: number }
 ): Uint8Array {
+  // Sort the mappings by generated position and cut them into blocks.
   const sorted = records.toSorted(compare);
   const blocks: Uint8Array[] = [];
   for (let start = 0; start < sorted.length; start += blockMappings) {
     blocks.push(encodeBlock(sorted.slice(start, start + blockMappings)));
   }
+
+  // Allocate the file: the header, the index, then the blocks.
   const indexLength = blocks.length * indexEntryBytes;
   const size = blocks.reduce((sum, block) => sum + block.length, headerBytes + indexLength);
   const bytes = new Uint8Array(size);
   const view = new DataView(bytes.buffer);
+
+  // Write the header: magic, version, the counts, then where the index lies.
   const header = [magic, formatVersion, sorted.length, blocks.length, counts.sources, counts.names];
   for (const [field, value] of [...header, headerBytes, indexLength].entries()) {
-    view.setUint32(field * 4, value, true);
+    view.setUint32(field * wordBytes, value, true);
   }
+
+  // Write each index entry (first position, offset, length) and copy its block behind the index.
   let offset = headerBytes + indexLength;
   for (const [index, block] of blocks.entries()) {
     const first = sorted[index * blockMappings];
     const entry = headerBytes + index * indexEntryBytes;
     view.setUint32(entry, first?.line ?? 0, true);
-    view.setUint32(entry + 4, first?.column ?? 0, true);
-    view.setUint32(entry + 8, offset, true);
-    view.setUint32(entry + 12, block.length, true);
+    view.setUint32(entry + wordBytes, first?.column ?? 0, true);
+    view.setUint32(entry + 2 * wordBytes, offset, true);
+    view.setUint32(entry + 3 * wordBytes, block.length, true);
     bytes.set(block, offset);
     offset += block.length;
   }
@@ -263,6 +293,32 @@ export function parseHeader(bytes: Uint8Array): LookupHeader {
 }
 
 /**
+ * Binary search over sorted positions: the last entry at or before a position.
+ *
+ * @param count - Entries to search.
+ * @param positionAt - The generated position of an entry.
+ * @param at - The generated position to find.
+ * @returns The entry's number, or -1 before the first.
+ */
+function lastAtOrBefore(
+  count: number,
+  positionAt: (entry: number) => GeneratedPosition,
+  at: GeneratedPosition
+): number {
+  let low = 0;
+  let high = count - 1;
+  let found = -1;
+  while (low <= high) {
+    const middle = (low + high) >>> 1;
+    if (compare(positionAt(middle), at) <= 0) {
+      found = middle;
+      low = middle + 1;
+    } else high = middle - 1;
+  }
+  return found;
+}
+
+/**
  * Finds the block that holds a generated position in the sparse index: the last block whose first
  * mapping is at or before it.
  *
@@ -281,21 +337,15 @@ export function blockRange(
   const view = new DataView(index.buffer, index.byteOffset, index.byteLength);
   const positionOf = (block: number) => ({
     line: view.getUint32(block * indexEntryBytes, true),
-    column: view.getUint32(block * indexEntryBytes + 4, true)
+    column: view.getUint32(block * indexEntryBytes + wordBytes, true)
   });
-  let low = 0;
-  let high = header.blocks - 1;
-  let found = -1;
-  while (low <= high) {
-    const middle = (low + high) >>> 1;
-    if (compare(positionOf(middle), at) <= 0) {
-      found = middle;
-      low = middle + 1;
-    } else high = middle - 1;
-  }
+  const found = lastAtOrBefore(header.blocks, positionOf, at);
   if (found === -1) return undefined;
   const entry = found * indexEntryBytes;
-  return { offset: view.getUint32(entry + 8, true), length: view.getUint32(entry + 12, true) };
+  return {
+    offset: view.getUint32(entry + 2 * wordBytes, true),
+    length: view.getUint32(entry + 3 * wordBytes, true)
+  };
 }
 
 /**
@@ -313,25 +363,21 @@ export function frameAt(block: Uint8Array, at: GeneratedPosition): LookupFrame |
   const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
   const count = view.getUint32(0, true);
   const field = (record: number, index: number) =>
-    view.getInt32(4 + record * recordBytes + index * 4, true);
-  let low = 0;
-  let high = count - 1;
-  let found = -1;
-  while (low <= high) {
-    const middle = (low + high) >>> 1;
-    if (compare({ line: field(middle, 0), column: field(middle, 1) }, at) <= 0) {
-      found = middle;
-      low = middle + 1;
-    } else high = middle - 1;
-  }
+    view.getInt32(wordBytes + record * recordBytes + index * wordBytes, true);
+  const found = lastAtOrBefore(
+    count,
+    record => ({ line: field(record, 0), column: field(record, 1) }),
+    at
+  );
   if (found === -1 || field(found, 0) !== at.line || field(found, 2) < 0) return undefined;
-  const tableAt = 4 + count * recordBytes;
+  const tableAt = wordBytes + count * recordBytes;
   const strings = view.getUint32(tableAt, true);
-  const dataAt = tableAt + 4 + strings * 4;
+  const dataAt = tableAt + wordBytes + strings * wordBytes;
   const text = (index: number): string => {
     if (index < 0) return "";
-    const start = index === 0 ? 0 : view.getUint32(tableAt + 4 + (index - 1) * 4, true);
-    const end = view.getUint32(tableAt + 4 + index * 4, true);
+    const start =
+      index === 0 ? 0 : view.getUint32(tableAt + wordBytes + (index - 1) * wordBytes, true);
+    const end = view.getUint32(tableAt + wordBytes + index * wordBytes, true);
     return new TextDecoder().decode(block.subarray(dataAt + start, dataAt + end));
   };
   return { file: text(field(found, 2)), line: field(found, 3), name: text(field(found, 4)) };

@@ -181,7 +181,11 @@ async function signed(text: string) {
   const raw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
   const spki = new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey));
   const signature = new Uint8Array(
-    await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, utf8(text))
+    await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      pair.privateKey,
+      Uint8Array.from(utf8(text))
+    )
   );
   return {
     raw: base64url(raw),

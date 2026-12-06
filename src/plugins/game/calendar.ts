@@ -9,6 +9,9 @@ export const dayMs = 86_400_000;
 /** One hour in milliseconds. */
 export const hourMs = 3_600_000;
 
+/** Seconds in the background after which a session is over: the default of `sessions.backgroundSeconds`. */
+export const defaultBackgroundSeconds = 30;
+
 /**
  * The UTC day of a moment, `YYYY-MM-DD`.
  *

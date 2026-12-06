@@ -15,7 +15,8 @@ const crashStatuses: ReadonlySet<unknown> = new Set(["crashed", "abnormal"]);
  * @param n - Keep one player of `n`.
  * @returns Whether the player is kept.
  * @example
- * const kept = keptAt(player, control.sample); // the game samples by player at a session start
+ * keptAt("AAAAAAAAAAAAAAAAAAAAAA", 1); // true: a sampling of 1 in 1 keeps every player
+ * keptAt("AAAAAAAAAAAAAAAAAAAAAA", 2); // false: this player is outside the half that is kept
  */
 export function keptAt(player: string, n: number): boolean {
   if (typeof n !== "number" || !(n > 1)) return true;

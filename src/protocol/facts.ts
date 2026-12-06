@@ -168,6 +168,22 @@ function recordsOf(packet: Packet): PacketRecord[] {
 }
 
 /**
+ * The writer of a cell table: it adds the count and the sum to the cell of `(metric, k1, k2)`, or
+ * makes the cell.
+ *
+ * @param cells - The table, keyed by the JSON of `[metric, k1, k2]`.
+ * @returns The writer.
+ */
+function createPut(cells: Map<string, Fact>): Put {
+  return (metric, k1, k2, count, sum) => {
+    const key = JSON.stringify([metric, k1, k2]);
+    const cell = cells.get(key);
+    if (cell === undefined) cells.set(key, [metric, k1, k2, count, sum]);
+    else cells.set(key, [metric, k1, k2, cell[3] + count, cell[4] + sum]);
+  };
+}
+
+/**
  * The metric cells of a packet, one per distinct `(metric, k1, k2)`.
  *
  * @param packet - The packet.
@@ -176,13 +192,9 @@ function recordsOf(packet: Packet): PacketRecord[] {
  * @returns The cells.
  */
 function cellsOf(packet: Packet, records: PacketRecord[], schema: Schema): Fact[] {
+  // The cell table, and the pass every record's cells are written through.
   const cells = new Map<string, Fact>();
-  const put: Put = (metric, k1, k2, count, sum) => {
-    const key = JSON.stringify([metric, k1, k2]);
-    const cell = cells.get(key);
-    if (cell === undefined) cells.set(key, [metric, k1, k2, count, sum]);
-    else cells.set(key, [metric, k1, k2, cell[3] + count, cell[4] + sum]);
-  };
+  const put = createPut(cells);
   const from: Record<string, unknown> = isRecord(packet.from) ? packet.from : {};
   const balances = new Map<string, number>();
   const context: Context = {
@@ -192,6 +204,8 @@ function cellsOf(packet: Packet, records: PacketRecord[], schema: Schema): Fact[
     schema,
     balances
   };
+
+  // The packet's own cell, then the cells of each record by its name or, failing that, its family.
   put("packets.schema", keyOf(packet.schema), "", 1, 0);
   for (const record of records) {
     const cellsOfRecord =
@@ -199,12 +213,18 @@ function cellsOf(packet: Packet, records: PacketRecord[], schema: Schema): Fact[
       ownValue(cellsByFamily, record.name.slice(0, record.name.indexOf(".")));
     cellsOfRecord?.(record, context);
   }
-  for (const [currency, balance] of balances)
+
+  // The last balance of each currency, as a bucket of the distribution.
+  for (const [currency, balance] of balances) {
     put("dist.balance", currency, String(bucketOf(balance, 1)), 1, 0);
+  }
+
+  // What the game lost before this packet: the packet and its records.
   if (isNumber(packet.dropped) && packet.dropped > 0) {
     put("dropped.packets", "", "", 1, 0);
     put("dropped.records", "", "", packet.dropped, 0);
   }
+
   return [...cells.values()];
 }
 
@@ -282,7 +302,11 @@ function stepOf(name: string, a: Fields): string {
  * @param schema - The schema it was checked against.
  * @returns The cells, the error list and the `steps` column.
  * @example
- * const { facts } = factsOf(packet, schema); // the dev console shows what this packet would count
+ * const schema = defineSchema({ version: "1-0-0" });
+ * const from = { game: "mm", version: "1.0", build: 3, platform: "web", os: "", device: null, ramGb: null, locale: "en-US", region: "US" };
+ * const packet = { packet: "p-1", schema: "1-0-0", sentAfter: 12, from, player: { id: "AAAAAAAAAAAAAAAAAAAAAA" }, session: { id: "s-1", sample: 1 }, records: [], dropped: 2 };
+ * factsOf(packet, schema);
+ * // { facts: [["packets.schema", "1-0-0", "", 1, 0], ["dropped.packets", "", "", 1, 0], ["dropped.records", "", "", 2, 0]], errors: [], steps: "" }
  */
 export function factsOf(packet: Packet, schema: Schema): PacketFacts {
   const read = (): PacketFacts => {

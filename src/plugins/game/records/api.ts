@@ -189,7 +189,9 @@ export function createRecordsApi(scope: Scope): RecordsApi {
     const kinds = Object.hasOwn(config.schema.fields, name)
       ? config.schema.fields[name]
       : undefined;
-    if (!state.on || session === undefined || kinds === undefined || !allowed(state, name)) {
+    const isRefused =
+      !state.on || session === undefined || kinds === undefined || !allowed(state, name);
+    if (isRefused) {
       state.dropped += 1;
       return;
     }

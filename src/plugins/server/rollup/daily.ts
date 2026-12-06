@@ -48,11 +48,16 @@ export async function dailyRun(
   now: number,
   chunkPackets?: number
 ): Promise<NightRun> {
+  // Read the day that ended and plan its parts within the metric rows left.
   const night = await readNight(database, addDays(dayOf(now), -1));
   const allowance: Allowance = { left: limits.metricsRows - usedOf(night), rows: 0 };
   const playerChunk = chunkPackets ?? playersPackets;
   const plan = stepDown(allowance.left, needsOf(night, playerChunk));
+
+  // Write the day's own cells and detail while rows are left.
   if (allowance.left > 0) await writeDayCells(database, night, plan, allowance);
+
+  // Count the distributions, the players per cell and the funnel, each in its own batches.
   const parts = { allowance, chunkPackets: chunkPackets ?? runPackets };
   await countDistribution(database, night, { ...parts, on: plan.dist });
   await countPlayers(database, night, {
@@ -62,6 +67,8 @@ export async function dailyRun(
     playersRead: limits.playersRead
   });
   await countFunnel(database, night, { ...parts, on: plan.funnel, funnelRead: limits.funnelRead });
+
+  // Report the day's packets and the rows the night wrote.
   const range = rangeOf(night, night.day);
   const packets = range ? range.next - range.first : 0;
   return { day: night.day, packets, rows: allowance.rows };

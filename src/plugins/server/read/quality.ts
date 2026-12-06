@@ -46,9 +46,12 @@ export async function queryQuarantine(
   database: D1Database,
   input: RangeInput
 ): Promise<Page<QuarantineRow> | undefined> {
+  // Refuse a cursor that is not a day of the range.
   const { from } = input.range;
   const top = input.cursor ?? input.range.to;
   if (!isRange({ from, to: top }) || top > input.range.to) return;
+
+  // Read the rows of the newest day up to the cursor, and the day before it, in one batch.
   const newest = "(SELECT MAX(day) FROM quarantine WHERE day >= ?1 AND day <= ?2)";
   const [rows, older] = await database.batch([
     database
@@ -60,6 +63,8 @@ export async function queryQuarantine(
       .prepare(`SELECT MAX(day) AS day FROM quarantine WHERE day >= ?1 AND day < ${newest}`)
       .bind(from, top)
   ]);
+
+  // Build the page, with the older day as its cursor when one holds rows.
   const [next] = rowsOf<{ day: string | null }>(older);
   const page: Page<QuarantineRow> = {
     rows: rowsOf<QuarantineRow>(rows).map(row => ({ ...row, body: withoutPlayer(row.body) })),
@@ -194,22 +199,27 @@ export async function querySummary(
   input: SummaryInput,
   today = dayOf(Date.now())
 ): Promise<QualitySummary> {
+  // Read everything the summary holds in one batch.
   const [deletes, accepted, counters, quarantine, cells, retention] = await database.batch(
     summaryStatements(database, input, today)
   );
+
+  // Gather the counters, the quarantined packets by reason and the quality cells.
   const counted = new Map(rowsOf<Named>(counters).map(row => [row.name, row.value]));
   const counter = (name: string) => counted.get(name) ?? 0;
-  const reasons = reasonsOf(rowsOf<Named>(quarantine), counted);
+  const kept = rowsOf<Named>(quarantine);
+  const reasons = reasonsOf(kept, counted);
+  const keptPackets = kept.reduce((sum, row) => sum + row.value, 0);
   const quality = rowsOf<QualityCell>(cells);
   const clock = sumsOf(quality, "sessions.clock", true);
   const [run] = rowsOf<{ day: string; rows: number }>(retention);
-  let kept = 0;
-  for (const row of rowsOf<Named>(quarantine)) kept += row.value;
+
+  // Assemble the summary, one block per part of the answer.
   return {
     packets: {
       accepted: rowsOf<Named>(accepted)[0]?.value ?? 0,
       duplicate: counter("packets.duplicate"),
-      quarantined: kept + counter("packets.quarantined"),
+      quarantined: keptPackets + counter("packets.quarantined"),
       counted: counter("packets.counted")
     },
     quarantine: reasons,

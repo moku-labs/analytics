@@ -13,8 +13,6 @@ import type { State } from "../types";
  * @param project - The project id.
  * @param day - The server day.
  * @param name - The counter, such as `packets.duplicate`.
- * @example
- * addPending(ctx.state, "mm7k2", "2026-12-05", "packets.duplicate");
  */
 export function addPending(state: State, project: string, day: string, name: string): void {
   const counters = state.pending.get(project) ?? {};
@@ -29,8 +27,6 @@ export function addPending(state: State, project: string, day: string, name: str
  * @param state - The plugin state.
  * @param project - The project id.
  * @returns The counters as `"day name" -> value`.
- * @example
- * const riding = pendingOf(ctx.state, "mm7k2"); // { "2026-12-05 packets.duplicate": 3 }
  */
 export function pendingOf(state: State, project: string): Record<string, number> | undefined {
   const counters = state.pending.get(project);
@@ -44,8 +40,6 @@ export function pendingOf(state: State, project: string): Record<string, number>
  * @param state - The plugin state.
  * @param project - The project id.
  * @param written - The counters the batch wrote.
- * @example
- * settlePending(ctx.state, "mm7k2", riding);
  */
 export function settlePending(
   state: State,

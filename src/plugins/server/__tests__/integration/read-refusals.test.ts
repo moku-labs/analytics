@@ -166,7 +166,9 @@ describe("the audit row", { timeout: 30_000 }, () => {
   it("a call with no detail leaves a row whose detail is an empty object", async () => {
     const test = await fixtureBench();
     const actor = { id: "rita@example.com", role: "read" as const };
-    await test.app.analytics.audit.record(test.env, actor, "metrics.query", project);
+    // an untyped caller that omits the detail
+    const untyped = test.app.analytics.audit.record as (...parts: unknown[]) => Promise<unknown>;
+    await untyped(test.env, actor, "metrics.query", project);
     const [row] = await rows<{ detail: string; method: string; project: string }>(
       test.shared,
       "SELECT method, project, detail FROM audit"

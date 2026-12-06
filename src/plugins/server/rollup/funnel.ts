@@ -173,6 +173,28 @@ function finalStatements(
 }
 
 /**
+ * Whether the next chunk may run: one is still planned, the night has rows left, and the first
+ * chunk runs unbraked while a later one needs the reads so far and its guess within `funnelRead`.
+ *
+ * @param input - How the funnel runs.
+ * @param run - The chunks planned and done, the rows read so far and the guess of the next chunk.
+ * @param run.planned - `T`.
+ * @param run.done - The chunks done.
+ * @param run.read - The rows read so far.
+ * @param run.next - The larger of the guess and the last chunk's reads.
+ * @returns Whether to run the next chunk.
+ */
+function mayRunChunk(
+  input: FunnelInput,
+  run: { planned: number; done: number; read: number; next: number }
+): boolean {
+  const isPlanned = run.done < run.planned;
+  const hasAllowance = input.allowance.left > 0;
+  const fitsBrake = run.done === 0 || run.read + run.next <= input.funnelRead;
+  return isPlanned && hasAllowance && fitsBrake;
+}
+
+/**
  * Runs the chunks into `funnel_work` while the brake and the allowance allow, then the last batch.
  *
  * @param database - The game database.
@@ -195,11 +217,7 @@ async function runChunks(
   let read = 0;
   let next = plan.guess;
   let done = 0;
-  while (
-    done < planned &&
-    input.allowance.left > 0 &&
-    (done === 0 || read + next <= input.funnelRead)
-  ) {
+  while (mayRunChunk(input, { planned, done, read, next })) {
     const clear = done === 0 ? [database.prepare("DELETE FROM funnel_work")] : [];
     const count = counting(database, [chunkCount(database, window, { index: done, of: chunks })]);
     const results = await database.batch([...clear, ...count]);
@@ -242,7 +260,8 @@ export async function countFunnel(
     input.funnelRead,
     maxFunnelChunks
   );
-  if (!input.on || (chunks > 0 && planned === 0) || input.allowance.left <= 0) {
+  const isSkipped = !input.on || (chunks > 0 && planned === 0) || input.allowance.left <= 0;
+  if (isSkipped) {
     await database.batch([setStatus(database, night.day, "funnel", "allowance")]);
     return { chunks, done: 0 };
   }

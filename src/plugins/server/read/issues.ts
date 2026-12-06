@@ -173,6 +173,82 @@ function afterOf(
   return { key: sort === "sessions" ? Number(key) : key, issue: Number(issue) };
 }
 
+/** The count of one issue on one day, as the `issue_days` rows sum. */
+type IssueDayCount = { issue: number; day: string; count: number };
+
+/**
+ * The `AND i.status …` clause of `issues.list`: the statuses named, or every status but `ignored`.
+ * A named list is bound as the next parameter of `values`.
+ *
+ * @param status - The statuses asked for, if any.
+ * @param values - The bound values so far; the list is pushed onto it.
+ * @returns The SQL.
+ */
+function statusClause(status: IssuesQuery["status"], values: (string | number)[]): string {
+  if (!status) return "AND i.status <> 'ignored'";
+  values.push(JSON.stringify(status));
+  return `AND i.status IN (SELECT value FROM json_each(?${values.length}))`;
+}
+
+/**
+ * The `AND (sort key, issue) < (…)` clause of a page after a cursor, or `""` for the first page.
+ * The key and the id are bound as the next two parameters of `values`.
+ *
+ * @param sort - The sort.
+ * @param after - The cursor, if any.
+ * @param values - The bound values so far; the key and the id are pushed onto it.
+ * @returns The SQL.
+ */
+function keysetClause(
+  sort: IssuesQuery["sort"],
+  after: ReturnType<typeof afterOf>,
+  values: (string | number)[]
+): string {
+  if (!after) return "";
+  values.push(after.key);
+  const key = `?${values.length}`;
+  values.push(after.issue);
+  const issue = `?${values.length}`;
+  return `AND (${sortKeys[sort].column}, i.issue) < (${key}, ${issue})`;
+}
+
+/**
+ * The counts per day of the issues of a page, inside the range and the filters, and whether the
+ * range has a day with sampled packets; one `batch()`.
+ *
+ * @param database - The game database.
+ * @param input - The query.
+ * @param page - The issues of the page.
+ * @returns The counts by issue, and the estimate flag.
+ */
+async function readDays(
+  database: D1Database,
+  input: IssuesQuery,
+  page: readonly StoredIssue[]
+): Promise<{ counts: Map<number, IssueDayCount[]>; estimated: boolean }> {
+  const { range, filters } = input;
+  const ids = JSON.stringify(page.map(row => row.issue));
+  const daysWhere = whereOf(filters, ["version", "platform"], 4);
+  const [days, sampled] = await database.batch([
+    database
+      .prepare(
+        `SELECT issue, day, SUM(count) AS count FROM issue_days WHERE issue IN (SELECT value FROM json_each(?1))
+         AND day >= ?2 AND day <= ?3${daysWhere.sql} GROUP BY issue, day ORDER BY issue, day`
+      )
+      .bind(ids, range.from, range.to, ...daysWhere.values),
+    database
+      .prepare(
+        "SELECT EXISTS (SELECT 1 FROM days WHERE day >= ?1 AND day <= ?2 AND estimated = 1) AS estimated"
+      )
+      .bind(range.from, range.to)
+  ]);
+  const [flag] = rowsOf<{ estimated: number }>(sampled);
+  return {
+    counts: Map.groupBy(rowsOf<IssueDayCount>(days), row => row.issue),
+    estimated: flag?.estimated === 1
+  };
+}
+
 /**
  * `issues.list`: the issues seen on a day of the range (with the version and platform filters),
  * `listPageRows` a page, in the order of the sort (newest or largest first, the id breaking ties),
@@ -191,24 +267,18 @@ export async function listIssues(
   scope: ReadScope
 ): Promise<ReadResult<IssuePage>> {
   const { range, sort, filters } = input;
+
+  // Read the cursor: a text that is not one of this sort is a bad input.
   const after = input.cursor === undefined ? undefined : afterOf(sort, input.cursor);
   if (input.cursor !== undefined && !after) return refused(400, "bad-input");
+
+  // Build the filter SQL; each clause binds its values after the ones before it.
   const where = whereOf(filters, ["version", "platform"], 3);
   const values: (string | number)[] = [range.from, range.to, ...where.values];
-  const next = () => `?${values.length + 1}`;
-  let status = "AND i.status <> 'ignored'";
-  if (input.status) {
-    values.push(JSON.stringify(input.status));
-    status = `AND i.status IN (SELECT value FROM json_each(?${values.length}))`;
-  }
-  let keyset = "";
-  if (after) {
-    const key = next();
-    values.push(after.key);
-    const issue = next();
-    values.push(after.issue);
-    keyset = `AND (${sortKeys[sort].column}, i.issue) < (${key}, ${issue})`;
-  }
+  const status = statusClause(input.status, values);
+  const keyset = keysetClause(sort, after, values);
+
+  // Read the page, with one row more to know whether another page follows.
   const { database } = scope;
   const found = await database
     .prepare(
@@ -220,25 +290,11 @@ export async function listIssues(
     .all<StoredIssue>();
   const more = found.results.length > listPageRows;
   const page = found.results.slice(0, listPageRows);
-  const ids = JSON.stringify(page.map(row => row.issue));
-  const daysWhere = whereOf(filters, ["version", "platform"], 4);
-  const [days, sampled] = await database.batch([
-    database
-      .prepare(
-        `SELECT issue, day, SUM(count) AS count FROM issue_days WHERE issue IN (SELECT value FROM json_each(?1))
-         AND day >= ?2 AND day <= ?3${daysWhere.sql} GROUP BY issue, day ORDER BY issue, day`
-      )
-      .bind(ids, range.from, range.to, ...daysWhere.values),
-    database
-      .prepare(
-        "SELECT EXISTS (SELECT 1 FROM days WHERE day >= ?1 AND day <= ?2 AND estimated = 1) AS estimated"
-      )
-      .bind(range.from, range.to)
-  ]);
-  const counts = Map.groupBy(
-    rowsOf<{ issue: number; day: string; count: number }>(days),
-    row => row.issue
-  );
+
+  // Read the days of the page's issues and whether the range has a sampled day.
+  const { counts, estimated } = await readDays(database, input, page);
+
+  // Assemble the rows and the cursor of the next page.
   const rows = page.map(row =>
     issueRowOf(
       row,
@@ -246,9 +302,8 @@ export async function listIssues(
     )
   );
   const last = page.at(-1);
-  const [flag] = rowsOf<{ estimated: number }>(sampled);
   return ok({
-    estimated: flag?.estimated === 1,
+    estimated,
     rows,
     more,
     ...(more && last ? { cursor: cursorOf(sort, last) } : {})

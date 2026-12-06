@@ -154,6 +154,28 @@ function refusalOf(night: Night, input: PlayersInput, planned: number): string |
 }
 
 /**
+ * Whether the next chunk may run: one is still planned, and the first chunk runs unbraked while a
+ * later one needs rows left in the night and the reads so far plus its guess within `playersRead`.
+ *
+ * @param input - How the run goes.
+ * @param run - The chunks planned and done, the rows read so far and the guess of the next chunk.
+ * @param run.planned - The chunks planned.
+ * @param run.done - The chunks done.
+ * @param run.read - The rows read so far.
+ * @param run.next - The larger of the guess and the last chunk's reads.
+ * @returns Whether to run the next chunk.
+ */
+function mayRunChunk(
+  input: PlayersInput,
+  run: { planned: number; done: number; read: number; next: number }
+): boolean {
+  const isPlanned = run.done < run.planned;
+  const fitsBrake =
+    run.done === 0 || (input.allowance.left > 0 && run.read + run.next <= input.playersRead);
+  return isPlanned && fitsBrake;
+}
+
+/**
  * Runs the planned chunks while the brake and the allowance allow: after each chunk its real
  * `rows_read` is added, and the next chunk runs only when the sum and the larger of the guess
  * and the last chunk's reads stay within `playersRead`. The planned last chunk closes D in its
@@ -179,10 +201,7 @@ async function runChunks(
   let read = 0;
   let next = plan.guess;
   let done = 0;
-  while (
-    done < planned &&
-    (done === 0 || (input.allowance.left > 0 && read + next <= input.playersRead))
-  ) {
+  while (mayRunChunk(input, { planned, done, read, next })) {
     const marks =
       done === planned - 1
         ? closeDay(database, day, { chunks, done: planned })

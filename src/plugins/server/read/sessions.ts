@@ -289,6 +289,38 @@ function sumByTime(context: Context, cells: readonly Cell[]): Health[] {
 }
 
 /**
+ * One row by time from its summed cells: the group values, the sessions, the values of a row that
+ * is not small and the player value.
+ *
+ * @param context - The answer's context.
+ * @param health - The summed row.
+ * @returns The row, and whether a part day's scale multiplied its player value.
+ */
+function timeRowOf(context: Context, health: Health): { row: HealthRow; scaled: boolean } {
+  // Take the group values back out of the row's key.
+  const [day = "", version = ""] = health.key.split("\u001F");
+  const groups: Partial<HealthRow> = {};
+  if (context.query.by.includes("day")) groups.day = day;
+  if (context.query.by.includes("version")) groups.version = version;
+
+  // Read the row's player value and, unless it is small, its means, shares and percentiles.
+  const players = timePlayers(context, groups.day, groups.version);
+  const total = totalOf(health.status);
+  const values = isSmall(health.ended) ? {} : timeValues(health);
+
+  return {
+    row: {
+      ...groups,
+      sessions: suppress(total, health.ended),
+      ...values,
+      players: players.players,
+      playersWhy: players.playersWhy
+    },
+    scaled: players.scaled
+  };
+}
+
+/**
  * The rows by time.
  *
  * @param context - The answer's context.
@@ -301,21 +333,9 @@ function timeRows(
 ): { rows: HealthRow[]; scaled: boolean } {
   let scaled = false;
   const rows = sumByTime(context, cells).map(health => {
-    const [day = "", version = ""] = health.key.split("\u001F");
-    const groups: Partial<HealthRow> = {};
-    if (context.query.by.includes("day")) groups.day = day;
-    if (context.query.by.includes("version")) groups.version = version;
-    const players = timePlayers(context, groups.day, groups.version);
-    scaled ||= players.scaled;
-    const total = totalOf(health.status);
-    const values = isSmall(health.ended) ? {} : timeValues(health);
-    return {
-      ...groups,
-      sessions: suppress(total, health.ended),
-      ...values,
-      players: players.players,
-      playersWhy: players.playersWhy
-    };
+    const built = timeRowOf(context, health);
+    scaled ||= built.scaled;
+    return built.row;
   });
   return { rows, scaled };
 }
@@ -398,6 +418,66 @@ function crashedOf(
   return { crashedPlayers: Math.round((stored?.players ?? 0) * scale), scaled: scale !== 1 };
 }
 
+/** The means of a phone row: the cell each reads, by the name of the value it fills. */
+const phoneMeans = {
+  firstScreenMs: "sessions.loadDevice",
+  fps: "perf.fps",
+  slowShare: "perf.slowShare",
+  textureMb: "perf.textureMb"
+};
+
+/**
+ * The means of a phone or memory row, those that have a count; none for a screen.
+ *
+ * @param health - The summed row.
+ * @param by - The group of the row.
+ * @returns The means by value name.
+ */
+function phoneValues(health: Health, by: keyof typeof kinds): Partial<HealthRow> {
+  const phone: Partial<HealthRow> = {};
+  for (const [name, metric] of Object.entries(phoneMeans)) {
+    const mean = by === "screen" ? undefined : meanOf(health, metric);
+    if (mean !== undefined) phone[name as keyof typeof phoneMeans] = mean;
+  }
+  return phone;
+}
+
+/**
+ * One row by phone model, memory or screen from its summed cells; a small row shows its sessions
+ * and nothing else.
+ *
+ * @param context - The answer's context.
+ * @param by - The group of the rows.
+ * @param health - The summed row.
+ * @returns The row, and whether a part day's scale multiplied its player value.
+ */
+function kindRowOf(
+  context: Context,
+  by: keyof typeof kinds,
+  health: Health
+): { row: HealthRow; scaled: boolean } {
+  // The group value, the phone's usual memory size and the sessions behind the row.
+  const group: Partial<HealthRow> = { [by]: health.key };
+  if (by === "device") group.ramGb = commonRam(health.rams);
+  const sessions = suppress(totalOf(health.status), health.ended);
+  if (isSmall(health.ended))
+    return { row: { ...group, sessions, ...missing("filter") }, scaled: false };
+
+  // The players with a crash and the means of a row that is not small.
+  const crashed = crashedOf(context, kinds[by].crash, health.key);
+  return {
+    row: {
+      ...group,
+      sessions,
+      status: health.status,
+      ...phoneValues(health, by),
+      crashedPlayers: crashed.crashedPlayers,
+      ...missing("filter")
+    },
+    scaled: crashed.scaled
+  };
+}
+
 /**
  * The rows by phone model, memory or screen.
  *
@@ -412,31 +492,9 @@ function kindRows(
   const by = context.query.by[0] as keyof typeof kinds;
   let scaled = false;
   const rows = sumByKind(by, cells).map(health => {
-    const group: Partial<HealthRow> = { [by]: health.key };
-    if (by === "device") group.ramGb = commonRam(health.rams);
-    const sessions = suppress(totalOf(health.status), health.ended);
-    if (isSmall(health.ended)) return { ...group, sessions, ...missing("filter") };
-    const crashed = crashedOf(context, kinds[by].crash, health.key);
-    scaled ||= crashed.scaled;
-    const phone: Partial<HealthRow> = {};
-    const means = {
-      firstScreenMs: "sessions.loadDevice",
-      fps: "perf.fps",
-      slowShare: "perf.slowShare",
-      textureMb: "perf.textureMb"
-    };
-    for (const [name, metric] of Object.entries(means)) {
-      const mean = by === "screen" ? undefined : meanOf(health, metric);
-      if (mean !== undefined) phone[name as keyof typeof means] = mean;
-    }
-    return {
-      ...group,
-      sessions,
-      status: health.status,
-      ...phone,
-      crashedPlayers: crashed.crashedPlayers,
-      ...missing("filter")
-    };
+    const built = kindRowOf(context, by, health);
+    scaled ||= built.scaled;
+    return built.row;
   });
   return { rows, scaled };
 }

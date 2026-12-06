@@ -22,6 +22,9 @@ const severities: readonly Severity[] = ["debug", "info", "warn", "error", "fata
 /** The place filters `records.search` applies to the `packets` columns. */
 const placeNames = ["version", "platform", "country", "installWeek"] as const;
 
+/** The number of the first parameter the filters bind: `?1` and `?2` are the packet id window. */
+const firstParameter = 3;
+
 /**
  * The packet ids of a range: from the first id of its first held day to the first id past its last
  * day (or past the newest packet). `undefined` when no day of the range is held.
@@ -92,6 +95,7 @@ export async function searchRecords(
   query: RecordsQuery,
   scope: ReadScope
 ): Promise<ReadResult<Page<RecordRow>>> {
+  // Find the window of packet ids to scan: the held days of the range, below the cursor.
   const { database } = scope;
   const ids = await idsOf(database, query);
   if (!ids)
@@ -99,9 +103,14 @@ export async function searchRecords(
   const top = topOf(query.cursor, ids);
   if (top === undefined) return refused(400, "bad-input");
   const from = Math.max(ids.from, top - searchPagePackets);
-  const where = whereOf(query.filters, placeNames, 3);
-  const deviceSql = query.device === undefined ? "" : ` AND device = ?${3 + where.values.length}`;
+
+  // Build the packet filters: the place filters, then the device as the next parameter.
+  const where = whereOf(query.filters, placeNames, firstParameter);
+  const deviceParameter = firstParameter + where.values.length;
+  const deviceSql = query.device === undefined ? "" : ` AND device = ?${deviceParameter}`;
   const values = query.device === undefined ? where.values : [...where.values, query.device];
+
+  // Read the window and keep the records that match.
   const found = await searchPackets(
     database,
     { from, to: top },
@@ -115,6 +124,8 @@ export async function searchRecords(
       rows.push({ ...columns, packet: packet.packet, record });
     }
   }
+
+  // Answer with the cursor of the next window while ids of the range are left.
   return ok(from > ids.from ? { rows, more: true, cursor: String(from) } : { rows, more: false });
 }
 

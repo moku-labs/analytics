@@ -29,8 +29,6 @@ export function createState(): State {
  *
  * @param state - The plugin state.
  * @returns Server time, ms, unique in this isolate.
- * @example
- * const now = receivedAt(ctx.state); // Date.now(), or one more than the last one given
  */
 export function receivedAt(state: State): number {
   state.lastReceived = Math.max(Date.now(), state.lastReceived + 1);

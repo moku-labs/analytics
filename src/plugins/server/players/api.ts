@@ -429,6 +429,8 @@ function lastSteps(
 ): { kind: Kind; statement: D1PreparedStatement }[] {
   const steps: { kind: Kind; statement: D1PreparedStatement }[] = [];
   const open = found.open;
+
+  // The open day: its packets of the id with no upper bound, then its `player_days` rows and later.
   if (open && !openWalked) {
     const { empty, drop } = dropPlayer(database, id, { from: open.first });
     steps.push({ kind: "packets", statement: empty }, { kind: "packets", statement: drop });
@@ -441,8 +443,12 @@ function lastSteps(
         .bind(open.day, id)
     });
   }
+
+  // The older days the player has a row for but no packet range.
   const ranged = new Set(found.ranges.map(range => range.day));
   const older = found.days.filter(held => !ranged.has(held.day) && held.day < (open?.day ?? ""));
+
+  // Then the quarantine rows, the older days, and the rest: the `players` row and the issue pairs.
   return [
     ...steps,
     {

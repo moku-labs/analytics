@@ -14,6 +14,7 @@ import {
 } from "@moku-labs/game";
 import { emptySchema } from "../../protocol";
 import { createApi } from "./api-root";
+import { defaultBackgroundSeconds } from "./calendar";
 import { createHooks, start, stop } from "./lifecycle";
 import { defaultTransport, realSeams } from "./seams";
 import { createState } from "./state";
@@ -28,7 +29,7 @@ const defaultConfig: Config = {
   build: 0,
   schema: emptySchema,
   transport: defaultTransport,
-  sessions: { backgroundSeconds: 30 },
+  sessions: { backgroundSeconds: defaultBackgroundSeconds },
   seams: realSeams
 };
 

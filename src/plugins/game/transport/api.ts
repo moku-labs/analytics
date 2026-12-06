@@ -275,15 +275,23 @@ export function createTransportApi(
 
   const forgetSender = createForgetSender(scope, guard, { devLog, after: () => send() });
 
+  // Whether the network is closed or held, or the page logs its packets instead of sending them.
+  const isHeldBack = () => !network.open || network.held || devLog();
+
   const send: TransportApi["send"] = () => {
+    // One request at a time, and a waiting forget request goes first.
     if (state.sending || forgetSender.send()) return;
     const entry = state.queue[0];
-    if (!network.open || network.held || entry === undefined || devLog()) return;
+    if (entry === undefined || isHeldBack()) return;
+
+    // Stay inside the quiet period and the day's allowance.
     const now = seams.now();
     if (now < network.quietUntil) return;
     const day = dayOf(now);
     const sent = network.last.day === day ? network.last.sent : 0;
     if (sent >= transport.packetsPerDay) return;
+
+    // Count the send, then post the packet signed with the project key.
     network.last = { day, sent: sent + 1 };
     writeKey(scope, "last", network.last);
     state.sending = true;

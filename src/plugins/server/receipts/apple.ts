@@ -85,8 +85,6 @@ function keyOf(certificate: Certificate): Promise<CryptoKey> {
  * @param certificate - The certificate.
  * @param issuer - The certificate that should have signed it.
  * @returns Whether the signature is good; `false` for an algorithm that is not ECDSA with SHA-2.
- * @example
- * await isSignedBy(intermediate, root); // true for Apple's WWDR intermediate and Apple Root CA - G3
  */
 export async function isSignedBy(certificate: Certificate, issuer: Certificate): Promise<boolean> {
   const hash = hashes[certificate.algorithm];

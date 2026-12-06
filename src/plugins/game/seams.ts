@@ -101,15 +101,20 @@ const rawKeyBytes = 65;
  */
 async function verifySignature(key: string, text: string, signature: string): Promise<boolean> {
   try {
+    // Read the page's subtle crypto and decode the key and the signature; any missing one is `false`.
     const subtle = pageGlobal<Crypto>("crypto")?.subtle;
     const keyBytes = fromBase64url(key.replaceAll("+", "-").replaceAll("/", "_"));
     const signed = fromBase64url(signature);
     if (subtle === undefined || keyBytes === undefined || signed === undefined) return false;
+
+    // Import the public key in the form its length tells.
     const algorithm = { name: "ECDSA", namedCurve: "P-256" };
     const format = keyBytes.length === rawKeyBytes ? "raw" : "spki";
     const publicKey = await subtle.importKey(format, Uint8Array.from(keyBytes), algorithm, false, [
       "verify"
     ]);
+
+    // Check the signature over the text.
     const check = { name: "ECDSA", hash: "SHA-256" };
     return await subtle.verify(
       check,

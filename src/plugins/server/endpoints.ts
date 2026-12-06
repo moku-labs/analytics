@@ -115,6 +115,7 @@ function responseOf<T>(result: ReadResult<T>): Response {
  */
 function handle<I, T>(pick: (api: Api) => Method<I, T>) {
   return async (context: ReadContext & { require: Server.RequireFn }): Promise<Response> => {
+    // Not yet of type `I`: the method's own guard (`check` in read/guard.ts) validates it first.
     const input = (await inputOf(context)) as I;
     const method = pick(context.require(analyticsPlugin));
     return responseOf(await method(context.env, context.actor, input));

@@ -97,6 +97,7 @@ function nodeIo(): BinIo {
       const answer = await fetch(url, { method: "PUT", body: new Uint8Array(body), headers });
       return { status: answer.status };
     },
+    // The bin runs outside a plugin, so there is no `ctx.env`: the seam reads the process directly.
     env: name => process.env[name]
   };
 }
@@ -129,12 +130,17 @@ async function fields(flags: Map<string, string>, ui: BrandConsole, io: BinIo): 
  * @returns The exit code.
  */
 async function upload(flags: Map<string, string>, ui: BrandConsole, io: BinIo): Promise<number> {
+  // Read the flags and the key.
   const project = flags.get("project");
   const build = Number(flags.get("build"));
   const platform = flags.get("platform") ?? "";
   const dir = flags.get("dir");
   const buildKey = io.env(buildKeyVariable);
-  if (!project || !dir || !Number.isInteger(build) || build < 0 || !isPlatform(platform)) {
+
+  // Refuse a missing or malformed flag, and a missing key.
+  const isCompleteUpload =
+    project && dir && Number.isInteger(build) && build >= 0 && isPlatform(platform);
+  if (!isCompleteUpload) {
     ui.error(usage);
     return 1;
   }
@@ -142,6 +148,8 @@ async function upload(flags: Map<string, string>, ui: BrandConsole, io: BinIo): 
     ui.error(`moku-analytics: set ${buildKeyVariable} to the project's build key`);
     return 1;
   }
+
+  // Compile and put the maps, the seam doing only what an upload needs.
   const uploadIo: UploadIo = {
     run: async () => ({ code: 1, stdout: "" }),
     read: io.read,

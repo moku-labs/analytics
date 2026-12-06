@@ -33,6 +33,39 @@ set to its key (for example `storage: { maps: { name: "maps", binding: "MAPS" } 
 `bucket: "maps"`). Without them the upload answers `503` `no-storage` and every issue is grouped
 unmapped, by type and message.
 
+## Config
+
+Set it through `pluginConfigs: { analytics: { ... } }`. What a person changes without a deploy
+(control, budget, retention, keys, schemas) lives in the shared `projects` row, not here.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `shared` | `string` | `""` | Key of the d1 instance that is the shared database. Empty: every method answers `503` `not-configured`. |
+| `bucket` | `string` | `""` | Key of the storage (R2) instance. Empty: no source maps, no archive. |
+| `rateLimit` | `string` | `""` | Name of a Workers rate-limit binding (layer 2). Empty: the check is skipped. |
+| `projects` | `Record<string, { database: string }>` | `{}` | Project id -> the key of that game's d1 instance. |
+
+## API
+
+`app.analytics` in the console's worker app, `ctx.require(analyticsPlugin)` inside an endpoint:
+
+- `ingest.accept(env, exec, request)`: accepts one packet from a game.
+- `forget.accept(env, exec, request)`: takes a game's request to delete its player's data;
+  `forget.run(env)` is the scheduled sweep.
+- `time.answer(env, request)`: answers the signed server time for a nonce.
+- `rollup.hourly(env)`, `rollup.daily(env)`: the scheduled runs that turn packets into metric tables.
+- `sourcemaps.put(env, request)`: stores one compiled source-map lookup file.
+- `receipts.check(env, request)`: checks one purchase receipt with its store.
+- `read`: the read API of the console, by group: `projects`, `metrics`, `sessions`, `quality`,
+  `issues`, `records`, `players`. Each method takes `(env, actor, input)`, checks the role and the
+  input, and answers a `ReadResult`.
+- `audit`: `record(env, actor, method, project, detail)` writes one audit row and never throws;
+  `list(env, actor, input)` pages the log, admin only.
+
+## Events
+
+None. The plugin emits no events.
+
 ## Modules
 
 | Folder | Holds | Stage |

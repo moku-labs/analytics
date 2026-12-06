@@ -45,6 +45,12 @@ type PlayerCell = {
   behind: number;
 };
 
+/** Joins the parts of a map key; no day, group value or metric holds it. */
+const unitSeparator = "\u001F";
+
+/** The filters only `metrics_detail` carries: asking for one, or grouping by it, reads that table. */
+const detailFilters: readonly (keyof Filters)[] = ["country", "installWeek"];
+
 /** The windows of `players.active` and the cells that hold them. */
 const windowMetrics: Readonly<Record<string, string>> = Object.freeze({
   week: "players.activeWeek",
@@ -238,7 +244,7 @@ function playerKeysOf(
   const seconds = shape.keys.length < 2 ? [""] : ["*", ""];
   const k2 = whole && rest.length > 0 ? [rest.join(":")] : seconds;
   const base = [cell.day, level("version"), level("platform"), first ?? ""];
-  return k2.map(second => [...base, second].join("\u001F"));
+  return k2.map(second => [...base, second].join(unitSeparator));
 }
 
 /**
@@ -283,7 +289,7 @@ type RowContext = {
  * @returns The key.
  */
 function cellKey(cell: Grouped, groups: readonly Group[]): string {
-  return [cell.day, ...groups.map((_group, index) => cell[`g${index}`])].join("\u001F");
+  return [cell.day, ...groups.map((_group, index) => cell[`g${index}`])].join(unitSeparator);
 }
 
 /**
@@ -352,6 +358,101 @@ function rowOf(context: RowContext, cell: Grouped): { row: MetricRow; scaled: bo
   };
 }
 
+/** Where a query reads its cells: the table, the stored metric and the filters to apply. */
+type Source = {
+  table: string;
+  metric: string;
+  applied: readonly string[];
+  /** Whether the cells come from `metrics_detail`. */
+  detail: boolean;
+  /** Whether the metric is a window of `players.active` (its cell is not the query's metric). */
+  windowed: boolean;
+};
+
+/**
+ * The table, the stored metric and the filters a query reads: a window of `players.active` has
+ * its own cell and no version filter; a place filter or group on a metric with a detail table
+ * reads `metrics_detail`.
+ *
+ * @param shape - The metric's shape.
+ * @param query - The query.
+ * @param groups - The groups.
+ * @returns The source.
+ */
+function sourceOf(shape: MetricShape, query: MetricsQuery, groups: readonly Group[]): Source {
+  const windowed =
+    query.metric === "players.active" ? (windowMetrics[query.window ?? "day"] ?? "") : "";
+  const byPlace = groups.some(group => group.name === "country" || group.name === "installWeek");
+  const detail = shape.detail && (ignoredOf(query.filters, detailFilters).length > 0 || byPlace);
+  return {
+    table: detail ? "metrics_detail" : "metrics",
+    metric: windowed || query.metric,
+    applied: [windowed ? "" : "version", "platform", ...(detail ? detailFilters : [])],
+    detail,
+    windowed: windowed !== ""
+  };
+}
+
+/**
+ * The statements of one answer, in the order `queryCells` reads the batch: the cells, the days of
+ * the range and `through`, the stored players of the metric, the `players.active` cells and, for
+ * a `game.<name>` event with number fields, their sums.
+ *
+ * @param database - The game database.
+ * @param plan - What to read.
+ * @param plan.source - Where the cells are.
+ * @param plan.query - The query.
+ * @param plan.groups - The groups.
+ * @param plan.fields - The number fields of the event.
+ * @returns The statements.
+ */
+function batchOf(
+  database: D1Database,
+  plan: {
+    source: Source;
+    query: MetricsQuery;
+    groups: readonly Group[];
+    fields: readonly string[];
+  }
+): D1PreparedStatement[] {
+  const { source, query, groups, fields } = plan;
+  const { table, metric, applied } = source;
+  return [
+    cellsStatement(database, { table, metric, applied }, query, groups),
+    ...dayStatements(database, query.range),
+    database
+      .prepare(
+        "SELECT day, version, platform, k1, k2, players, behind FROM metric_players WHERE metric = ?1 AND day >= ?2 AND day <= ?3"
+      )
+      .bind(metric, query.range.from, query.range.to),
+    cellsStatement(database, { table, metric: "players.active", applied }, query, groups),
+    ...(fields.length > 0
+      ? [sumsStatement(database, { table, metric, applied }, query, groups, fields)]
+      : [])
+  ];
+}
+
+/**
+ * The sums of the number fields, by the cell they belong to: day and groups -> field -> sum.
+ *
+ * @param summed - The result of the sums statement; `undefined` without number fields.
+ * @param metric - The event, `game.<name>`, whose `#<field>` suffix names the field.
+ * @param groups - The groups.
+ * @returns The sums.
+ */
+function sumsByCell(
+  summed: D1Result | undefined,
+  metric: string,
+  groups: readonly Group[]
+): Map<string, Record<string, number>> {
+  const sums = new Map<string, Record<string, number>>();
+  for (const cell of rowsOf<Grouped & { metric: string }>(summed)) {
+    const key = cellKey(cell, groups);
+    sums.set(key, { ...sums.get(key), [cell.metric.slice(metric.length + 1)]: cell.sum });
+  }
+  return sums;
+}
+
 /**
  * Answers `metrics.query` from the cells, in one `batch()`: the cells, the days of the range,
  * `through`, the stored players of the metric and, for `perPlayer`, the `players.active` cells
@@ -374,60 +475,42 @@ export async function queryCells(
   shape: MetricShape,
   scope: { today: string; schemas: readonly Schema[] }
 ): Promise<MetricsAnswer> {
-  const { today } = scope;
+  // Derive what the query reads: the number fields, the groups, the table and the stored metric.
   const fields = shape.values.includes("sums") ? fieldsOf(scope.schemas, query.metric) : [];
   const groups = groupsOf(shape, query.by);
-  const windowed =
-    query.metric === "players.active" ? (windowMetrics[query.window ?? "day"] ?? "") : "";
-  const metric = windowed || query.metric;
-  const place: (keyof Filters)[] = ["country", "installWeek"];
-  const byPlace = groups.some(group => group.name === "country" || group.name === "installWeek");
-  const detail = shape.detail && (ignoredOf(query.filters, place).length > 0 || byPlace);
-  const applied = [windowed ? "" : "version", "platform", ...(detail ? place : [])];
-  const table = detail ? "metrics_detail" : "metrics";
-  const statements = [
-    cellsStatement(database, { table, metric, applied }, query, groups),
-    ...dayStatements(database, query.range),
-    database
-      .prepare(
-        "SELECT day, version, platform, k1, k2, players, behind FROM metric_players WHERE metric = ?1 AND day >= ?2 AND day <= ?3"
-      )
-      .bind(metric, query.range.from, query.range.to),
-    cellsStatement(database, { table, metric: "players.active", applied }, query, groups),
-    ...(fields.length > 0
-      ? [sumsStatement(database, { table, metric, applied }, query, groups, fields)]
-      : [])
-  ];
+  const source = sourceOf(shape, query, groups);
+
+  // Run the one batch: cells, days, `through`, stored players, active players, field sums.
+  const statements = batchOf(database, { source, query, groups, fields });
   const [cells, days, through, stored, active, summed] = await database.batch(statements);
   const known = daysOf(days, through);
-  const sums = new Map<string, Record<string, number>>();
-  for (const cell of rowsOf<Grouped & { metric: string }>(summed)) {
-    const key = cellKey(cell, groups);
-    sums.set(key, { ...sums.get(key), [cell.metric.slice(metric.length + 1)]: cell.sum });
-  }
+
+  // Share the results with every row of the answer.
   const context: RowContext = {
     fields,
-    sums,
+    sums: sumsByCell(summed, source.metric, groups),
     shape,
     query,
     groups,
-    fit: fitOf(shape, query, groups, detail),
-    today,
+    fit: fitOf(shape, query, groups, source.detail),
+    today: scope.today,
     days: new Map(known.days.map(day => [day.day, day])),
     players: new Map(
       rowsOf<PlayerCell>(stored).map(cell => [
-        [cell.day, cell.version, cell.platform, cell.k1, cell.k2].join("\u001F"),
+        [cell.day, cell.version, cell.platform, cell.k1, cell.k2].join(unitSeparator),
         cell
       ])
     ),
     active: new Map(rowsOf<Grouped>(active).map(cell => [cellKey(cell, groups), cell.count]))
   };
+
+  // Build one row per cell and assemble the answer.
   const built = rowsOf<Grouped>(cells).map(cell => rowOf(context, cell));
   return {
     metric: query.metric,
     estimated: sampled(known.days) || built.some(entry => entry.scaled),
     detail: detailOf(known.days, known.through),
-    ignored: windowed ? ignoredOf(query.filters, ["version"]) : [],
+    ignored: source.windowed ? ignoredOf(query.filters, ["version"]) : [],
     rows: built.map(entry => entry.row)
   };
 }

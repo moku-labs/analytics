@@ -42,7 +42,7 @@ export const idleCursor: Cursor = Object.freeze({
   reached: 0,
   slice: 0,
   ended: 0
-}) as Cursor;
+});
 
 /**
  * The stored text of a cursor, keys always in the same order.

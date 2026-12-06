@@ -74,9 +74,11 @@ function projectRow(record: ProjectRecord): ProjectRow {
  * @returns The module.
  */
 export function createProjectsApi(ctx: ServerContext): ProjectsModule {
+  // Which projects the config names.
   const configured = (project: string) => Object.hasOwn(ctx.config.projects, project);
-  // `use` only wraps the config key in a lazy binding getter and holds no state, so one surface per
-  // database key serves every call.
+
+  // The d1 surfaces: `use` only wraps the config key in a lazy binding getter and holds no state,
+  // so one surface per database key serves every call.
   const d1 = ctx.require(d1Plugin);
   const surfaces = new Map<string, ReturnType<typeof d1.use>>();
   const surfaceOf = (key: string) => {
@@ -88,10 +90,14 @@ export function createProjectsApi(ctx: ServerContext): ProjectsModule {
   };
   const shared = () => surfaceOf(ctx.config.shared);
   const db = (project: string) => surfaceOf(ctx.config.projects[project]?.database ?? "");
+
+  // The isolate's cache of project rows, valid for `projectCacheMs`.
   const cached = (project: string) => {
     const entry = ctx.state.projects.get(project);
     return entry && Date.now() - entry.at < projectCacheMs ? entry : undefined;
   };
+
+  // One batch read of a project's row and schemas from the shared database, cached on success.
   const read = async (env: WorkerEnv, project: string) => {
     const database = shared().prepare(env);
     const [projects, schemas] = await database.batch([

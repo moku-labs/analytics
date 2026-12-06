@@ -42,6 +42,111 @@ function sourceNames(map: RawMap): string[] {
   return map.sources.map(source => `${prefix}${source ?? ""}`);
 }
 
+/** The bit of a base64 digit that says another digit of the same number follows. */
+const VLQ_CONTINUATION_BIT = 32;
+
+/** The five low bits of a base64 digit: the part of the number it carries. */
+const VLQ_VALUE_MASK = 31;
+
+/** What one more digit of a number is worth: five bits, so 32 times the digit before it. */
+const VLQ_RADIX = 32;
+
+/** The reader over a `mappings` string: the VLQ at its position and where a segment ends. */
+type MappingsReader = {
+  /** Whether the whole string is read. */
+  done(): boolean;
+  /** The character at the position, `undefined` at the end. */
+  peek(): string | undefined;
+  /** Moves one character on. */
+  skip(): void;
+  /** Whether the position is at the end of the string or at a `,` or `;`. */
+  atSeparator(): boolean;
+  /** Reads one signed base64 VLQ number and moves past it. */
+  vlq(): number;
+};
+
+/** What every segment adds to: all fields of a segment are relative to the one before it. */
+type MappingsState = {
+  line: number;
+  column: number;
+  source: number;
+  sourceLine: number;
+  sourceColumn: number;
+  name: number;
+};
+
+/**
+ * A reader that walks a `mappings` string one character or one VLQ number at a time.
+ *
+ * @param mappings - The `mappings` string.
+ * @returns The reader.
+ */
+function createMappingsReader(mappings: string): MappingsReader {
+  let at = 0;
+  const atSeparator = () => at >= mappings.length || mappings[at] === "," || mappings[at] === ";";
+  const vlq = (): number => {
+    let value = 0;
+    let scale = 1;
+    let digit = VLQ_CONTINUATION_BIT;
+    while (digit & VLQ_CONTINUATION_BIT) {
+      digit = digitOf.get(mappings[at] ?? "") ?? -1;
+      if (digit < 0) throw new Error(`bad mappings character at ${at}`);
+      value += (digit & VLQ_VALUE_MASK) * scale;
+      scale *= VLQ_RADIX;
+      at += 1;
+    }
+    // The lowest bit of the number is its sign.
+    return value % 2 === 1 ? -(value - 1) / 2 : value / 2;
+  };
+  return {
+    done: () => at >= mappings.length,
+    peek: () => mappings[at],
+    skip: () => {
+      at += 1;
+    },
+    atSeparator,
+    vlq
+  };
+}
+
+/**
+ * Reads one segment: the generated column, then the source, its line and column and the name when
+ * the segment has them. Moves the running values of `state` on.
+ *
+ * @param reader - The reader, at the start of a segment.
+ * @param state - The running values.
+ * @param lookups - The source file names and the function names the segment indexes.
+ * @param lookups.sources - The source file names.
+ * @param lookups.names - The function names.
+ * @returns The record of the segment.
+ */
+function readSegment(
+  reader: MappingsReader,
+  state: MappingsState,
+  lookups: { sources: string[]; names: string[] }
+): LookupRecord {
+  state.column += reader.vlq();
+  const record: LookupRecord = {
+    line: state.line,
+    column: state.column,
+    source: undefined,
+    sourceLine: 0,
+    name: undefined
+  };
+  if (reader.atSeparator()) return record;
+
+  state.source += reader.vlq();
+  state.sourceLine += reader.vlq();
+  state.sourceColumn += reader.vlq();
+  record.source = lookups.sources[state.source];
+  record.sourceLine = state.sourceLine + 1;
+  if (reader.atSeparator()) return record;
+
+  state.name += reader.vlq();
+  record.name = lookups.names[state.name];
+  return record;
+}
+
 /**
  * Decodes the `mappings` string: base64 VLQ segments, `,` between segments, `;` between lines.
  *
@@ -50,52 +155,28 @@ function sourceNames(map: RawMap): string[] {
  * @throws {Error} On a character that is not base64.
  */
 function decodeMappings(map: RawMap): LookupRecord[] {
-  const { mappings } = map;
-  const sources = sourceNames(map);
-  const names = map.names ?? [];
-  const records: LookupRecord[] = [];
-  let at = 0;
-  const separator = () => at >= mappings.length || mappings[at] === "," || mappings[at] === ";";
-  const vlq = (): number => {
-    let value = 0;
-    let scale = 1;
-    let digit = 32;
-    while (digit & 32) {
-      digit = digitOf.get(mappings[at] ?? "") ?? -1;
-      if (digit < 0) throw new Error(`bad mappings character at ${at}`);
-      value += (digit & 31) * scale;
-      scale *= 32;
-      at += 1;
-    }
-    return value % 2 === 1 ? -(value - 1) / 2 : value / 2;
+  // The cursor over the text, the names the segments index and the running values.
+  const reader = createMappingsReader(map.mappings);
+  const lookups = { sources: sourceNames(map), names: map.names ?? [] };
+  const state: MappingsState = {
+    line: 1,
+    column: 0,
+    source: 0,
+    sourceLine: 0,
+    sourceColumn: 0,
+    name: 0
   };
-  const state = { line: 1, column: 0, source: 0, sourceLine: 0, sourceColumn: 0, name: 0 };
-  while (at < mappings.length) {
-    if (mappings[at] === ";" || mappings[at] === ",") {
-      if (mappings[at] === ";") Object.assign(state, { line: state.line + 1, column: 0 });
-      at += 1;
+
+  // One record per segment; `;` starts the next generated line, `,` only ends a segment.
+  const records: LookupRecord[] = [];
+  while (!reader.done()) {
+    const mark = reader.peek();
+    if (mark === ";" || mark === ",") {
+      if (mark === ";") Object.assign(state, { line: state.line + 1, column: 0 });
+      reader.skip();
       continue;
     }
-    state.column += vlq();
-    const record: LookupRecord = {
-      line: state.line,
-      column: state.column,
-      source: undefined,
-      sourceLine: 0,
-      name: undefined
-    };
-    if (!separator()) {
-      state.source += vlq();
-      state.sourceLine += vlq();
-      state.sourceColumn += vlq();
-      record.source = sources[state.source];
-      record.sourceLine = state.sourceLine + 1;
-      if (!separator()) {
-        state.name += vlq();
-        record.name = names[state.name];
-      }
-    }
-    records.push(record);
+    records.push(readSegment(reader, state, lookups));
   }
   return records;
 }
@@ -146,10 +227,13 @@ export async function uploadMaps(
   input: UploadMapsInput,
   io: UploadIo
 ): Promise<CliResult<{ files: number; bytes: number }>> {
+  // The endpoint without a trailing slash, and the totals the run adds up.
   const base = input.endpoint.endsWith("/") ? input.endpoint.slice(0, -1) : input.endpoint;
   let files = 0;
   let bytes = 0;
+
   for (const path of await io.list(input.dir)) {
+    // Compile the map; a map that does not compile stops the run.
     const file = minifiedName(path);
     let body: Uint8Array;
     try {
@@ -160,20 +244,27 @@ export async function uploadMaps(
         error: `${file}: ${error instanceof Error ? error.message : "unreadable"}`
       };
     }
+
+    // Address the PUT. The server reads the size from `content-length` before it reads the body
+    // (cap of 50 MB).
     const url = `${base}/v1/sourcemaps/${encodeURIComponent(input.project)}/${input.build}/${input.platform}/${encodeURIComponent(file)}`;
-    // The server reads the size from `content-length` before it reads the body (cap of 50 MB).
     const headers = {
       authorization: `Bearer ${input.buildKey}`,
       "content-type": "application/octet-stream",
       "content-length": String(body.byteLength)
     };
+
+    // Send it; a refusal stops the run.
     const answer = await io.put(url, body, headers);
     if (answer.status !== 200) {
       return { ok: false, error: `${file}: the server answered ${answer.status}` };
     }
+
+    // Report the file and count it.
     io.print(`${file}\t${body.byteLength} bytes`);
     files += 1;
     bytes += body.byteLength;
   }
+
   return { ok: true, value: { files, bytes } };
 }

@@ -249,6 +249,34 @@ function targetMapOf(
 }
 
 /**
+ * One batch read of what the database already knows about the asked frames: their cached `frames`
+ * rows and the `source_maps` rows of their minified files.
+ *
+ * @param database - The game database.
+ * @param asks - The raw frames.
+ * @returns The cached frame rows and the map rows.
+ */
+async function readCaches(
+  database: D1Database,
+  asks: readonly FrameAsk[]
+): Promise<{ cachedRows: CachedFrame[]; mapRows: MapRow[] }> {
+  const files = asks.map(ask => [ask.build, ask.platform, positionOf(ask.raw)?.file ?? ""]);
+  const [cached, maps] = await database.batch([
+    database
+      .prepare(
+        "SELECT f.build, f.platform, f.raw, f.file, f.line, f.name FROM json_each(?1) j JOIN frames f ON f.build = j.value ->> 0 AND f.platform = j.value ->> 1 AND f.raw = j.value ->> 2"
+      )
+      .bind(JSON.stringify(asks.map(ask => [ask.build, ask.platform, ask.raw]))),
+    database
+      .prepare(
+        "SELECT DISTINCT m.build, m.platform, m.file, m.object FROM json_each(?1) j JOIN source_maps m ON m.build = j.value ->> 0 AND m.platform = j.value ->> 1 AND m.file = j.value ->> 2"
+      )
+      .bind(JSON.stringify(files))
+  ]);
+  return { cachedRows: rowsOf<CachedFrame>(cached), mapRows: rowsOf<MapRow>(maps) };
+}
+
+/**
  * Builds the sourcemaps module over the storage plugin, reached with `ctx.has` and `ctx.require`
  * only when `config.bucket` is set.
  *
@@ -317,28 +345,23 @@ export function createSourcemapsApi(
     project: string,
     asks: readonly FrameAsk[]
   ): Promise<Resolution> => {
+    // Guard: without a bucket or frames nothing resolves.
     const frames = new Map<string, SourceFrame | undefined>();
     const fresh: Resolution["fresh"] = [];
     const bucket = bucketOf();
     if (!bucket || asks.length === 0) return { frames, fresh };
+
+    // Read the cached frames and the uploaded maps of the asked files in one batch.
     const database = projects.db(project).prepare(env);
-    const files = asks.map(ask => [ask.build, ask.platform, positionOf(ask.raw)?.file ?? ""]);
-    const [cached, maps] = await database.batch([
-      database
-        .prepare(
-          "SELECT f.build, f.platform, f.raw, f.file, f.line, f.name FROM json_each(?1) j JOIN frames f ON f.build = j.value ->> 0 AND f.platform = j.value ->> 1 AND f.raw = j.value ->> 2"
-        )
-        .bind(JSON.stringify(asks.map(ask => [ask.build, ask.platform, ask.raw]))),
-      database
-        .prepare(
-          "SELECT DISTINCT m.build, m.platform, m.file, m.object FROM json_each(?1) j JOIN source_maps m ON m.build = j.value ->> 0 AND m.platform = j.value ->> 1 AND m.file = j.value ->> 2"
-        )
-        .bind(JSON.stringify(files))
-    ]);
-    for (const row of rowsOf<CachedFrame>(cached)) frames.set(frameKey(row), cachedFrameOf(row));
+    const { cachedRows, mapRows } = await readCaches(database, asks);
+    for (const row of cachedRows) frames.set(frameKey(row), cachedFrameOf(row));
+
+    // Index the object keys of the maps by build, platform and file.
     const objects = new Map(
-      rowsOf<MapRow>(maps).map(row => [mapKey(row.build, row.platform, row.file), row.object])
+      mapRows.map(row => [mapKey(row.build, row.platform, row.file), row.object])
     );
+
+    // Read the frames the cache lacks from their lookup files, in order.
     for (const ask of asks) {
       const key = frameKey(ask);
       if (frames.has(key)) continue;
@@ -348,6 +371,7 @@ export function createSourcemapsApi(
       frames.set(key, frame);
       fresh.push({ ask, frame });
     }
+
     return { frames, fresh };
   };
 

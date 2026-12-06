@@ -71,8 +71,67 @@ async function writeBudgetDay(
 }
 
 /**
- * The hourly run of one game: the batch, then the raw fingerprints it may still resolve. A failed
- * resolution keeps the batch's report and says so in the note; the raw fingerprints wait.
+ * The batch part of the hourly run of one game: the packets past the watermark counted. A game
+ * that is unknown or whose count failed has its final report and no window.
+ *
+ * @param ctx - The plugin context.
+ * @param projects - The projects module.
+ * @param env - The cron's bindings.
+ * @param project - The project id.
+ * @returns The game's report so far, and the window of packets the batch counted, if any.
+ */
+async function hourlyBatch(
+  ctx: ServerContext,
+  projects: ProjectsModule,
+  env: WorkerEnv,
+  project: string
+): Promise<{ report: GameReport; window: PacketWindow | undefined }> {
+  try {
+    const found = await projects.lookup(env, project);
+    if (!found) {
+      return { report: { project, packets: 0, rows: 0, note: "unknown" }, window: undefined };
+    }
+    const run = await hourlyRun(projects.db(project).prepare(env), found.row.limits, Date.now());
+    const { window, ...game } = run;
+    return { report: { project, ...game }, window };
+  } catch (error) {
+    const note = failed(ctx, "analytics:hourly-failed", project, error);
+    return { report: { project, packets: 0, rows: 0, note }, window: undefined };
+  }
+}
+
+/**
+ * The resolve part of the hourly run of one game: the raw fingerprints of the batch's window. A
+ * failed resolution keeps the batch's report and says so in the note; the raw fingerprints wait.
+ *
+ * @param ctx - The plugin context.
+ * @param issues - The issues module.
+ * @param env - The cron's bindings.
+ * @param input - The batch's report and window, and the raw fingerprints the run may still resolve.
+ * @param input.project - The project id.
+ * @param input.left - Raw fingerprints left of the run's bound.
+ * @param input.report - The game's report of the batch.
+ * @param input.window - The packets the batch counted.
+ * @returns The game's entry of the report, and the raw fingerprints resolved.
+ */
+async function resolveHourly(
+  ctx: ServerContext,
+  issues: IssuesModule,
+  env: WorkerEnv,
+  input: { project: string; left: number; report: GameReport; window: PacketWindow }
+): Promise<{ report: GameReport; resolved: number }> {
+  const { project, left, report, window } = input;
+  try {
+    const done = await issues.resolve(env, project, left, window);
+    return { report: { ...report, rows: report.rows + done.rows }, resolved: done.resolved };
+  } catch (error) {
+    const note = failed(ctx, "analytics:issues-failed", project, error);
+    return { report: { ...report, note }, resolved: 0 };
+  }
+}
+
+/**
+ * The hourly run of one game: the batch, then the raw fingerprints it may still resolve.
  *
  * @param ctx - The plugin context.
  * @param modules - The projects and issues modules.
@@ -91,28 +150,13 @@ async function hourlyOf(
   input: { project: string; left: number }
 ): Promise<{ report: GameReport; resolved: number }> {
   const { project, left } = input;
-  const { projects, issues } = modules;
-  let report: GameReport;
-  let window: PacketWindow | undefined;
-  try {
-    const found = await projects.lookup(env, project);
-    if (!found) return { report: { project, packets: 0, rows: 0, note: "unknown" }, resolved: 0 };
-    const run = await hourlyRun(projects.db(project).prepare(env), found.row.limits, Date.now());
-    const { window: batch, ...game } = run;
-    report = { project, ...game };
-    window = batch;
-  } catch (error) {
-    const note = failed(ctx, "analytics:hourly-failed", project, error);
-    return { report: { project, packets: 0, rows: 0, note }, resolved: 0 };
-  }
+
+  // Count the packets past the watermark.
+  const { report, window } = await hourlyBatch(ctx, modules.projects, env, project);
+
+  // Resolve the raw fingerprints of the window; no window, nothing to resolve.
   if (!window) return { report, resolved: 0 };
-  try {
-    const done = await issues.resolve(env, project, left, window);
-    return { report: { ...report, rows: report.rows + done.rows }, resolved: done.resolved };
-  } catch (error) {
-    const note = failed(ctx, "analytics:issues-failed", project, error);
-    return { report: { ...report, note }, resolved: 0 };
-  }
+  return resolveHourly(ctx, modules.issues, env, { project, left, report, window });
 }
 
 /**
@@ -182,8 +226,6 @@ async function dailyOf(
  * @param modules.retention - The retention module.
  * @param modules.issues - The issues module.
  * @returns The rollup API.
- * @example
- * const rollup = createRollupApi(ctx, { projects, retention, issues });
  */
 export function createRollupApi(
   ctx: ServerContext,

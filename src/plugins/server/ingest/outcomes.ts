@@ -92,8 +92,6 @@ function takeQuarantineRow(state: State, project: string, day: string, cap: numb
  * @param result - The quarantine verdict.
  * @param envelope - The packet's envelope, which `checkPacket` checked before quarantining.
  * @returns The answer `quarantined`.
- * @example
- * return quarantine(modules, ctx, env, passed, result, envelope);
  */
 export async function quarantine(
   modules: IngestModules,
@@ -161,8 +159,6 @@ function factsOf(clean: Clean, passed: Passed): PlayerFacts {
  * @param passed - The request that passed the layers.
  * @param clean - The `ok` verdict.
  * @returns The answer `accepted` or `duplicate`.
- * @example
- * return store(modules, ctx, env, passed, result);
  */
 export async function store(
   modules: IngestModules,
@@ -173,6 +169,8 @@ export async function store(
 ): Promise<Response> {
   const { found, day, now } = passed;
   const project = found.row.project;
+
+  // Build the packet's statements, with the pending counters that ride on them.
   const pending = pendingOf(ctx.state, project);
   const database = modules.projects.db(project);
   const statements = packetStatements(database.prepare(env), {
@@ -180,10 +178,16 @@ export async function store(
     facts: factsOf(clean, passed),
     pending
   });
+
+  // Write the batch; its first statement tells a new packet from a repeat.
   const results = await database.batch(env, statements);
   const isNew = (results[0]?.meta.changes ?? 0) > 0;
+
+  // Settle the counters that rode on a new row, or count the repeat.
   if (isNew && pending) settlePending(ctx.state, project, pending);
   if (!isNew) addPending(ctx.state, project, day, "packets.duplicate");
+
+  // Remember today's count, from the batch's last statement, and answer.
   const count = rowsOf<{ first: number | null; last: number | null }>(results.at(-1));
   const today = rememberToday(ctx.state, found.row, usedOf(count[0]), now);
   const status = isNew ? "accepted" : "duplicate";

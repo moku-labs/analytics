@@ -299,6 +299,44 @@ async function closeDeletes(
 }
 
 /**
+ * Where the night cuts the packets: the first id that stays, and the ids past the cut that the
+ * 3-day bound leaves for the following nights.
+ *
+ * @param held - What is held, or `undefined` without packets.
+ * @param maxBytes - `retention.maxBytes`.
+ * @returns The cut and what is left.
+ */
+function cutOf(held: Held | undefined, maxBytes: number): { cut: number; left: number } {
+  const target = held
+    ? Math.max(held.term, cutBySize(held.size, held.low, held.high, maxBytes))
+    : 0;
+  const cut = held ? Math.min(target, held.bound) : 0;
+  return { cut, left: Math.max(0, target - cut) };
+}
+
+/**
+ * Deletes the project's audit rows past `auditDays` from the shared database.
+ *
+ * @param projects - The projects module.
+ * @param env - The worker bindings.
+ * @param project - The project id.
+ * @param now - Server time, ms.
+ * @param auditDays - `retention.auditDays`.
+ * @returns Resolves once the rows are deleted.
+ */
+async function pruneAudit(
+  projects: ProjectsModule,
+  env: WorkerEnv,
+  project: string,
+  now: number,
+  auditDays: number
+): Promise<void> {
+  await projects
+    .shared()
+    .run(env, "DELETE FROM audit WHERE project = ? AND at < ?", project, now - auditDays * dayMs);
+}
+
+/**
  * Builds the retention module over the game databases.
  *
  * @param ctx - The plugin context.
@@ -307,6 +345,7 @@ async function closeDeletes(
  */
 export function createRetentionApi(ctx: ServerContext, projects: ProjectsModule): RetentionModule {
   const run = async (env: WorkerEnv, project: string, now: number): Promise<RetentionReport> => {
+    // Find the project; an unknown one has nothing to cut.
     const found = await projects.lookup(env, project);
     if (!found) return { cut: 0, deleted: 0, left: 0, rows: 0 };
     const { row } = found;
@@ -314,12 +353,12 @@ export function createRetentionApi(ctx: ServerContext, projects: ProjectsModule)
     const today = dayOf(now);
     const database = projects.db(project);
     const raw = database.prepare(env);
+
+    // Decide the cut of the packets by term, by size and by the 3-day bound.
     const held = await heldOf(raw, addDays(today, 1 - row.retention.hotDays));
-    const target = held
-      ? Math.max(held.term, cutBySize(held.size, held.low, held.high, row.retention.maxBytes))
-      : 0;
-    const cut = held ? Math.min(target, held.bound) : 0;
-    const left = Math.max(0, target - cut);
+    const { cut, left } = cutOf(held, row.retention.maxBytes);
+
+    // Run the night's batch: the packets, the `runs` row, the terms and the player deletes.
     const terms = await playerTermsOf(raw, row, today);
     const work = playerTermStatements(raw, terms);
     const packets = dropBelow(raw, cut);
@@ -330,16 +369,13 @@ export function createRetentionApi(ctx: ServerContext, projects: ProjectsModule)
       ...termStatements(raw, row, today),
       ...work
     ]);
+
+    // Close the shared tenth's deletes, then prune the project's audit rows.
     const written = results.slice(-work.length).map(result => result.meta.rows_written);
     const closing = await closeDeletes(raw, today, terms.rest, written);
-    await projects
-      .shared()
-      .run(
-        env,
-        "DELETE FROM audit WHERE project = ? AND at < ?",
-        project,
-        now - row.retention.auditDays * dayMs
-      );
+    await pruneAudit(projects, env, project, now, row.retention.auditDays);
+
+    // Report the cut, the packets deleted, what is left and the rows written.
     const rows = results.reduce((sum, result) => sum + result.meta.rows_written, 0) + closing;
     return {
       cut,

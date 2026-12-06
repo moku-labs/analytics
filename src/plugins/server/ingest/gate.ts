@@ -60,8 +60,6 @@ function refused(status: number, error: string): { refused: Response } {
  * @param used - Packets of the day.
  * @param now - Server time, ms.
  * @returns The picture.
- * @example
- * const today = rememberToday(ctx.state, row, 41, Date.now()); // { day: "2026-12-05", used: 41, step: "full" }
  */
 export function rememberToday(state: State, row: ProjectRow, used: number, now: number): Today {
   const today = { day: dayOf(now), used, step: stepOf(used, row.budget, dayFraction(now)) };
@@ -126,9 +124,6 @@ function tooMany(
  * @param request - The request.
  * @param project - The project id of the path.
  * @returns The refusal, or what passed.
- * @example
- * const passed = await passLayers(ctx, projects, env, request, "mm7k2");
- * if ("refused" in passed) return passed.refused;
  */
 export async function passLayers(
   ctx: ServerContext,

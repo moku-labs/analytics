@@ -92,6 +92,27 @@ function funnelPlayers(
 }
 
 /**
+ * The stored funnel values grouped by the `by` names (`day` excluded): one group per row of the
+ * answer, in the order the first value of each group appears.
+ *
+ * @param cells - The stored values.
+ * @param by - The group names.
+ * @returns The members of each group, by the group's key.
+ */
+function groupFunnel(
+  cells: readonly FunnelCell[],
+  by: readonly string[]
+): Map<string, FunnelCell[]> {
+  const groups = new Map<string, FunnelCell[]>();
+  for (const cell of cells) {
+    const values = funnelValues(cell);
+    const key = by.map(name => values[name]).join("\u001F");
+    groups.set(key, [...(groups.get(key) ?? []), cell]);
+  }
+  return groups;
+}
+
+/**
  * Answers `progress.cohort` from `funnel_players`, in one `batch()`.
  *
  * @param database - The game database.
@@ -104,6 +125,7 @@ export async function queryCohort(
   database: D1Database,
   query: MetricsQuery
 ): Promise<MetricsAnswer> {
+  // Read the stored values, the last funnel night and the days of the range in one batch.
   const weeks = weeksOf(query);
   const [cells, last, days, through] = await database.batch([
     database
@@ -117,13 +139,12 @@ export async function queryCohort(
     ...dayStatements(database, query.range)
   ]);
   const [night] = rowsOf<FunnelNight>(last);
+
+  // Group the stored values into the rows asked for.
   const by = (query.by ?? []).filter(name => name !== "day");
-  const groups = new Map<string, FunnelCell[]>();
-  for (const cell of rowsOf<FunnelCell>(cells)) {
-    const values = funnelValues(cell);
-    const key = by.map(name => values[name]).join("\u001F");
-    groups.set(key, [...(groups.get(key) ?? []), cell]);
-  }
+  const groups = groupFunnel(rowsOf<FunnelCell>(cells), by);
+
+  // Build one row per group; the answer is an estimate when a shown value is.
   const rows: MetricRow[] = [];
   let estimated = false;
   for (const members of groups.values()) {
@@ -136,6 +157,8 @@ export async function queryCohort(
     estimated ||= players.players !== none && first.estimated === 1;
     rows.push({ ...row, ...players });
   }
+
+  // Assemble the answer with what the days of the range say about it.
   const known = daysOf(days, through);
   return {
     metric: query.metric,

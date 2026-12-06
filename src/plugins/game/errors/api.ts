@@ -86,6 +86,8 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
 
   const record: ErrorsApi["record"] = (name, error, handled) => {
     if (!state.on) return;
+
+    // A repeat of an error seen this session only counts.
     const { type, message, stack } = partsOf(error);
     const key = `${type}|${message}|${stack.split("\n", 1)[0] ?? ""}`;
     const seen = state.errors.get(key);
@@ -93,14 +95,20 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
       state.errors.set(key, seen + 1);
       return;
     }
+
+    // A new error past the cap of distinct errors is dropped.
     if (state.errors.size >= limits.errors) {
       state.dropped += 1;
       return;
     }
+
+    // Record it with the screen and the trail of records before it.
     state.errors.set(key, 1);
     const screen = state.screen === "" ? {} : { screen: state.screen };
     const trail = records.trail();
     records.add(name, "error", writers[name], { type, message, stack, handled, trail, ...screen });
+
+    // Mark the session and send the packet at once when the network is open.
     state.lastError = type;
     sessions.markError();
     if (state.network.open) transport.flush();

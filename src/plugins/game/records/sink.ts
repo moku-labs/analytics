@@ -20,13 +20,19 @@ import type { Scope } from "../types";
 export function createLogSink(scope: Scope, kit: Kit): LogSink {
   const { state, config } = scope;
   const write = kit.guard.wrap("log", (entry: Parameters<LogSink["write"]>[0]) => {
-    if (!state.on || (entry.level !== "warn" && entry.level !== "error")) return;
+    // Take only warnings and errors, and never the plugin's own entries.
+    const isWarnOrWorse = entry.level === "warn" || entry.level === "error";
+    if (!state.on || !isWarnOrWorse) return;
     if (entry.event.startsWith("analytics:")) return;
+
+    // An entry the schema does not know becomes `log.unknown`, with its level and no fields.
     const name = `log.${entry.event}`;
     if (!config.schema.names.includes(name) || name === "log.unknown") {
       kit.records.add("log.unknown", entry.level, "log", {});
       return;
     }
+
+    // A known entry keeps the fields of its data.
     const fields = isObject(entry.data) ? (entry.data as { [field: string]: FieldValue }) : {};
     kit.records.add(name, entry.level, "log", fields);
   });

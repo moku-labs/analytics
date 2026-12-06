@@ -384,6 +384,17 @@ function quarantined(reason: Reason, detail: string): Quarantine {
 }
 
 /**
+ * Whether a session is sampled at 1 in `sample` and its player is outside the kept share.
+ *
+ * @param player - The player id.
+ * @param sample - The session's sampling, keep one player of `sample`.
+ * @returns Whether the packet must not have been sent.
+ */
+function isSampledOut(player: string, sample: number): boolean {
+  return sample > 1 && !keptAt(player, sample);
+}
+
+/**
  * The one pass, on a value that may be anything.
  *
  * @param value - The parsed request body.
@@ -392,13 +403,14 @@ function quarantined(reason: Reason, detail: string): Quarantine {
  * @returns The verdict.
  */
 function checked(value: unknown, schema: Schema | undefined, switches: Switches): CheckResult {
+  // Refuse what is not a packet; quarantine a packet over the cap, sampled out or of no known schema.
   if (!isPacket(value)) return refused;
   const { player, session, records: sent } = value;
   if (sent.length > limits.records) return quarantined("over-cap", String(sent.length));
-  if (session.sample > 1 && !keptAt(player.id, session.sample)) {
-    return quarantined("malformed", "sample");
-  }
+  if (isSampledOut(player.id, session.sample)) return quarantined("malformed", "sample");
   if (schema === undefined) return quarantined("unknown-schema", value.schema);
+
+  // Check the records one by one; a quarantine ends the pass.
   const pass: Pass = {
     schema: asSchema(schema),
     switches: switchesOf(switches),
@@ -408,6 +420,8 @@ function checked(value: unknown, schema: Schema | undefined, switches: Switches)
   };
   const records = checkRecords(sent, pass);
   if (!Array.isArray(records)) return records;
+
+  // The verdict: the clean packet, its cells and the counts of what the pass removed.
   const packet = cleanPacket(value, records);
   const { droppedFields, droppedRecords } = pass;
   const flags = flagsOf(records);

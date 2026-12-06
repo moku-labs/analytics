@@ -3,6 +3,7 @@
  * random id, the player id and the sampling of `control`, and follows background and resume.
  */
 import { keptAt } from "../../../protocol";
+import { defaultBackgroundSeconds } from "../calendar";
 import { blown } from "../fuse";
 import type { IdentityApi, PerfApi, RecordsApi, SessionsApi, TransportApi } from "../modules";
 import { clearTrail, readTrail, type Trail, writeTrail } from "../trail";
@@ -68,6 +69,7 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
   };
 
   const open = (player: string, previous: Trail | undefined) => {
+    // The new session: a random id, the player and the sampling of `control`.
     const sample = state.control.sample;
     const session: SessionState = {
       id: `s-${seams.random()}`.replaceAll(/[^\w-]/g, "").slice(0, 64),
@@ -80,14 +82,20 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
       background: false,
       error: false
     };
+
+    // Start collecting.
     state.session = session;
     state.on = true;
+
+    // Close the session the trail left open, when both sessions are sampled in.
     if (previous?.kept && session.kept) {
       records.add("session.end", "info", "session", {
         status: endStatusOf(previous),
         session: previous.id
       });
     }
+
+    // Announce the start once the network is open, and write the trail.
     if (state.network.open) announce(false);
     save();
   };
@@ -134,7 +142,7 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
     session.background = false;
     const away = seams.ticks() - (state.backgroundAt ?? seams.ticks());
     state.backgroundAt = undefined;
-    if (away <= (config.sessions?.backgroundSeconds ?? 30) * 1000) {
+    if (away <= (config.sessions?.backgroundSeconds ?? defaultBackgroundSeconds) * 1000) {
       records.add("session.resume", "info", "session", {});
       save();
       return;

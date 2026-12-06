@@ -8,6 +8,7 @@
 import type { WorkerEnv } from "@moku-labs/worker";
 import { playerHash } from "../hash";
 import { warnOnce } from "../state";
+import { none } from "../suppress";
 import type {
   Actor,
   AuditApi,
@@ -123,6 +124,54 @@ function projectOf(input: unknown): string {
 }
 
 /**
+ * Whether a value is JSON: what `JSON.parse` can give back.
+ *
+ * @param value - The value.
+ * @returns Whether it is a string, a finite number, a boolean, `null`, or an array or object of
+ * such values.
+ */
+function isJson(value: unknown): value is JsonValue {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every(item => isJson(item));
+  return typeof value === "object" && Object.values(value).every(member => isJson(member));
+}
+
+/**
+ * A value of a checked input as JSON: itself when it is JSON (the input came from a JSON body, so
+ * it is), `null` for anything else, which a stored detail cannot hold.
+ *
+ * @param value - The value.
+ * @returns The JSON value.
+ */
+function toJson(value: unknown): JsonValue {
+  return isJson(value) ? value : none;
+}
+
+/**
+ * Whether a field of an input is a player id: the `id` of the player methods or the `player` of
+ * `records.search`.
+ *
+ * @param key - The field's name.
+ * @param value - The field's value.
+ * @returns Whether it is.
+ */
+function namesPlayer(key: string, value: unknown): value is string {
+  return (key === "id" || key === "player") && typeof value === "string";
+}
+
+/**
+ * Whether a field of an input is the schema data of `registerSchema`: an object with a `version`.
+ *
+ * @param key - The field's name.
+ * @param value - The field's value.
+ * @returns Whether it is.
+ */
+function carriesSchemaVersion(key: string, value: unknown): value is { version: unknown } {
+  return key === "data" && typeof value === "object" && value !== null && "version" in value;
+}
+
+/**
  * The audit detail of a checked input: its fields but the project (the row has its own column),
  * with a player id (`id` of the player methods, `player` of `records.search`) replaced by its
  * hash, and the schema data of `registerSchema` by its version (a detail is short).
@@ -135,15 +184,13 @@ function projectOf(input: unknown): string {
 export function auditDetail(input: object): AuditDetail {
   const detail: AuditDetail = {};
   for (const [key, value] of Object.entries(input)) {
-    if (key === "project") continue;
-    if ((key === "id" || key === "player") && typeof value === "string") {
-      detail.player = playerHash(value);
-    } else if (key === "data" && typeof value === "object" && value && "version" in value) {
-      // The checked input came from a JSON body, so its fields are JSON.
-      detail.schema = value.version as JsonValue;
-    } else {
-      detail[key] = value as JsonValue;
-    }
+    // The project has its own column; an absent field leaves nothing to record.
+    if (key === "project" || value === undefined) continue;
+
+    // A player id is recorded as its hash, the schema data as its version, the rest as given.
+    if (namesPlayer(key, value)) detail.player = playerHash(value);
+    else if (carriesSchemaVersion(key, value)) detail.schema = toJson(value.version);
+    else detail[key] = toJson(value);
   }
   return detail;
 }
@@ -160,8 +207,6 @@ export function auditDetail(input: object): AuditDetail {
  * @param run - The query over the checked input.
  * @param extra - More audit detail taken from the answer.
  * @returns The read method.
- * @example
- * const list = guardedCall(ctx, modules, "projects.list", isNothing, (env, actor, input) => listProjects(env, input));
  */
 export function guardedCall<I extends object, T>(
   ctx: ServerContext,
@@ -212,8 +257,6 @@ export function guardedCall<I extends object, T>(
  * @param run - The query.
  * @param extra - More audit detail taken from the answer.
  * @returns The read method.
- * @example
- * const query = guarded(ctx, modules, "metrics.query", isMetricsQuery, async (input, scope) => ok(await queryMetric(scope.database, input, Date.now())));
  */
 export function guarded<I extends ProjectInput, T>(
   ctx: ServerContext,

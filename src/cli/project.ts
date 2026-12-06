@@ -46,6 +46,24 @@ export const migrationFiles = { game: ["game/0001_init.sql"], shared: ["shared/0
 
 const migrationsFolder = "node_modules/@moku-labs/analytics/migrations";
 
+/** The budget divided by this is the share the quarantine and receipt limits start from (1 %). */
+const budgetPercentDivisor = 100;
+
+/** The least quarantine rows a project may keep, however small its budget. */
+const minQuarantineRows = 10;
+
+/** The least receipt rows a project may keep, however small its budget. */
+const minReceiptRows = 100;
+
+/** The row cap of the unique-player table and of each read the console makes (N39, N45). */
+const rowCap = 1_000_000;
+
+/** Days a project's records stay in the hot database. */
+const hotDays = 30;
+
+/** Months a project's totals stay in the database. */
+const retentionMonths = 13;
+
 /** One step of `createProject`: what it is, for the failure message, and its work (`""` when done). */
 type Step = { what: string; run: () => Promise<string> };
 
@@ -216,25 +234,30 @@ async function makeValues(
  * @returns The SQL.
  */
 function projectRowSql(input: CreateProjectInput, made: Made): string {
+  // The day of creation and the limits the budget sets.
   const day = new Date().toISOString().slice(0, 10);
   const { budget } = input;
-  const percent = Math.floor(budget / 100);
+  const percent = Math.floor(budget / budgetPercentDivisor);
   const limits = {
-    quarantineRows: Math.max(10, percent),
+    quarantineRows: Math.max(minQuarantineRows, percent),
     metricsRows: budget,
-    receipts: Math.max(100, percent),
-    uniqueRows: 1_000_000,
-    funnelRead: 1_000_000,
-    playersRead: 1_000_000,
-    forgetRead: 1_000_000
+    receipts: Math.max(minReceiptRows, percent),
+    uniqueRows: rowCap,
+    funnelRead: rowCap,
+    playersRead: rowCap,
+    forgetRead: rowCap
   };
+
+  // How long the data is kept, and how much of the plan's database it may fill.
   const retention = {
-    hotDays: 30,
-    months: 13,
+    hotDays,
+    months: retentionMonths,
     archive: false,
     maxBytes: planBytes[input.plan],
     auditDays: input.auditDays
   };
+
+  // The values of the row, in the order of its columns.
   const values = [
     sqlText(made.entry.project),
     sqlText(input.name),
@@ -421,19 +444,27 @@ export async function createProject(
   input: CreateProjectInput,
   io: CliIo
 ): Promise<CliResult<CreatedProject>> {
+  // Where the project goes, and the registry it is added to.
   const local = input.local === true;
   const place = local ? "local" : input.stage;
   const registry = await readRegistry(io, input.registry);
   if (typeof registry === "string") return { ok: false, error: registry };
+
+  // Refuse a name the stage already has, and a database past the account's limit.
   const known = registry.projects.find(entry => entry.name === input.name);
   if (known?.stages.includes(place)) {
     return { ok: false, error: `${input.name} already exists in ${place}` };
   }
-  const full = local || input.plan !== "free" ? undefined : await databaseRoom(io);
+  const isLimitedByPlan = !local && input.plan === "free";
+  const full = isLimitedByPlan ? await databaseRoom(io) : undefined;
   if (full !== undefined) return { ok: false, error: full };
+
+  // Make the keys and the steps, the registry write between the two halves.
   const made = await makeValues(input, registry, place);
   const [before, after] = local ? localSteps(io, input, made) : remoteSteps(io, input, made);
   const steps = [...before, registryStep(io, input, registry, made, place), ...after];
+
+  // Run them, then print what the person needs to keep.
   const failed = await runSteps(steps);
   if (failed !== undefined) return { ok: false, error: failed };
   printValues(io, made, local);
