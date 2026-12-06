@@ -184,19 +184,6 @@ export function isHealthQuery(input: unknown): input is HealthQuery {
 }
 
 /**
- * The values of a filter as a list: none, one, or the list given.
- *
- * @param value - The filter value.
- * @returns The list.
- * @example
- * listOf("android"); // ["android"]
- */
-export function listOf<T>(value: T | T[] | undefined): T[] {
-  if (value === undefined) return [];
-  return Array.isArray(value) ? value : [value];
-}
-
-/**
  * Whether a value is absent or text with at least one character.
  *
  * @param value - The value.

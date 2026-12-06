@@ -4,7 +4,7 @@
  * the distributions, the players per cell and the funnel, each in its own batches and each
  * checking the rows left before it starts. Retention and `budget_days` follow in `api.ts`.
  */
-import { stepDown } from "../budget/api";
+import { stepDown } from "../budget";
 import { addDays, dayOf } from "../calendar";
 import type { ProjectLimits } from "../types";
 import { playersPackets, runPackets } from "./bounds";

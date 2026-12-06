@@ -6,12 +6,11 @@
  * row is `null` with `"filter"`.
  */
 import type { Schema } from "../../../protocol";
-import { rowsOf } from "../projects/api";
+import { listOf, placeColumns, rowsOf, whereOf } from "../sql";
+import { isSmall, missing, none, type PlayersValue, playersOf, suppress } from "../suppress";
 import type { Filters, MetricRow, MetricsAnswer, MetricsQuery, PlayersWhy } from "../types";
 import { type DayState, dayStatements, daysOf, dayWhy, detailOf, sampled, scaleOf } from "./days";
-import { listOf } from "./input";
 import type { MetricShape } from "./roles";
-import { isSmall, missing, none, type PlayersValue, playersOf, suppress } from "./suppress";
 
 /**
  * One group of `by` besides `day`, with its SQL over the stored row.
@@ -46,22 +45,11 @@ type PlayerCell = {
   behind: number;
 };
 
-/** The stored columns of the place filters and groups. */
-const placeColumns: Readonly<Record<string, string>> = Object.freeze({
-  version: "version",
-  platform: "platform",
-  country: "country",
-  installWeek: "install_week"
-});
-
 /** The windows of `players.active` and the cells that hold them. */
 const windowMetrics: Readonly<Record<string, string>> = Object.freeze({
   week: "players.activeWeek",
   month: "players.activeMonth"
 });
-
-/** The place filters, in the order their SQL is written. */
-const placeFilters = ["version", "platform", "country", "installWeek"] as const;
 
 /**
  * The groups of `by` besides `day`, each once, in the order given.
@@ -81,32 +69,6 @@ export function groupsOf(shape: MetricShape, by: readonly string[] = []): Group[
     if (column !== undefined && name !== "day") groups.push({ name, column });
   }
   return groups;
-}
-
-/**
- * The SQL of the place filters to apply, as `IN` lists bound as JSON from `?first` on.
- *
- * @param filters - The filters.
- * @param applied - The filter names to apply.
- * @param first - The number of the first placeholder.
- * @returns The `AND …` text and its values.
- * @example
- * whereOf({ version: "1.0.3" }, ["version"], 4); // { sql: " AND version IN (SELECT value FROM json_each(?4))", values: ['["1.0.3"]'] }
- */
-export function whereOf(
-  filters: Filters | undefined,
-  applied: readonly string[],
-  first: number
-): { sql: string; values: string[] } {
-  let sql = "";
-  const values: string[] = [];
-  for (const name of placeFilters) {
-    const list = listOf<string>(filters?.[name]);
-    if (list.length === 0 || !applied.includes(name)) continue;
-    values.push(JSON.stringify(list));
-    sql += ` AND ${placeColumns[name]} IN (SELECT value FROM json_each(?${first + values.length - 1}))`;
-  }
-  return { sql, values };
 }
 
 /**

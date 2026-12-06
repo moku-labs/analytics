@@ -1,6 +1,7 @@
 /**
- * @file The fixed bounds of the scheduled runs (`00-numbers.md` N11, N30, N34, N37, N38), each in
- * one named constant so the owner's different answer changes one place.
+ * @file The fixed bounds of the scheduled runs (`00-numbers.md` N11, N30, N37, N38), each in one
+ * named constant so the owner's different answer changes one place. The funnel's window (N34),
+ * which the read API reads too, is `funnelDays` of the root `bounds.ts`.
  */
 
 /**
@@ -37,15 +38,6 @@ export const maxChunks = 20;
  * const chunks = Math.min(fitting, chunksOfWindow, maxFunnelChunks); // at most 4
  */
 export const maxFunnelChunks = 4;
-
-/**
- * Days back from the night's day where the funnel's install weeks may begin (N34): the weeks that
- * began in the last 28 days.
- *
- * @example
- * const from = addDays(day, -funnelDays); // 27 days before the day, so 28 days with it
- */
-export const funnelDays = 27;
 
 /**
  * The days `player_days` covers a rolling window of active players ending on a day: 7 and 30.

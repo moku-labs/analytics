@@ -4,34 +4,16 @@
  * never call `preventDefault` and never swallow; the plugin's own failures stay with `guard`.
  */
 import { limits } from "../../../protocol";
-import type { GuardApi } from "../guard/api";
-import type { RecordsApi } from "../records/api";
-import type { SessionsApi } from "../sessions/api";
+import type {
+  ErrorName,
+  ErrorsApi,
+  GuardApi,
+  RecordsApi,
+  SessionsApi,
+  TransportApi
+} from "../modules";
 import { isObject, noop } from "../store";
-import type { TransportApi } from "../transport/api";
 import type { Scope } from "../types";
-
-/**
- * The record names of the errors module.
- */
-export type ErrorName = "error.exception" | "error.rejection" | "error.flow" | "error.gpu-lost";
-
-/**
- * The errors module.
- */
-export type ErrorsApi = {
-  /**
-   * Records one error: keyed by type, message and first stack line; a new key past 10 is counted
-   * in `dropped`. Marks the trail and, once the network is open, asks for a flush.
-   */
-  record(name: ErrorName, error: unknown, handled: boolean): void;
-  /**
-   * Adds the `error` and `unhandledrejection` listeners on the page when it has them.
-   *
-   * @returns The remover.
-   */
-  listen(): () => void;
-};
 
 /** The modules errors use. */
 type ErrorsDeps = {

@@ -6,16 +6,16 @@
  */
 import type { WorkerEnv } from "@moku-labs/worker";
 import { base64url, schemaData, schemaFrom, schemaProblems } from "../../../protocol";
-import { controlOf, stepOf } from "../budget/api";
+import { subrequests } from "../bounds";
+import { controlOf, stepOf } from "../budget";
 import { dayFraction, dayOf } from "../calendar";
-import { usedOf } from "../ingest/statements";
-import { subrequests } from "../issues/fingerprint";
-import type { ProjectsModule } from "../projects/api";
-import { rowsOf } from "../projects/api";
+import { rowsOf, usedOf } from "../sql";
+import { isSmall, none } from "../suppress";
 import type {
   ProjectEntry,
   ProjectKey,
   ProjectRow,
+  ProjectsModule,
   ProjectView,
   ReadProjectsApi,
   ServerContext,
@@ -31,7 +31,6 @@ import {
   isRetentionInput,
   isSchemaRegistration
 } from "./input";
-import { isSmall, none } from "./suppress";
 
 /**
  * Games that get a card in one `projects.list` call: the invocation's subrequests less the read

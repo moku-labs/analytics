@@ -5,13 +5,13 @@
  * `deletes.read`. The state machine: idle, begin, listing, walking (50 000 packet ids a step),
  * ending (50 ids a slice). A walker whose view is stale changes nothing and stops.
  */
+import { deleteRowsName, overdueDays, playerDaysKept, readName } from "../bounds";
 import { addDays, dayOf } from "../calendar";
-import { rowsOf } from "../projects/api";
-import { deleteRowsName, playerDaysKept } from "../retention/api";
-import { dropForgotten, playerCallIds } from "../store/api";
+import { rowsOf } from "../sql";
+import { dropForgotten, playerCallIds } from "../store";
 import type { ProjectRow } from "../types";
 import { type Cursor, cursorOf, cursorText, idleCursor } from "./cursor";
-import { cursorGate, keptDays, overdueDays, readName, tenthOf } from "./sql";
+import { cursorGate, keptDays, tenthOf } from "./sql";
 
 /**
  * Ids of one ending slice (delta spec A3), bound into its statements.

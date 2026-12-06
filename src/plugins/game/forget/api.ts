@@ -7,31 +7,12 @@
  */
 import { dayOf } from "../calendar";
 import { emitForgotten } from "../emit";
-import { storedPlayer } from "../identity/api";
-import type { RecordsApi } from "../records/api";
-import type { SessionsApi } from "../sessions/api";
-import { clearTrail } from "../sessions/trail";
+import type { ForgetApi, RecordsApi, SessionsApi, TransportApi } from "../modules";
+import { storedPlayer } from "../player";
+import { readRequest, saveRequest } from "../request";
 import { removeKey } from "../store";
-import type { TransportApi } from "../transport/api";
+import { clearTrail } from "../trail";
 import type { ForgetRequest, Scope } from "../types";
-import { readRequest, saveRequest } from "./request";
-
-/**
- * The forget module.
- */
-export type ForgetApi = {
-  /**
-   * `forget()`: stores the request and does the local part, then asks `transport` to send it. A
-   * call that cannot store one emits its reason and changes nothing.
-   */
-  request(): void;
-  /**
-   * Reads the request an earlier start left, ticks down its pause and, when the app died inside
-   * the local part (the stored player id is the id to forget), finishes the local part before
-   * anything is collected.
-   */
-  load(): void;
-};
 
 /** The modules forget uses. */
 type ForgetDeps = {

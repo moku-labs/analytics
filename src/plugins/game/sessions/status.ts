@@ -2,12 +2,9 @@
  * @file game plugin — the status of a session that ended without its end record, worked out from
  * its trail (§6).
  */
-import type { Trail } from "./trail";
 
-/**
- * The status of a `session.end` record.
- */
-export type EndStatus = "ok" | "exited" | "unhandled" | "crashed" | "abnormal";
+import type { EndStatus } from "../modules";
+import type { Trail } from "../trail";
 
 /**
  * The status of a session found open in the trail at a start: in the background at the end →

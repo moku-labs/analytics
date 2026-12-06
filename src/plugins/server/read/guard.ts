@@ -6,14 +6,15 @@
  * throws.
  */
 import type { WorkerEnv } from "@moku-labs/worker";
-import { playerHash } from "../audit/api";
-import type { ProjectsModule } from "../projects/api";
+import { playerHash } from "../hash";
 import { warnOnce } from "../state";
 import type {
   Actor,
   AuditApi,
   CachedProject,
+  PlayersModule,
   ProjectInput,
+  ProjectsModule,
   ReadResult,
   ServerContext
 } from "../types";
@@ -37,12 +38,17 @@ export const listPageRows = 100;
 export type ReadCall<I, T> = (env: WorkerEnv, actor: Actor, input: I) => Promise<ReadResult<T>>;
 
 /**
- * The modules a read method uses: the project rows and databases, and the audit log.
+ * The modules a read method uses: the project rows and databases, the audit log, and the players
+ * module for the `players` group.
  *
  * @example
- * const modules: ReadModules = { projects, audit: createAuditApi(ctx, projects) };
+ * const modules: ReadModules = { projects, audit: createAuditApi(ctx, projects), players: createPlayersApi() };
  */
-export type ReadModules = { projects: ProjectsModule; audit: Pick<AuditApi, "record"> };
+export type ReadModules = {
+  projects: ProjectsModule;
+  audit: Pick<AuditApi, "record">;
+  players: PlayersModule;
+};
 
 /**
  * What the query of a method that names a project gets besides its input: the request's

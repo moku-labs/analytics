@@ -1,9 +1,9 @@
 /**
  * @file The source-map compiler and the upload (contract 02 "Source maps", contract 05; build
- * stage 5). The compiled lookup file is written and read by `src/plugins/server/sourcemaps/lookup.ts`,
- * the one owner of the format.
+ * stage 5). The compiled lookup file is written and read by `src/plugins/server/lookup.ts`, the
+ * one owner of the format.
  */
-import { type LookupRecord, writeLookup } from "../plugins/server/sourcemaps/lookup";
+import { type LookupRecord, writeLookup } from "../plugins/server/lookup";
 import type { CliResult, UploadIo, UploadMapsInput } from "./types";
 
 const base64Digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

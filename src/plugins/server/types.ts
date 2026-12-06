@@ -1,10 +1,11 @@
 /**
  * @file Types of the server plugin: `Config`, `State`, `Api`, the context of its modules and the
  * shapes the read API takes and answers (spec 02 "Config", "State", "API", as changed by spec 04;
- * contract 03 as changed by 07 to 09). Plain types; no runtime code.
+ * contract 03 as changed by 07 to 09), and the shapes the modules give each other through
+ * `api-root.ts`. Plain types; no runtime code.
  */
 import type { EnvApi, LogApi } from "@moku-labs/common";
-import type { Server, WorkerEnv, WorkerPluginCtx } from "@moku-labs/worker";
+import type { D1, Server, WorkerEnv, WorkerPluginCtx } from "@moku-labs/worker";
 import type {
   Packet,
   PacketRecord,
@@ -12,8 +13,10 @@ import type {
   Schema,
   SchemaData,
   Severity,
+  SignedTime,
   Switches
 } from "../../protocol";
+import type { LookupFrame } from "./lookup";
 
 /**
  * The plugin config: which d1 instances hold the shared database and each game's database.
@@ -2041,4 +2044,262 @@ export type Api = {
    * ```
    */
   audit: AuditApi;
+};
+
+/**
+ * What the projects module gives the other modules.
+ *
+ * @example
+ * const game = await projects.lookup(env, "mm7k2");
+ */
+export type ProjectsModule = {
+  /**
+   * The cached row of a configured project and its schemas; one `batch()` on the shared database
+   * on a miss. An id that is not a key of `config.projects` is unknown at once, with no database
+   * and no cache entry.
+   */
+  lookup(env: WorkerEnv, project: string): Promise<CachedProject | undefined>;
+  /** The cached row of a project, or `undefined`; never reads a database. */
+  cached(project: string): CachedProject | undefined;
+  /** Whether a project id is a key of `config.projects`. */
+  configured(project: string): boolean;
+  /** The game's d1 instance, by `config.projects[project].database`. */
+  db(project: string): D1.D1DatabaseApi;
+  /** The shared database, by `config.shared`. */
+  shared(): D1.D1DatabaseApi;
+};
+
+/**
+ * What the time module gives: the public `answer`, and `signed` for the ingest answer.
+ *
+ * @example
+ * const time = await timeModule.signed("mm7k2", "p-7f3a");
+ */
+export type TimeModule = TimeApi & {
+  /** The signed time for a nonce, or `undefined` without a usable secret (logged once). */
+  signed(project: string, nonce: string): Promise<SignedTime | undefined>;
+};
+
+/**
+ * A frame after the map.
+ *
+ * @example
+ * const frame: SourceFrame = { file: "src/board.ts", line: 88, name: "flip" };
+ */
+export type SourceFrame = LookupFrame;
+
+/**
+ * One raw frame to resolve: the build and platform whose map applies, and the stack line.
+ *
+ * @example
+ * const ask: FrameAsk = { build: 31, platform: "android", raw: "    at flip (https://g.test/game.js:1:200)" };
+ */
+export type FrameAsk = {
+  /** Build number, `from.build`. */
+  build: number;
+  /** Platform. */
+  platform: string;
+  /** The stack line as stored. */
+  raw: string;
+};
+
+/**
+ * What a resolution gives: the frame of each ask (`undefined` when no map covers it), keyed by
+ * `frameKey`, and the rows for the `frames` cache of the frames read from the bucket this time.
+ *
+ * @example
+ * const { frames, fresh } = await sourcemaps.resolveFrames(env, "mm7k2", asks);
+ */
+export type Resolution = {
+  /** `frameKey(ask)` -> the frame, or `undefined`. */
+  frames: Map<string, SourceFrame | undefined>;
+  /** Frames read from the bucket, for `cacheStatements`. */
+  fresh: { ask: FrameAsk; frame: SourceFrame | undefined }[];
+};
+
+/**
+ * What the sourcemaps module gives: the public `put`, and the resolution for the issues module.
+ *
+ * @example
+ * const { frames } = await sourcemaps.resolveFrames(env, "mm7k2", [{ build: 31, platform: "android", raw }]);
+ */
+export type SourcemapsModule = SourcemapsApi & {
+  /**
+   * Resolves raw frames: one read of the `frames` cache and the `source_maps` rows for all of
+   * them, then two ranged reads of the bucket for each frame that is not cached and has a map.
+   * Without a bucket nothing is read and every frame is `undefined`.
+   */
+  resolveFrames(env: WorkerEnv, project: string, asks: readonly FrameAsk[]): Promise<Resolution>;
+};
+
+/**
+ * The packet ids one hourly batch takes: `after < id <= through`.
+ *
+ * @example
+ * const window: PacketWindow = { after: 41_200, through: 42_400 };
+ */
+export type PacketWindow = {
+  /** The watermark before the run. */
+  after: number;
+  /** The last id the run took. */
+  through: number;
+};
+
+/**
+ * What one resolution run did for one game.
+ *
+ * @example
+ * const done: IssuesRun = { resolved: 4, rows: 17 };
+ */
+export type IssuesRun = {
+  /** Raw fingerprints attached to an issue. */
+  resolved: number;
+  /** Rows the run wrote. */
+  rows: number;
+};
+
+/**
+ * What the issues module gives the hourly run.
+ *
+ * @example
+ * const done = await issues.resolve(env, "mm7k2", 7, { after: 41_200, through: 42_400 });
+ */
+export type IssuesModule = {
+  /**
+   * Attaches at most `limit` raw fingerprints of one game that have no issue yet, the oldest
+   * first. `window` is the hourly batch just written: its packets of the attached raw
+   * fingerprints get their `issue_days` now.
+   */
+  resolve(env: WorkerEnv, project: string, limit: number, window: PacketWindow): Promise<IssuesRun>;
+};
+
+/**
+ * What one retention run did for one game.
+ *
+ * @example
+ * const report: RetentionReport = { cut: 12_000, deleted: 1300, left: 0, rows: 1340 };
+ */
+export type RetentionReport = {
+  /** Packets below this id are past the cut. */
+  cut: number;
+  /** Packets deleted this run. */
+  deleted: number;
+  /** Packet ids past the cut still to delete on the following nights. */
+  left: number;
+  /** Rows the run wrote, deletions included. */
+  rows: number;
+};
+
+/**
+ * What the retention module gives `rollup.daily`.
+ *
+ * @example
+ * const report = await retention.run(env, "mm7k2", Date.now());
+ */
+export type RetentionModule = {
+  /** Runs retention for one game. */
+  run(env: WorkerEnv, project: string, now: number): Promise<RetentionReport>;
+};
+
+/**
+ * What the players module gives the read API: the unique players of a range and the three reads
+ * of one player by the exact id, each over the game database of the call.
+ *
+ * @example
+ * const view = await players.get(scope.database, "Qm3x0c1bq7yJfT2aV9dKzA");
+ */
+export type PlayersModule = {
+  /** Whether a range of days is longer than a `players.unique` range may be, both days counted. */
+  isTooLong(from: string, to: string): boolean;
+  /** The `player_days` rows a `players.unique` of the range will read. */
+  uniqueRows(database: D1Database, query: UniqueQuery): Promise<number>;
+  /** `players.unique` from `player_days` at query time. */
+  unique(database: D1Database, query: UniqueQuery): Promise<UniqueAnswer>;
+  /** `players.get`: the row and the held days, or `undefined`. */
+  get(database: D1Database, id: string): Promise<PlayerView | undefined>;
+  /** `players.export`: one call of what is held of a player. */
+  export(
+    database: D1Database,
+    id: string,
+    cursor?: string
+  ): Promise<PlayerExport | "bad-cursor" | undefined>;
+  /** `players.delete`: one batch a call over the same id ranges as `export`. */
+  delete(
+    database: D1Database,
+    id: string,
+    today: string,
+    cursor?: string,
+    hotDays?: number
+  ): Promise<PlayerDeletion | "bad-cursor" | undefined>;
+};
+
+/**
+ * What the player statements of one accepted packet need.
+ *
+ * @example
+ * const facts: PlayerFacts = { packet: "p-7f3a", player: "Qm3x0c1bq7yJfT2aV9dKzA", receivedAt: 1796472000000, day: "2026-12-05", week: "2026-W49", month: "2026-12", version: "1.0.3", platform: "android", country: "UA", sample: 1, crashed: false, paid: true };
+ */
+export type PlayerFacts = {
+  /** The packet id, for the gate. */
+  packet: string;
+  /** The player id. */
+  player: string;
+  /** The request's `received_at`, ms, for the gate. */
+  receivedAt: number;
+  /** Server UTC day. */
+  day: string;
+  /** ISO week of the server day. */
+  week: string;
+  /** `"YYYY-MM"` of the server day. */
+  month: string;
+  /** App version. */
+  version: string;
+  /** Platform. */
+  platform: string;
+  /** `from.region`. */
+  country: string;
+  /** `session.sample`. */
+  sample: number;
+  /** `flags.crashed` of the check. */
+  crashed: boolean;
+  /** `flags.paid` of the check. */
+  paid: boolean;
+};
+
+/**
+ * The metric rows each part of a nightly run would write at most, estimated from one read.
+ *
+ * @example
+ * const needs: RunNeeds = { hourly: 4000, folded: 3000, detail: 9000, dist: 700, players: 30_000, funnel: 120 };
+ */
+export type RunNeeds = {
+  /** Rows kept back for the rest of today's hourly runs and the day's own cells. */
+  hourly: number;
+  /** The day's detail folded (country and install week `''`). */
+  folded: number;
+  /** The day's detail whole. */
+  detail: number;
+  /** The `dist.*` cells of the day. */
+  dist: number;
+  /** The `metric_players` rows of the day, all chunks. */
+  players: number;
+  /** The `funnel_players` rows, the scratch rows included. */
+  funnel: number;
+};
+
+/**
+ * What a nightly run does within its allowance.
+ *
+ * @example
+ * const plan: RunPlan = { detail: "full", dist: true, players: false, funnel: false };
+ */
+export type RunPlan = {
+  /** Write the detail whole, folded, or not at all. */
+  detail: "full" | "folded" | "none";
+  /** Count the distributions. */
+  dist: boolean;
+  /** Count the player cells. */
+  players: boolean;
+  /** Count the funnel; it goes with the player cells. */
+  funnel: boolean;
 };

@@ -4,8 +4,8 @@
  * without its `player` block unless the call named that very id (`player` filter, body only).
  */
 import type { Severity } from "../../../protocol";
-import { rowsOf } from "../projects/api";
-import { type IdRange, readPacket, searchPackets, searchPagePackets } from "../store/api";
+import { rowsOf, whereOf } from "../sql";
+import { type IdRange, readPacket, searchPackets, searchPagePackets } from "../store";
 import type {
   PacketInput,
   Page,
@@ -14,7 +14,6 @@ import type {
   RecordsQuery,
   StoredPacket
 } from "../types";
-import { whereOf } from "./cells";
 import { ok, type ReadScope, refused } from "./guard";
 
 /** The order of the severities, lowest first. */

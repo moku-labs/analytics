@@ -1,10 +1,11 @@
 /**
  * @file The statements of the scheduled runs (build stage 4, spec 02 "rollup", spec 04 "Scheduled
  * runs"): the upsert of fact cells from `packets, json_each(packets.facts)`, today's four player
- * cells, the watermark and the count of the day's metric rows. Every count is SQL; JavaScript only
- * binds values. A statement that changes nothing writes no row.
+ * cells and the watermark; the count of the day's metric rows is `counting` of the root `sql.ts`.
+ * Every count is SQL; JavaScript only binds values. A statement that changes nothing writes no row.
  */
-import { issueStatements } from "../issues/sql";
+import { issueStatements } from "../issue-statements";
+import { counting } from "../sql";
 
 /**
  * The id window of one hourly run: the packets above the watermark, at most `runPackets` of them.
@@ -20,66 +21,6 @@ export type IdWindow = {
   /** Today, UTC: the day of the player cells. */
   day: string;
 };
-
-/**
- * The rows a batch wrote, as D1 reports them.
- *
- * @param results - The batch's results.
- * @returns The sum of `meta.rows_written`.
- * @example
- * rowsWritten(await database.batch(statements)); // 14
- */
-export function rowsWritten(results: readonly D1Result[]): number {
-  let rows = 0;
-  for (const result of results) rows += result.meta.rows_written;
-  return rows;
-}
-
-/**
- * The rows a batch read, as D1 reports them.
- *
- * @param results - The batch's results.
- * @returns The sum of `meta.rows_read`.
- * @example
- * rowsRead(await database.batch(statements)); // 41
- */
-export function rowsRead(results: readonly D1Result[]): number {
-  let rows = 0;
-  for (const result of results) rows += result.meta.rows_read;
-  return rows;
-}
-
-/**
- * Counts the rows the statement before it changed into `days.metrics_rows` of the newest day (the
- * day the rows are written on: today once today has a packet). It writes nothing when the
- * statement before it changed nothing.
- *
- * @param database - The game database.
- * @returns The statement; it goes right after a statement that writes metric rows.
- * @example
- * database.batch([upsert, countRows(database)]);
- */
-export function countRows(database: D1Database): D1PreparedStatement {
-  return database.prepare(
-    "UPDATE days SET metrics_rows = metrics_rows + changes() WHERE changes() > 0 AND day = (SELECT MAX(day) FROM days)"
-  );
-}
-
-/**
- * Puts `countRows` after each statement that writes metric rows.
- *
- * @param database - The game database.
- * @param statements - The writing statements.
- * @returns The statements, each followed by its count.
- * @example
- * database.batch(counting(database, [upsert, otherUpsert]));
- */
-export function counting(
-  database: D1Database,
-  statements: D1PreparedStatement[]
-): D1PreparedStatement[] {
-  return statements.flatMap(statement => [statement, countRows(database)]);
-}
 
 /**
  * The chunk test of a packet's player in SQL (spec 04): `(unicode(c1) * 64 + unicode(c2)) % B`

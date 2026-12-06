@@ -7,6 +7,7 @@ import { createAuditApi } from "./audit/api";
 import { createForgetApi } from "./forget/api";
 import { createIngestApi } from "./ingest/api";
 import { createIssuesApi } from "./issues/api";
+import { createPlayersApi } from "./players/api";
 import { createProjectsApi } from "./projects/api";
 import { createReadApi } from "./read/api";
 import { auditList } from "./read/audit";
@@ -28,7 +29,7 @@ export function createApi(ctx: ServerContext): Api {
   const projects = createProjectsApi(ctx);
   const time = createTimeApi(ctx, projects);
   const audit = createAuditApi(ctx, projects);
-  const modules = { projects, audit };
+  const modules = { projects, audit, players: createPlayersApi() };
   const read = createReadApi(ctx, modules);
   const sourcemaps = createSourcemapsApi(ctx, projects);
   const retention = createRetentionApi(ctx, projects);

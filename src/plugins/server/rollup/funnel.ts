@@ -8,11 +8,13 @@
  * into `funnel_work` and a last batch upserts from it, multiplied by `B / done` and `estimated`
  * when fewer than `B` were done. A value that does not change writes no row.
  */
+import { funnelDays } from "../bounds";
 import { addDays, isoWeek } from "../calendar";
-import { funnelDays, maxFunnelChunks, runPackets } from "./bounds";
+import { counting, rowsRead } from "../sql";
+import { maxFunnelChunks, runPackets } from "./bounds";
 import { measureOf, plannedOf, type ReadMeasure } from "./brake";
 import { type Allowance, type Night, spend } from "./night";
-import { counting, inChunk, rowsRead, setCursor, setStatus } from "./sql";
+import { inChunk, setCursor, setStatus } from "./sql";
 
 /**
  * How the nightly funnel runs.

@@ -1,22 +1,11 @@
 /**
  * @file The statements of the issue tables (spec 02 "issues", spec 04 "Players per issue"): what
  * the hourly batch adds for the packets of its window, and what attaching a raw fingerprint to its
- * issue writes. Every count is SQL; a statement that changes nothing writes no row.
+ * issue writes. Every count is SQL; a statement that changes nothing writes no row. Shared by the
+ * hourly batch of the rollup module and the attachments of the issues module.
  */
-import { issuePlayersCap } from "./fingerprint";
-
-/**
- * The packet ids one hourly batch takes: `after < id <= through`.
- *
- * @example
- * const window: PacketWindow = { after: 41_200, through: 42_400 };
- */
-export type PacketWindow = {
-  /** The watermark before the run. */
-  after: number;
-  /** The last id the run took. */
-  through: number;
-};
+import { issuePlayersCap } from "./bounds";
+import type { PacketWindow } from "./types";
 
 /**
  * What attaching one raw fingerprint writes: its issue's grouping key and the issue's top frame.

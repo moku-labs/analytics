@@ -3,18 +3,29 @@
  * lives in `ctx.state`, so a kit holds no data of its own: the API, the hooks, `onStart` and `onStop`
  * each build one over their context and all of them act on the same state.
  */
-import { type ClockApi, createClockApi } from "./clock/api";
-import { createErrorsApi, type ErrorsApi } from "./errors/api";
-import { createForgetApi, type ForgetApi } from "./forget/api";
-import { createGuardApi, type GuardApi } from "./guard/api";
-import { createIdentityApi, type IdentityApi } from "./identity/api";
-import { createPerfApi, type PerfApi } from "./perf/api";
+import { createClockApi } from "./clock/api";
+import { createErrorsApi } from "./errors/api";
+import { createForgetApi } from "./forget/api";
+import { createGuardApi } from "./guard/api";
+import { createIdentityApi } from "./identity/api";
+import type {
+  ClockApi,
+  ErrorsApi,
+  ForgetApi,
+  GuardApi,
+  IdentityApi,
+  PerfApi,
+  RecordsApi,
+  SessionsApi,
+  TransportApi
+} from "./modules";
+import { createPerfApi } from "./perf/api";
 import { createReceiptsApi } from "./receipts/api";
-import { createRecordsApi, type RecordsApi } from "./records/api";
+import { createRecordsApi } from "./records/api";
 import { settings } from "./seams";
-import { createSessionsApi, type SessionsApi } from "./sessions/api";
+import { createSessionsApi } from "./sessions/api";
 import { createSupportApi } from "./support/api";
-import { createTransportApi, type TransportApi } from "./transport/api";
+import { createTransportApi } from "./transport/api";
 import type { GameContext, GameTeardownContext, ReceiptsApi, Scope, SupportApi } from "./types";
 
 /**

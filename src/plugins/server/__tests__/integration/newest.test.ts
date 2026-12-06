@@ -4,7 +4,7 @@
 // an emptied row (`player = ''`, `body = ''`) as nothing.
 import { describe, expect, it } from "vitest";
 import { readNight } from "../../rollup/night";
-import { dropBelow, emptyNewest, readPacket, readStored } from "../../store/api";
+import { dropBelow, emptyNewest, readPacket, readStored } from "../../store";
 import { errorRecord } from "./errors-kit";
 import { at, type Bench, bench, packet, playerA, project, record, rows, send } from "./harness";
 import { loadRead, P2, readBench, readHttp } from "./read-bench";

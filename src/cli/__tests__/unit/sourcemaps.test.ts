@@ -5,7 +5,7 @@ import {
   frameAt,
   type GeneratedPosition,
   parseHeader
-} from "../../../plugins/server/sourcemaps/lookup";
+} from "../../../plugins/server/lookup";
 import { compileMap } from "../../sourcemaps";
 
 // Written by @jridgewell/gen-mapping; the expected answers below were read from

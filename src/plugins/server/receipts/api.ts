@@ -6,13 +6,19 @@
 import type { WorkerEnv } from "@moku-labs/worker";
 import { limits } from "../../../protocol";
 import { dayOf } from "../calendar";
-import { answerJson, projectOf } from "../ingest/answer";
-import { overRateLimit, rateLimitSeconds, readCapped, signedByProject } from "../ingest/layers";
-import type { ProjectsModule } from "../projects/api";
+import {
+  answerJson,
+  notConfigured,
+  overRateLimit,
+  projectOf,
+  rateLimitSeconds,
+  readCapped,
+  signedByProject
+} from "../http";
 import { warnOnce } from "../state";
-import { notConfigured } from "../time/api";
 import type {
   ProjectRow,
+  ProjectsModule,
   ReceiptRequest,
   ReceiptsApi,
   ReceiptVerdict,

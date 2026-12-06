@@ -5,9 +5,10 @@
  * last chunk sets `days.dist` to `full`. A stopped day resumes from its cursor the next night while
  * its packets are held; else its `dist.*` rows go and the day reads `raw-cut`.
  */
+import { counting } from "../sql";
 import { runPackets } from "./bounds";
 import { type Allowance, entryOf, type Night, rangeOf, spend, untried } from "./night";
-import { counting, dropCursor, factCells, setCursor, setStatus } from "./sql";
+import { dropCursor, factCells, setCursor, setStatus } from "./sql";
 
 /**
  * How the nightly distributions run.

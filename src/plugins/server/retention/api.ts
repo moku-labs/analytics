@@ -5,12 +5,24 @@
  * writes a `runs` row and `days.raw`. Retention always deletes: the archive is not built in v1.
  */
 import type { WorkerEnv } from "@moku-labs/worker";
+import {
+  addDeleteRows,
+  deleteOld,
+  deleteRowsName,
+  playerDaysKept,
+  playersBudgetShare
+} from "../bounds";
 import { addDays, addMonths, dayOf } from "../calendar";
-import { type ProjectsModule, rowsOf } from "../projects/api";
-import { deleteOld } from "../receipts/ledger";
+import { rowsOf } from "../sql";
 import { warnOnce } from "../state";
-import { dropBelow, playerCallIds } from "../store/api";
-import type { ProjectRow, ServerContext } from "../types";
+import { dropBelow, playerCallIds } from "../store";
+import type {
+  ProjectRow,
+  ProjectsModule,
+  RetentionModule,
+  RetentionReport,
+  ServerContext
+} from "../types";
 
 /**
  * Days of packets one nightly run deletes at most (N12); a backlog is worked off over several
@@ -22,23 +34,6 @@ import type { ProjectRow, ServerContext } from "../types";
 export const retentionDaysPerRun = 3;
 
 /**
- * Days `player_days` rows are kept, today included (N22): the longest unique range, 31 days,
- * plus the running day.
- *
- * @example
- * const firstKept = addDays(today, 1 - playerDaysKept);
- */
-export const playerDaysKept = 32;
-
-/**
- * The share of the day's packet budget that the nightly delete of `players` rows may take (N27).
- *
- * @example
- * const playersPerNight = Math.floor(row.budget / playersBudgetShare); // a tenth of the budget
- */
-export const playersBudgetShare = 10;
-
-/**
  * Months after which a `players` row goes whatever its last month (D21): a row whose first day is
  * in the month this many months back, or earlier, is deleted.
  *
@@ -48,67 +43,6 @@ export const playersBudgetShare = 10;
 export const playersMonthsAtMost = 25;
 
 const dayMs = 86_400_000;
-
-/**
- * The `counters` name of the rows written by delete work of a day (delta spec A4): one number for
- * the nightly deletes by term and the admin deletes, read by the next one.
- *
- * @example
- * "SELECT value FROM counters WHERE day = ? AND name = '" + deleteRowsName + "'";
- */
-export const deleteRowsName = "deletes.rows";
-
-/**
- * The upsert that adds the rows written by one batch of delete work to `deletes.rows` of the day,
- * itself included (it writes one row). Run it only when the batch wrote rows, so a night that
- * deleted nothing writes nothing.
- *
- * @param database - The game database.
- * @param day - Server UTC day.
- * @param rows - `meta.rows_written` of the batch.
- * @returns The statement.
- * @example
- * if (written > 0) await addDeleteRows(database, today, written).run();
- */
-export function addDeleteRows(
-  database: D1Database,
-  day: string,
-  rows: number
-): D1PreparedStatement {
-  return database
-    .prepare(
-      "INSERT INTO counters (day, name, value) VALUES (?, ?, ?) ON CONFLICT (day, name) DO UPDATE SET value = value + excluded.value"
-    )
-    .bind(day, deleteRowsName, rows + 1);
-}
-
-/**
- * What one retention run did for one game.
- *
- * @example
- * const report: RetentionReport = { cut: 12_000, deleted: 1300, left: 0, rows: 1340 };
- */
-export type RetentionReport = {
-  /** Packets below this id are past the cut. */
-  cut: number;
-  /** Packets deleted this run. */
-  deleted: number;
-  /** Packet ids past the cut still to delete on the following nights. */
-  left: number;
-  /** Rows the run wrote, deletions included. */
-  rows: number;
-};
-
-/**
- * What the retention module gives `rollup.daily`.
- *
- * @example
- * const report = await retention.run(env, "mm7k2", Date.now());
- */
-export type RetentionModule = {
-  /** Runs retention for one game. */
-  run(env: WorkerEnv, project: string, now: number): Promise<RetentionReport>;
-};
 
 /** The ids held and where the term and the 3-day bound cut, as one read gives them. */
 type Held = { low: number; high: number; size: number; term: number; bound: number };

@@ -1,7 +1,7 @@
 /**
  * @file The compiled lookup file of a source map (build stage 5): its writer, used by the compiler
- * in `src/cli/sourcemaps.ts`, and its reader, used by the server. The format is owned by this
- * package. All numbers are 32-bit little-endian:
+ * in `src/cli/sourcemaps.ts`, and its reader, used by the sourcemaps and issues modules of the
+ * server plugin. The format is owned by this package. All numbers are 32-bit little-endian:
  *
  * - a header of 32 bytes: magic `MKLU`, format version, mappings, blocks, sources, names, the
  *   offset and the length of the index;

@@ -3,46 +3,11 @@
  * random id, the player id and the sampling of `control`, and follows background and resume.
  */
 import { keptAt } from "../../../protocol";
-import { blown } from "../guard/api";
-import type { IdentityApi } from "../identity/api";
-import type { PerfApi } from "../perf/api";
-import type { RecordsApi } from "../records/api";
-import type { TransportApi } from "../transport/api";
-import type { GameHooks, Scope, SessionState } from "../types";
-import { type EndStatus, endStatusOf } from "./status";
-import { clearTrail, readTrail, type Trail, writeTrail } from "./trail";
-
-/**
- * The sessions module.
- */
-export type SessionsApi = {
-  /**
-   * Starts a session: a trail left open first gets its `session.end`; then a random id, the
-   * player id from `identity`, `sample` from `control.sample` and `kept` from `keptAt`. A session
-   * left out records and sends nothing but still writes its trail. No session while consent is
-   * off, the fuse is blown or `control.collect` is false.
-   */
-  begin(): void;
-  /** Ends the open session with `session.end` of this status, `fps` and `screen` from `perf`. */
-  end(status: EndStatus): void;
-  /** A `flow:rest`: the first one puts `session.start` with `firstScreenMs` into the buffer. */
-  rest(): void;
-  /**
-   * A packet is made before the first `flow:rest` (the engine emits none for the start node of
-   * `run()`): `session.start`, without `firstScreenMs`, goes first into the buffer.
-   */
-  announce(): void;
-  /**
-   * Background → `session.background`, the trail is written and a flush asked; resume within
-   * `backgroundSeconds` → `session.resume`, after it the old session ends `exited` and a new one
-   * starts.
-   */
-  changed: GameHooks["lifecycle:changed"];
-  /** Writes the trail when the last write is 10 s old. */
-  touch(): void;
-  /** An error was seen: the trail says so at once. */
-  markError(): void;
-};
+import { blown } from "../fuse";
+import type { IdentityApi, PerfApi, RecordsApi, SessionsApi, TransportApi } from "../modules";
+import { clearTrail, readTrail, type Trail, writeTrail } from "../trail";
+import type { Scope, SessionState } from "../types";
+import { endStatusOf } from "./status";
 
 /** The modules sessions use. */
 type SessionsDeps = {

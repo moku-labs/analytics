@@ -8,12 +8,12 @@
  * `detail.folded`, the last counted day is `detail.through`.
  */
 import { edgeOf } from "../../../protocol";
-import { rowsOf } from "../projects/api";
+import { rowsOf, whereOf } from "../sql";
+import { missing, suppress } from "../suppress";
 import type { MetricRow, MetricsAnswer, MetricsQuery } from "../types";
-import { type Group, groupsOf, ignoredOf, whereOf } from "./cells";
+import { type Group, groupsOf, ignoredOf } from "./cells";
 import { dayStatements, daysOf, sampled } from "./days";
 import type { MetricShape } from "./roles";
-import { missing, suppress } from "./suppress";
 
 /** The buckets of the scale: `0..63` (N31). */
 const bucketCount = 64;

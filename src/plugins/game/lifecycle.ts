@@ -9,7 +9,7 @@
  */
 import { registerTrack } from "./effect";
 import { createDeviceLostHandler, createFlowErrorHandler } from "./errors/handlers";
-import { dispose } from "./guard/api";
+import { dispose } from "./fuse";
 import { createKit, createScope } from "./kit";
 import { applyConsent, readConsent } from "./records/consent";
 import { createWatcher } from "./records/handlers";

@@ -1,10 +1,11 @@
 /**
- * @file The budget module (build stage 2): pure functions for the day's budget step, the `control`
- * an answer carries, and the metric rows a run may still write (contract 02 "Budget steps").
+ * @file The budget (build stage 2): pure functions for the day's budget step, the `control` an
+ * answer carries, and the metric rows a run may still write (contract 02 "Budget steps"). Shared
+ * by the ingest, read and rollup modules.
  */
-import type { Control } from "../../../protocol";
-import { hoursToMidnight } from "../ingest/answer";
-import type { BudgetStep, DayRow, ProjectControl, ProjectLimits } from "../types";
+import type { Control } from "../../protocol";
+import { hoursToMidnight } from "./http";
+import type { BudgetStep, DayRow, ProjectControl, ProjectLimits, RunNeeds, RunPlan } from "./types";
 
 /**
  * The shares of the day's budget where the step changes, in tenths: sampling from 70 %, errors
@@ -95,44 +96,6 @@ export function controlOf(project: ProjectControl, step: BudgetStep, now: number
 export function allowance(day: Pick<DayRow, "metricsRows">, limits: ProjectLimits): number {
   return Math.max(0, limits.metricsRows - day.metricsRows);
 }
-
-/**
- * The metric rows each part of a nightly run would write at most, estimated from one read.
- *
- * @example
- * const needs: RunNeeds = { hourly: 4000, folded: 3000, detail: 9000, dist: 700, players: 30_000, funnel: 120 };
- */
-export type RunNeeds = {
-  /** Rows kept back for the rest of today's hourly runs and the day's own cells. */
-  hourly: number;
-  /** The day's detail folded (country and install week `''`). */
-  folded: number;
-  /** The day's detail whole. */
-  detail: number;
-  /** The `dist.*` cells of the day. */
-  dist: number;
-  /** The `metric_players` rows of the day, all chunks. */
-  players: number;
-  /** The `funnel_players` rows, the scratch rows included. */
-  funnel: number;
-};
-
-/**
- * What a nightly run does within its allowance.
- *
- * @example
- * const plan: RunPlan = { detail: "full", dist: true, players: false, funnel: false };
- */
-export type RunPlan = {
-  /** Write the detail whole, folded, or not at all. */
-  detail: "full" | "folded" | "none";
-  /** Count the distributions. */
-  dist: boolean;
-  /** Count the player cells. */
-  players: boolean;
-  /** Count the funnel; it goes with the player cells. */
-  funnel: boolean;
-};
 
 /**
  * The order of stepping down when the metric rows are short (owner decision O2, proposed): the

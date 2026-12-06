@@ -3,7 +3,7 @@
  * fewer than 5 players, is not returned as a number. For `players.*` cells the `sessions` column
  * holds players; for player values the rule reads `behind`.
  */
-import type { PlayersWhy, Suppressed } from "../types";
+import type { PlayersWhy, Suppressed } from "./types";
 
 /**
  * The smallest group returned as a number.

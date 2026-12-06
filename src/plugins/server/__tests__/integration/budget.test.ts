@@ -1,6 +1,6 @@
 /* oxlint-disable unicorn/no-null -- `only: null` is the wire value of the control under test */
 import { describe, expect, it } from "vitest";
-import { allowance, controlOf, stepOf } from "../../budget/api";
+import { allowance, controlOf, stepOf } from "../../budget";
 import type { ProjectControl } from "../../types";
 import { at, bench, packet, playerA, rows, rowsOf, send } from "./harness";
 

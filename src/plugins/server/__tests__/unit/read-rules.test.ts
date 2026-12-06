@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { isHealthQuery, isMetricsQuery, isRange } from "../../read/input";
 import { byKeysOf, mayCall, type ReadMethod, roleTable, shapeOf } from "../../read/roles";
-import { isSmall, playersOf, suppress } from "../../read/suppress";
+import { isSmall, playersOf, suppress } from "../../suppress";
 import type { Role } from "../../types";
 
 const range = { from: "2026-12-01", to: "2026-12-05" };

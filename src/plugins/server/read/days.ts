@@ -4,7 +4,7 @@
  * counted, and the scale of a `part` day. Every answer of `metrics.query` and `sessions.health`
  * carries `estimated` and `detail` from here.
  */
-import { rowsOf } from "../projects/api";
+import { rowsOf } from "../sql";
 import type { Detail, PlayersWhy, Range } from "../types";
 
 /**

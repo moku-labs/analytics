@@ -5,45 +5,19 @@
  * one resolution of their top frames, one `batch()` of writes.
  */
 import type { WorkerEnv } from "@moku-labs/worker";
-import type { ProjectsModule } from "../projects/api";
-import { counting, rowsWritten } from "../rollup/sql";
-import {
-  cacheStatements,
-  type FrameAsk,
-  frameKey,
-  type SourceFrame,
-  type SourcemapsModule
-} from "../sourcemaps/api";
+import { cacheStatements, frameKey } from "../frames";
+import { type Attachment, afterAttach, attachStatements } from "../issue-statements";
+import { counting, rowsWritten } from "../sql";
+import type {
+  FrameAsk,
+  IssuesModule,
+  IssuesRun,
+  PacketWindow,
+  ProjectsModule,
+  SourceFrame,
+  SourcemapsModule
+} from "../types";
 import { groupingKey, topPositions } from "./fingerprint";
-import { type Attachment, afterAttach, attachStatements, type PacketWindow } from "./sql";
-
-/**
- * What one resolution run did for one game.
- *
- * @example
- * const done: IssuesRun = { resolved: 4, rows: 17 };
- */
-export type IssuesRun = {
-  /** Raw fingerprints attached to an issue. */
-  resolved: number;
-  /** Rows the run wrote. */
-  rows: number;
-};
-
-/**
- * What the issues module gives the hourly run.
- *
- * @example
- * const done = await issues.resolve(env, "mm7k2", 7, { after: 41_200, through: 42_400 });
- */
-export type IssuesModule = {
-  /**
-   * Attaches at most `limit` raw fingerprints of one game that have no issue yet, the oldest
-   * first. `window` is the hourly batch just written: its packets of the attached raw
-   * fingerprints get their `issue_days` now.
-   */
-  resolve(env: WorkerEnv, project: string, limit: number, window: PacketWindow): Promise<IssuesRun>;
-};
 
 /** A raw fingerprint with no issue yet. */
 type PendingRaw = {

@@ -5,29 +5,9 @@
  */
 import { rendererPlugin, timePlugin } from "@moku-labs/game";
 import type { FieldValue } from "../../../protocol";
-import type { RecordsApi } from "../records/api";
+import type { PerfApi, RecordsApi } from "../modules";
 import { noop } from "../store";
 import type { Scope, ScreenCount } from "../types";
-
-/**
- * The perf module.
- */
-export type PerfApi = {
-  /** Registers the frame callback on `time.onFrame` and returns its remover. */
-  listen(): () => void;
-  /** The current flow node changed: the per-screen entry is looked up once here, not per frame. */
-  screen(node: string): void;
-  /** Counts one frame of `delta` milliseconds; never throws, allocates nothing. */
-  frame(time: { readonly delta: number }): void;
-  /**
-   * Records `perf.summary` (`fps`, `slowShare`, `textureMb` when the renderer is in the app) and
-   * `perf.slow-screen` for the screen with the highest slow share above 0.1, then starts the counts
-   * again. Nothing without a frame.
-   */
-  summary(): void;
-  /** Frames over seconds in the foreground, for `session.end`; `null` without a frame. */
-  fps(): number | null;
-};
 
 /** Two frame budgets of 16.7 ms: a slower frame is a stutter the player sees. */
 const slowFrameMs = 33.4;

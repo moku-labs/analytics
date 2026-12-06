@@ -6,19 +6,10 @@
  */
 import type { D1, WorkerEnv } from "@moku-labs/worker";
 import { base64url, sha256, utf8 } from "../../../protocol";
+import { receiptDays } from "../bounds";
 import { addDays, dayOf } from "../calendar";
-import { rowsOf } from "../projects/api";
+import { rowsOf } from "../sql";
 import type { ReceiptVerdict } from "../types";
-
-/**
- * Days a receipt lives and a proof is accepted (N44): one number for two rules, so a row is kept
- * exactly as long as it can still catch a second presentation of its purchase. Google's Voided
- * Purchases API looks back 30 days at most.
- *
- * @example
- * const firstDayKept = addDays(today, -receiptDays); // "2026-11-05" on 2026-12-05
- */
-export const receiptDays = 30;
 
 /**
  * The `counters` name of one verdict. The sum of the four names of a day is the day's checks, which
@@ -158,23 +149,4 @@ export async function record(
   ]);
   const [row] = rowsOf<{ seen: number }>(upsert);
   return row?.seen === 1 ? "valid" : "duplicate";
-}
-
-/**
- * The nightly delete of receipts past their 30 days (delta spec H): rows whose purchase day is
- * more than 30 days back, at most `rows` of them.
- *
- * @param database - The game database.
- * @param today - Server UTC day of the run.
- * @param rows - The rows of the shared tenth that are left.
- * @returns The statement.
- * @example
- * const written = (await deleteOld(raw, "2026-12-05", 40).run()).meta.rows_written;
- */
-export function deleteOld(database: D1Database, today: string, rows: number): D1PreparedStatement {
-  return database
-    .prepare(
-      "DELETE FROM receipts WHERE purchase IN (SELECT purchase FROM receipts WHERE day < ? LIMIT ?)"
-    )
-    .bind(addDays(today, -receiptDays), rows);
 }

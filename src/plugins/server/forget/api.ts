@@ -4,11 +4,8 @@
  * request answers `200 { taken: false, quietHours: 1 }` (N10), and no answer or log line holds the
  * id.
  */
-import { projectOf } from "../ingest/answer";
-import { countedQuietHours } from "../ingest/api";
-import type { ProjectsModule } from "../projects/api";
-import { notConfigured } from "../time/api";
-import type { ForgetApi, ServerContext } from "../types";
+import { countedQuietHours, notConfigured, projectOf } from "../http";
+import type { ForgetApi, ProjectsModule, ServerContext } from "../types";
 import { forgetLayers, notTaken, takeRequest } from "./accept";
 import { createForgetRun } from "./run";
 

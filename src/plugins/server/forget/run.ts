@@ -6,12 +6,9 @@
  * and leaves its state for the next.
  */
 import type { WorkerEnv } from "@moku-labs/worker";
+import { addDeleteRows, overdueDays, subrequests } from "../bounds";
 import { addDays, dayOf } from "../calendar";
-import { subrequests } from "../issues/fingerprint";
-import type { ProjectsModule } from "../projects/api";
-import { addDeleteRows } from "../retention/api";
-import type { RunReport, ServerContext } from "../types";
-import { overdueDays } from "./sql";
+import type { ProjectsModule, RunReport, ServerContext } from "../types";
 import { forgetStep, stepCallsAtMost } from "./step";
 
 /**

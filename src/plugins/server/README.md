@@ -38,19 +38,26 @@ unmapped, by type and message.
 | Folder | Holds | Stage |
 |---|---|---|
 | `projects/` | the cached project row and each game's database | 2, 6 |
-| `ingest/` | `accept`, the refusal layers, the answers | 2 |
-| `store/` | where packet bodies live (decision D11) | 2 |
+| `ingest/` | `accept` and its steps | 2 |
 | `players/` | player rows, unique counts, export and delete by id | 2, 4, 5, 6 |
-| `budget/` | the budget step and the `control` of an answer | 2 |
 | `time/` | the signed server time | 2 |
 | `retention/` | deletion by term and by size | 2, 5 |
 | `rollup/` | the hourly and the daily run | 2, 4, 5 |
 | `audit/` | the audit log | 4, 6 |
-| `read/` | the read API, its role table and the under-5 rule | 4, 6 |
+| `read/` | the read API and its role table | 4, 6 |
 | `issues/` | grouping errors into issues | 5 |
-| `sourcemaps/` | the upload and the lookup-file reader | 5 |
+| `sourcemaps/` | the upload and the frame resolution | 5 |
 | `receipts/` | the receipt check, the Apple check, the Google check | 7 |
 | `forget/` | a game's request to delete its player's data, and the sweep | 8 |
+
+Module folders never import each other (spec 15 §2.5). What more than one module needs lives in
+root files: `types.ts` (the module shapes too), `http.ts` (answers and refusal layers), `sql.ts`
+(D1 helpers and place filters), `bounds.ts` (shared limits and counter names), `budget.ts` (the
+budget step and the `control` of an answer), `store.ts` (where packet bodies live, decision D11),
+`suppress.ts` (the under-5 rule), `player-facts.ts` and `issue-statements.ts` (the player and
+issue statements), `frames.ts` (the frames cache), `hash.ts` (the player hash of an audit row),
+`lookup.ts` (the lookup-file format) and `calendar.ts`. `api-root.ts` builds the modules and hands
+each the others it uses.
 
 ## Receipts
 

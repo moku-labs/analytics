@@ -5,13 +5,13 @@
  * `players.retention`, `cohort` and `returned` of each install week and day N from
  * `metrics_detail`. The weeks are those of the range's days; a row's `day` is its week's Monday.
  */
+import { funnelDays } from "../bounds";
 import { addDays, dayOf, isoWeek } from "../calendar";
-import { rowsOf } from "../projects/api";
-import { funnelDays } from "../rollup/bounds";
+import { rowsOf, whereOf } from "../sql";
+import { missing, none, type PlayersValue, playersOf, suppress } from "../suppress";
 import type { MetricRow, MetricsAnswer, MetricsQuery } from "../types";
-import { ignoredOf, whereOf } from "./cells";
+import { ignoredOf } from "./cells";
 import { dayStatements, daysOf, detailOf, sampled } from "./days";
-import { missing, none, type PlayersValue, playersOf, suppress } from "./suppress";
 
 /** One stored funnel value. */
 type FunnelCell = {

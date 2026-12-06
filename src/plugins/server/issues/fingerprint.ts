@@ -1,34 +1,12 @@
 /**
  * @file The grouping of errors (contract 03 "Issues"): by error type and the top frames of our code
- * when mapped, by type and message when not; and how many raw fingerprints one hourly run resolves.
+ * when mapped, by type and message when not. How many raw fingerprints one hourly run resolves is
+ * `resolveLimit` of the root `bounds.ts`.
  */
 import { sha256, utf8 } from "../../../protocol";
-import type { SourceFrame } from "../sourcemaps/api";
-import { positionOf } from "../sourcemaps/lookup";
-
-/**
- * Subrequests one invocation may make on the Cloudflare Free plan.
- *
- * @example
- * const left = subrequests - 2 - 2 * games; // 2 queries of the shared database, 2 per game
- */
-export const subrequests = 50;
-
-/**
- * Frames of the stack a grouping key takes (N7).
- *
- * @example
- * const top = topPositions(frames); // at most topFrames lines
- */
-export const topFrames = 3;
-
-/**
- * Players an issue counts at most (N28); at the cap `playersCapped` is `true`.
- *
- * @example
- * const capped = players >= issuePlayersCap;
- */
-export const issuePlayersCap = 1000;
+import { topFrames } from "../bounds";
+import { positionOf } from "../lookup";
+import type { SourceFrame } from "../types";
 
 /**
  * The first `topFrames` lines of a stored stack that carry a position: the message line a V8
@@ -61,17 +39,4 @@ export function groupingKey(type: string, message: string, frames: readonly Sour
       : ["unmapped", type, message];
   const digest = sha256(utf8(JSON.stringify(parts)));
   return [...digest.subarray(0, 16)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-}
-
-/**
- * Raw fingerprints one hourly run may resolve: `floor((subrequests - 2 - 2 * games) / 6)`, at
- * least 0. Six is two ranged reads for each of the top 3 frames.
- *
- * @param games - The configured games.
- * @returns The bound of the run, over all games.
- * @example
- * resolveLimit(3); // 7: floor((50 - 2 - 6) / 6)
- */
-export function resolveLimit(games: number): number {
-  return Math.max(0, Math.floor((subrequests - 2 - 2 * games) / (2 * topFrames)));
 }

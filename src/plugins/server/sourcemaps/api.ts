@@ -6,74 +6,27 @@
  */
 import { type Storage, storagePlugin, type WorkerEnv } from "@moku-labs/worker";
 import { base64url, type Platform } from "../../../protocol";
-import { answerJson } from "../ingest/answer";
-import type { ProjectsModule } from "../projects/api";
-import { rowsOf } from "../projects/api";
-import { warnOnce } from "../state";
-import { notConfigured } from "../time/api";
-import type { ServerContext, SourcemapsApi } from "../types";
+import { frameKey } from "../frames";
+import { answerJson, notConfigured } from "../http";
 import {
   type ByteRange,
   blockRange,
   frameAt,
   type GeneratedPosition,
   headerBytes,
-  type LookupFrame,
   parseHeader,
   positionOf
-} from "./lookup";
-
-/**
- * A frame after the map.
- *
- * @example
- * const frame: SourceFrame = { file: "src/board.ts", line: 88, name: "flip" };
- */
-export type SourceFrame = LookupFrame;
-
-/**
- * One raw frame to resolve: the build and platform whose map applies, and the stack line.
- *
- * @example
- * const ask: FrameAsk = { build: 31, platform: "android", raw: "    at flip (https://g.test/game.js:1:200)" };
- */
-export type FrameAsk = {
-  /** Build number, `from.build`. */
-  build: number;
-  /** Platform. */
-  platform: string;
-  /** The stack line as stored. */
-  raw: string;
-};
-
-/**
- * What a resolution gives: the frame of each ask (`undefined` when no map covers it), keyed by
- * `frameKey`, and the rows for the `frames` cache of the frames read from the bucket this time.
- *
- * @example
- * const { frames, fresh } = await sourcemaps.resolveFrames(env, "mm7k2", asks);
- */
-export type Resolution = {
-  /** `frameKey(ask)` -> the frame, or `undefined`. */
-  frames: Map<string, SourceFrame | undefined>;
-  /** Frames read from the bucket, for `cacheStatements`. */
-  fresh: { ask: FrameAsk; frame: SourceFrame | undefined }[];
-};
-
-/**
- * What the sourcemaps module gives: the public `put`, and the resolution for the issues module.
- *
- * @example
- * const { frames } = await sourcemaps.resolveFrames(env, "mm7k2", [{ build: 31, platform: "android", raw }]);
- */
-export type SourcemapsModule = SourcemapsApi & {
-  /**
-   * Resolves raw frames: one read of the `frames` cache and the `source_maps` rows for all of
-   * them, then two ranged reads of the bucket for each frame that is not cached and has a map.
-   * Without a bucket nothing is read and every frame is `undefined`.
-   */
-  resolveFrames(env: WorkerEnv, project: string, asks: readonly FrameAsk[]): Promise<Resolution>;
-};
+} from "../lookup";
+import { rowsOf } from "../sql";
+import { warnOnce } from "../state";
+import type {
+  FrameAsk,
+  ProjectsModule,
+  Resolution,
+  ServerContext,
+  SourceFrame,
+  SourcemapsModule
+} from "../types";
 
 const platforms: ReadonlySet<string> = new Set(["android", "ios", "web"]);
 
@@ -96,18 +49,6 @@ export const sourcemapUploadCap = 50_000_000;
 function isWithinCap(request: Request): boolean {
   const length = request.headers.get("content-length");
   return length !== null && /^\d{1,16}$/.test(length) && Number(length) <= sourcemapUploadCap;
-}
-
-/**
- * The key of a raw frame in a resolution.
- *
- * @param ask - The frame.
- * @returns The key.
- * @example
- * resolution.frames.get(frameKey({ build: 31, platform: "android", raw }));
- */
-export function frameKey(ask: FrameAsk): string {
-  return `${ask.build}\u001F${ask.platform}\u001F${ask.raw}`;
 }
 
 /**
@@ -305,36 +246,6 @@ function targetMapOf(
   if (!position) return undefined;
   const object = objects.get(mapKey(ask.build, ask.platform, position.file));
   return object ? { object, at: position.at } : undefined;
-}
-
-/**
- * The inserts of freshly read frames into the `frames` cache, so a frame is read from the bucket
- * once. A frame no map covers is cached as `NULL`s.
- *
- * @param database - The game database.
- * @param fresh - The frames read this time.
- * @returns The statements.
- * @example
- * database.batch([...cacheStatements(database, resolution.fresh), …]);
- */
-export function cacheStatements(
-  database: D1Database,
-  fresh: Resolution["fresh"]
-): D1PreparedStatement[] {
-  return fresh.map(({ ask, frame }) =>
-    database
-      .prepare(
-        "INSERT OR IGNORE INTO frames (build, platform, raw, file, line, name) VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, 0), NULLIF(?, ''))"
-      )
-      .bind(
-        ask.build,
-        ask.platform,
-        ask.raw,
-        frame?.file ?? "",
-        frame?.line ?? 0,
-        frame?.name ?? ""
-      )
-  );
 }
 
 /**

@@ -6,15 +6,9 @@
  * (`storedDay`, delta spec A3), which never goes back.
  */
 import type { CheckResult } from "../../../protocol";
-import {
-  gate,
-  gateOf,
-  type PlayerFacts,
-  pairStatements,
-  playerStatements,
-  storedDay
-} from "../players/sql";
-import { storeColumn } from "../store/api";
+import { gate, gateOf, pairStatements, playerStatements, storedDay } from "../player-facts";
+import { storeColumn } from "../store";
+import type { PlayerFacts } from "../types";
 import { pendingStatement } from "./pending";
 
 /** The `ok` verdict of `checkPacket`. */
@@ -178,21 +172,4 @@ export function quarantineStatement(
       row.size,
       row.text.slice(0, quarantineBodyChars)
     );
-}
-
-/**
- * Today's count from the last statement's row.
- *
- * @param row - `{ first, last }` as read, or `undefined`.
- * @param row.first - The day's first packet id, or `null` before the day's first packet.
- * @param row.last - The table's last packet id, or `null` on an empty table.
- * @returns The packets of the day.
- * @example
- * usedOf({ first: 41_201, last: 41_230 }); // 30
- */
-export function usedOf(row: { first: number | null; last: number | null } | undefined): number {
-  const first = row?.first;
-  const last = row?.last;
-  if (typeof first !== "number" || typeof last !== "number") return 0;
-  return last - first + 1;
 }

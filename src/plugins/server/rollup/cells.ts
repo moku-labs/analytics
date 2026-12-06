@@ -5,10 +5,11 @@
  * same player cells and the fact cells of D's packets. One `batch()`; every cell replaces the one
  * before it and an unchanged cell is not rewritten.
  */
-import type { RunPlan } from "../budget/api";
+import { counting } from "../sql";
+import type { RunPlan } from "../types";
 import { retentionDays, rollingDays } from "./bounds";
 import { type Allowance, entryOf, type Night, rangeOf, spend } from "./night";
-import { counting, fourCells, playerCells, playerDay, setStatus } from "./sql";
+import { fourCells, playerCells, playerDay, setStatus } from "./sql";
 
 /** The days back of each retention cell, as a table `n(n)`. */
 const retentionTable = `n(n) AS (VALUES ${retentionDays.map(days => `(${days})`).join(", ")})`;

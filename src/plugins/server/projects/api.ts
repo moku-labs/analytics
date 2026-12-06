@@ -2,9 +2,10 @@
  * @file The projects module (build stage 2; set-methods stage 6): the project row and its schemas,
  * cached per isolate for 60 s, and the d1 instance of each game.
  */
-import { type D1, d1Plugin, type WorkerEnv } from "@moku-labs/worker";
+import { d1Plugin, type WorkerEnv } from "@moku-labs/worker";
 import { type Schema, schemaFrom } from "../../../protocol";
-import type { CachedProject, ProjectRow, ServerContext } from "../types";
+import { rowsOf } from "../sql";
+import type { CachedProject, ProjectRow, ProjectsModule, ServerContext } from "../types";
 
 /**
  * How long a project row stays cached in the isolate, in ms: the rate-limit binding's own period
@@ -14,29 +15,6 @@ import type { CachedProject, ProjectRow, ServerContext } from "../types";
  * if (now - cached.at > projectCacheMs) cached = undefined; // older than 60 s
  */
 export const projectCacheMs = 60_000;
-
-/**
- * What the projects module gives the other modules.
- *
- * @example
- * const game = await projects.lookup(env, "mm7k2");
- */
-export type ProjectsModule = {
-  /**
-   * The cached row of a configured project and its schemas; one `batch()` on the shared database
-   * on a miss. An id that is not a key of `config.projects` is unknown at once, with no database
-   * and no cache entry.
-   */
-  lookup(env: WorkerEnv, project: string): Promise<CachedProject | undefined>;
-  /** The cached row of a project, or `undefined`; never reads a database. */
-  cached(project: string): CachedProject | undefined;
-  /** Whether a project id is a key of `config.projects`. */
-  configured(project: string): boolean;
-  /** The game's d1 instance, by `config.projects[project].database`. */
-  db(project: string): D1.D1DatabaseApi;
-  /** The shared database, by `config.shared`. */
-  shared(): D1.D1DatabaseApi;
-};
 
 /**
  * The read ceiling of the forget steps, in rows a day, for a project row made before
@@ -65,16 +43,6 @@ type ProjectRecord = {
 
 /** One row of the shared `schemas` table. */
 type SchemaRecord = { schema: string; data: string };
-
-/**
- * The rows of one statement of a batch, typed by the table they come from.
- *
- * @param result - The statement's result.
- * @returns Its rows.
- */
-export function rowsOf<T>(result: D1Result | undefined): T[] {
-  return (result?.results ?? []) as T[];
-}
 
 /**
  * A project row with its JSON columns parsed.

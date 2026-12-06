@@ -4,8 +4,8 @@
  */
 import { modelPlugin } from "@moku-labs/game";
 import type { Kit } from "../kit";
-import { clearTrail } from "../sessions/trail";
 import { isObject } from "../store";
+import { clearTrail } from "../trail";
 import type { Scope } from "../types";
 
 /**

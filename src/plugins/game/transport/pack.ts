@@ -5,7 +5,7 @@
  * themselves are never cut; every cut entry is counted.
  */
 import type { Packet, PacketRecord } from "../../../protocol";
-import { isLasting } from "../records/api";
+import { isLasting } from "../lasting";
 import { byteLength } from "./queue";
 
 /** A trail cut keeps this many records, the newest. */

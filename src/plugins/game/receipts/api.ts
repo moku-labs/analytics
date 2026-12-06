@@ -6,10 +6,11 @@
  */
 import { sign } from "../../../protocol";
 import { emitReceipt } from "../emit";
-import { blown, type GuardApi } from "../guard/api";
+import { blown } from "../fuse";
+import type { GuardApi } from "../modules";
 import { isObject } from "../store";
-import { post, receiptUrl } from "../transport/send";
 import type { ReceiptEvent, ReceiptsApi, Scope } from "../types";
+import { post, receiptUrl } from "../wire";
 
 /** The verdicts a server may give. */
 const verdicts: ReadonlySet<unknown> = new Set<ReceiptEvent["verdict"]>([

@@ -1,12 +1,12 @@
 /**
- * @file The store module (build stage 2), decision D11: the one place that knows where a packet
+ * @file The store (build stage 2), decision D11: the one place that knows where a packet
  * body lives. v1 keeps it in the `body` column; nothing outside this module reads or deletes
  * `packets.body`, and ingest writes only what `storeColumn` gives. The growth path (a Durable
  * Object buffer writing to R2) replaces this module alone and is not built in v1. `search` and
  * `dropPlayer` come with the read API (stage 6).
  */
-import type { Packet } from "../../../protocol";
-import type { StoredPacket } from "../types";
+import type { Packet } from "../../protocol";
+import type { StoredPacket } from "./types";
 
 /**
  * Packets one `store.search` page reads at most.

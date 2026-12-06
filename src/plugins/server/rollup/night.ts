@@ -4,11 +4,10 @@
  * cursors, a count of D's cells, packets and players), the metric rows the run may still write,
  * and the upper bounds of what each part would write, for `stepDown`.
  */
-import type { RunNeeds } from "../budget/api";
 import { addDays } from "../calendar";
-import { rowsOf } from "../projects/api";
+import { rowsOf, rowsWritten } from "../sql";
+import type { RunNeeds } from "../types";
 import { maxFunnelChunks } from "./bounds";
-import { rowsWritten } from "./sql";
 
 /**
  * One `days` row as the nightly run reads it.

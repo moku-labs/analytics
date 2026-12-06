@@ -7,50 +7,14 @@
 import type { Packet, PacketFrom, Platform } from "../../../protocol";
 import { sign } from "../../../protocol";
 import { dayMs, dayOf, hourMs } from "../calendar";
-import type { ClockApi } from "../clock/api";
-import type { GuardApi } from "../guard/api";
+import type { ClockApi, GuardApi, TransportApi } from "../modules";
 import { isObject, readKey, writeKey } from "../store";
 import type { QueuedPacket, Scope } from "../types";
+import { ingestUrl, post } from "../wire";
 import { createForgetSender } from "./forget";
 import { fitPacket } from "./pack";
 import { readQueue, trimQueue, writeQueue } from "./queue";
-import {
-  ingestUrl,
-  isControl,
-  longestPause,
-  outcomeOf,
-  post,
-  quietHoursOf,
-  readAnswer
-} from "./send";
-
-/**
- * The transport module.
- */
-export type TransportApi = {
-  /**
-   * Reads what earlier starts left: `control`, the quiet period, the pause, the day count and the
-   * queue (cut to its limits). A pause of earlier failures holds the network for this start.
-   */
-  load(): void;
-  /**
-   * Turns the buffer into a packet and puts it into the queue. Over `packetBytes` it is cut until
-   * it fits, each cut counted: the trails of all but the newest error down to 10 records; ordinary
-   * records, oldest first; the remaining trails down to 10; stacks down to 500 characters. Session
-   * records and the errors themselves are never cut.
-   */
-  pack(): void;
-  /** Sends the oldest queued packet when the network is open and nothing is on its way. */
-  send(): void;
-  /** A `flow:rest`: the first one opens the network; later ones send when something waits. */
-  rest(): void;
-  /** `pack`, then `send`. */
-  flush(): void;
-  /** Empties the queue: consent was switched off. */
-  clear(): void;
-  /** Packets waiting on the phone. */
-  queued(): number;
-};
+import { isControl, longestPause, outcomeOf, quietHoursOf, readAnswer } from "./send";
 
 /** The platforms of contract 01. */
 const platforms: ReadonlySet<string> = new Set<Platform>(["android", "ios", "web"]);

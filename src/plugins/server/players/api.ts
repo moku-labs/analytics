@@ -4,18 +4,17 @@
  * player are read and deleted through the `store` seam, inside the id ranges of the days the player
  * has a `player_days` row for, `playerCallIds` ids a call.
  */
-
-import { rowsOf } from "../projects/api";
-import { whereOf } from "../read/cells";
-import { isSmall, none } from "../read/suppress";
-import { addDeleteRows, playerDaysKept } from "../retention/api";
-import { dropPlayer, type IdRange, packetsOf, playerCallIds, playerPackets } from "../store/api";
+import { addDeleteRows, playerDaysKept } from "../bounds";
+import { rowsOf, whereOf } from "../sql";
+import { dropPlayer, type IdRange, packetsOf, playerCallIds, playerPackets } from "../store";
+import { isSmall, none } from "../suppress";
 import type {
   IssuePair,
   PlayerDay,
   PlayerDeletion,
   PlayerExport,
   PlayerRow,
+  PlayersModule,
   PlayerView,
   UniqueAnswer,
   UniqueQuery
@@ -488,4 +487,20 @@ export async function deletePlayer(
   }
   if (walk.next === undefined) return { deleted, more: false };
   return { deleted, more: true, cursor: String(walk.next) };
+}
+
+/**
+ * Builds the players module that `api-root.ts` gives the read API.
+ *
+ * @returns The module.
+ */
+export function createPlayersApi(): PlayersModule {
+  return {
+    isTooLong,
+    uniqueRows: uniqueRowsOf,
+    unique: uniquePlayers,
+    get: getPlayer,
+    export: exportPlayer,
+    delete: deletePlayer
+  };
 }

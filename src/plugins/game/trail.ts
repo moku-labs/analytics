@@ -3,8 +3,8 @@
  * synchronously so a session the system kills leaves it: at start, at every background and resume,
  * at an error, at most once every 10 s otherwise.
  */
-import { isObject, readKey, removeKey, writeKey } from "../store";
-import type { Scope } from "../types";
+import { isObject, readKey, removeKey, writeKey } from "./store";
+import type { Scope } from "./types";
 
 /**
  * The stored trail of an open session.

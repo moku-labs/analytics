@@ -4,8 +4,8 @@
  * is not available counts as no sample.
  */
 import type { SignedTime } from "../../../protocol";
-import { isObject } from "../store";
 import type { Scope } from "../types";
+import { isSignedTime } from "../wire";
 
 /**
  * The text the server signs for a time sample.
@@ -19,23 +19,6 @@ import type { Scope } from "../types";
  */
 export function signedText(project: string, nonce: string, now: number): string {
   return `${project}.${nonce}.${now}`;
-}
-
-/**
- * Whether a value is a `SignedTime` of contract 02: a whole, non-negative time and two strings.
- *
- * @param value - The value.
- * @returns Whether every member has its type.
- */
-export function isSignedTime(value: unknown): value is SignedTime {
-  return (
-    isObject(value) &&
-    typeof value.now === "number" &&
-    Number.isSafeInteger(value.now) &&
-    value.now >= 0 &&
-    typeof value.nonce === "string" &&
-    typeof value.sig === "string"
-  );
 }
 
 /**

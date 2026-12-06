@@ -4,12 +4,12 @@
  * cells, the fact cells of at most `runPackets` packets past the watermark and the new watermark.
  * Nothing is written when the day's metric rows are used up.
  */
-import { allowance } from "../budget/api";
+import { allowance } from "../budget";
 import { dayOf } from "../calendar";
-import type { PacketWindow } from "../issues/sql";
-import type { ProjectLimits } from "../types";
+import { rowsWritten } from "../sql";
+import type { PacketWindow, ProjectLimits } from "../types";
 import { runPackets } from "./bounds";
-import { hourlyStatements, rowsWritten } from "./sql";
+import { hourlyStatements } from "./sql";
 
 /**
  * What one scheduled run did for one game.

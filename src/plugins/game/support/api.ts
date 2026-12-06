@@ -2,7 +2,7 @@
  * @file game plugin — `support`: the `mailto:` link with the technical block of §11 and the player
  * id (spec 04). The contract is on `SupportApi` in `types.ts`.
  */
-import type { RecordsApi } from "../records/api";
+import type { RecordsApi } from "../modules";
 import type { Scope, SupportApi } from "../types";
 
 /**

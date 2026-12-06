@@ -3,36 +3,11 @@
  * `control` or the buffer limit does not allow, keeps only the fields the schema or the family table
  * lists with the right type (the privacy filter), and stamps `t` from the tick counter.
  */
-import type {
-  FamilyFields,
-  FamilyKind,
-  FieldValue,
-  PacketRecord,
-  Schema,
-  SchemaList,
-  Severity
-} from "../../../protocol";
+import type { FamilyFields, FamilyKind, FieldValue, Schema, SchemaList } from "../../../protocol";
 import { limits } from "../../../protocol";
-import type { Scope, State, TrackInput } from "../types";
-
-/**
- * The records module.
- */
-export type RecordsApi = {
-  /**
-   * Adds one record to the buffer, or drops it and counts it in `dropped`: the collector is off,
-   * the name is not in `schema.names`, its family is in `control.off`, `control.only` is set and
-   * does not match. A full buffer drops its oldest record that is neither an error nor a session
-   * record. A session left out by sampling records nothing and counts nothing.
-   */
-  add(name: string, sev: Severity, by: string, fields: { [field: string]: FieldValue }): void;
-  /** Adds a record the game said with `track`: a free event or one of the four game families. */
-  track(input: TrackInput): void;
-  /** The last 50 records of the buffer, each without a trail of its own: an error's `trail`. */
-  trail(): PacketRecord[];
-  /** Empties the buffer: consent was switched off. */
-  clear(): void;
-};
+import { isLasting } from "../lasting";
+import type { RecordsApi } from "../modules";
+import type { Scope, State } from "../types";
 
 /** An identifier: 1 to 64 characters of `[A-Za-z0-9._/-]`. */
 const identifierPattern = /^[\w./-]{1,64}$/;
@@ -136,16 +111,6 @@ function allowed(state: State, name: string): boolean {
   const { off, only } = state.control;
   if (off.includes(family)) return false;
   return only === null || only.includes(name) || only.includes(family);
-}
-
-/**
- * Whether a record survives a full buffer: errors and session records do.
- *
- * @param record - The record.
- * @returns Whether it is kept before ordinary records.
- */
-export function isLasting(record: PacketRecord): boolean {
-  return record.name.startsWith("error.") || record.name.startsWith("session.");
 }
 
 /**

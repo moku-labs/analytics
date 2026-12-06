@@ -1,10 +1,10 @@
 /**
  * @file The numbers and the shared SQL of a deletion asked by a game (delta spec A, N40 to N48):
- * the day's request cap, the 33 days a statement reads `player_days` on, the counters of A4 and the
- * gate every deleting statement of a step carries.
+ * the day's request cap, the 33 days a statement reads `player_days` on and the gate every
+ * deleting statement of a step carries. The counters of A4 are in the root `bounds.ts`.
  */
+import { playerDaysKept, playersBudgetShare } from "../bounds";
 import { addDays } from "../calendar";
-import { playerDaysKept, playersBudgetShare } from "../retention/api";
 
 /**
  * The largest body of a forget request, in bytes (N42).
@@ -21,31 +21,6 @@ export const forgetBodyBytes = 256;
  * const cap = Math.max(1, Math.floor(tenth / requestsShare));
  */
 export const requestsShare = 3;
-
-/**
- * Days after which a request is not held by the row allowance (N43); the read allowance stays.
- *
- * @example
- * const old = addDays(today, -overdueDays); // a forget row of this day or older is overdue
- */
-export const overdueDays = 7;
-
-/**
- * The `counters` name of the requests taken today (delta spec A4): the only counter that gates
- * intake.
- *
- * @example
- * "SELECT value FROM counters WHERE day = ? AND name = '" + requestsName + "'";
- */
-export const requestsName = "deletes.requests";
-
-/**
- * The `counters` name of the rows read by forget steps today, held under `limits.forgetRead`.
- *
- * @example
- * "SELECT value FROM counters WHERE day = ? AND name = '" + readName + "'";
- */
-export const readName = "deletes.read";
 
 /**
  * A tenth of the project's budget (N27): the rows a day's delete work may write.

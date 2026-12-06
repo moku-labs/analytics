@@ -4,9 +4,9 @@
  * the status a person sets. `players` is "players in the last 13 months", exact up to
  * `issuePlayersCap` (spec 04); an issue whose life has a sampled day is `estimated`.
  */
-import { issuePlayersCap } from "../issues/fingerprint";
-import { rowsOf } from "../projects/api";
-import { readStored } from "../store/api";
+import { issuePlayersCap } from "../bounds";
+import { rowsOf, whereOf } from "../sql";
+import { readStored } from "../store";
 import type {
   Done,
   IssuePage,
@@ -17,7 +17,6 @@ import type {
   IssueView,
   ReadResult
 } from "../types";
-import { whereOf } from "./cells";
 import { listPageRows, ok, type ReadScope, refused } from "./guard";
 
 /** An `issues` row as stored, with whether a day of its life had sampled packets. */

@@ -2,10 +2,10 @@
  * @file game plugin — the stored request to delete a player's data, under the key `forget`: read it
  * back, save it after a change, end it, and the check that the server's own term has passed.
  */
-import { monthOf, monthsBetween } from "../calendar";
-import { playerPattern } from "../identity/api";
-import { isObject, readKey, removeKey, writeKey } from "../store";
-import type { ForgetRequest, Scope } from "../types";
+import { monthOf, monthsBetween } from "./calendar";
+import { playerPattern } from "./player";
+import { isObject, readKey, removeKey, writeKey } from "./store";
+import type { ForgetRequest, Scope } from "./types";
 
 /**
  * Months after the month of the call at which the server's nightly run has deleted the rows on its

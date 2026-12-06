@@ -10,13 +10,12 @@
  */
 import { isCrash } from "../../../protocol";
 import { dayOf } from "../calendar";
-import { rowsOf } from "../projects/api";
+import { listOf, rowsOf, whereOf } from "../sql";
+import { isSmall, missing, none, type PlayersValue, playersOf, suppress } from "../suppress";
 import type { HealthAnswer, HealthQuery, HealthRow, StatusCounts } from "../types";
-import { ignoredOf, whereOf } from "./cells";
+import { ignoredOf } from "./cells";
 import { type DayState, dayStatements, daysOf, dayWhy, detailOf, sampled, scaleOf } from "./days";
 import { addBucket, emptyBuckets, percentile } from "./dist";
-import { listOf } from "./input";
-import { isSmall, missing, none, type PlayersValue, playersOf, suppress } from "./suppress";
 
 /** One summed cell: its day and version (by time), its metric and keys. */
 type Cell = {

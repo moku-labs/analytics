@@ -4,13 +4,13 @@
 // `env ROLLUP_MEASURE=1 bunx vitest run src/plugins/server/__tests__/integration/measure.test.ts`.
 // The numbers are local miniflare numbers, not Cloudflare's; they are printed, not asserted.
 import { describe, expect, it } from "vitest";
-import type { RunPlan } from "../../budget/api";
 import { writeDayCells } from "../../rollup/cells";
 import { countDistribution } from "../../rollup/dist";
 import { countFunnel } from "../../rollup/funnel";
 import { hourlyRun } from "../../rollup/hourly";
 import { readNight } from "../../rollup/night";
 import { countPlayers } from "../../rollup/players";
+import type { RunPlan } from "../../types";
 import { bench } from "./harness";
 import { counted, limitsOf } from "./rollup-bench";
 

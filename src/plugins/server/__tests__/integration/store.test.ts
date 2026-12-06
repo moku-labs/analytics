@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dropBelow, readStored } from "../../store/api";
+import { dropBelow, readStored } from "../../store";
 import { at, bench, packet, playerA, rows, send } from "./harness";
 
 describe("store", () => {

@@ -6,32 +6,11 @@
  */
 import type { SignedTime } from "../../../protocol";
 import { emitTime } from "../emit";
-import { blown, type GuardApi } from "../guard/api";
-import { post, timeUrl } from "../transport/send";
-import type { ClockSource, ClockState, GameHooks, Scope } from "../types";
+import { blown } from "../fuse";
+import type { ClockApi, GuardApi } from "../modules";
+import type { ClockState, Scope } from "../types";
+import { post, timeUrl } from "../wire";
 import { readTime, verifyTime } from "./verify";
-
-/**
- * The clock module.
- */
-export type ClockApi = {
-  /** Checks the signed time of an ingest answer and, when it holds, takes it as the sample. */
-  sample(time: SignedTime, nonce: string): void;
-  /**
-   * Asks the time endpoint once, after the first `flow:rest`, when no packet is on its way and no
-   * sample came yet.
-   */
-  ask(): void;
-  /** The game time: `serverNow + (ticks - atTicks)` with a sample, else the device clock. */
-  now(): number;
-  /** Where the game time comes from now. */
-  source(): ClockSource;
-  /**
-   * Background: a server sample becomes `"counter"`. Resume: a sample whose tick counter went back
-   * is dropped and the source is `"device"`. Each change of source is emitted.
-   */
-  changed: GameHooks["lifecycle:changed"];
-};
 
 /**
  * Builds the clock module.

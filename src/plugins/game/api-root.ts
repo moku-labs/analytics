@@ -4,7 +4,7 @@
  * does nothing before `start` ran with a project, except `receipts.check`, which still owes its one
  * `analytics:receipt` (`"unverified"`), and `forget`, whose local part runs at any time.
  */
-import { blown } from "./guard/api";
+import { blown } from "./fuse";
 import { createKit, createScope } from "./kit";
 import { noop } from "./store";
 import type { Api, GameContext, Status } from "./types";

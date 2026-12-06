@@ -4,24 +4,13 @@
  */
 import type { WorkerEnv } from "@moku-labs/worker";
 import { checkPacket, isPacket } from "../../../protocol";
-import { controlOf } from "../budget/api";
+import { controlOf } from "../budget";
 import { dayOf } from "../calendar";
-import type { ProjectsModule } from "../projects/api";
-import { notConfigured } from "../time/api";
-import type { IngestApi, ProjectControl, ServerContext } from "../types";
-import { answerJson, projectOf } from "./answer";
+import { answerJson, countedQuietHours, notConfigured, projectOf } from "../http";
+import type { IngestApi, ProjectControl, ProjectsModule, ServerContext } from "../types";
 import { passLayers } from "./gate";
 import { type IngestModules, quarantine, store } from "./outcomes";
 import { addPending } from "./pending";
-
-/**
- * The `quietHours` of a `counted` answer, when the database refused (N10): try again within the
- * hour; the daily limits reset at 00:00 UTC.
- *
- * @example
- * controlOf(project.control, "full", now).quietHours = countedQuietHours;
- */
-export const countedQuietHours = 1;
 
 const openControl: ProjectControl = Object.freeze({ collect: true, sample: 1, off: [] });
 

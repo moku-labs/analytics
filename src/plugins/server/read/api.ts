@@ -41,10 +41,8 @@ function packetsOf(page: Page<RecordRow>): { packets: string[] } {
  * Builds the read methods: every method of contract 03 as changed by 07, 08, 09 and 10.
  *
  * @param ctx - The plugin context.
- * @param modules - The projects and audit modules.
+ * @param modules - The projects, audit and players modules.
  * @returns The read API.
- * @example
- * const read = createReadApi(ctx, { projects, audit });
  */
 export function createReadApi(ctx: ServerContext, modules: ReadModules): ReadApi {
   return {
@@ -87,11 +85,17 @@ export function createReadApi(ctx: ServerContext, modules: ReadModules): ReadApi
     },
     players: {
       unique: guarded(ctx, modules, "players.unique", isUniqueQuery, (input, scope) =>
-        uniqueOf(ctx, input, scope)
+        uniqueOf(ctx, modules.players, input, scope)
       ),
-      get: guarded(ctx, modules, "players.get", isPlayerIdInput, playerOf),
-      export: guarded(ctx, modules, "players.export", isPlayerInput, exportOf),
-      delete: guarded(ctx, modules, "players.delete", isPlayerInput, deleteOf)
+      get: guarded(ctx, modules, "players.get", isPlayerIdInput, (input, scope) =>
+        playerOf(modules.players, input, scope)
+      ),
+      export: guarded(ctx, modules, "players.export", isPlayerInput, (input, scope) =>
+        exportOf(modules.players, input, scope)
+      ),
+      delete: guarded(ctx, modules, "players.delete", isPlayerInput, (input, scope) =>
+        deleteOf(modules.players, input, scope)
+      )
     }
   };
 }

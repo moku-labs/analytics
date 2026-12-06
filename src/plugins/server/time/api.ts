@@ -5,11 +5,9 @@
  */
 import type { WorkerEnv } from "@moku-labs/worker";
 import { base64url, type SignedTime, utf8 } from "../../../protocol";
-import { answerJson, projectOf } from "../ingest/answer";
-import { overRateLimit, rateLimitSeconds } from "../ingest/layers";
-import type { ProjectsModule } from "../projects/api";
+import { answerJson, notConfigured, overRateLimit, projectOf, rateLimitSeconds } from "../http";
 import { warnOnce } from "../state";
-import type { ServerContext, TimeApi } from "../types";
+import type { ProjectsModule, ServerContext, TimeModule } from "../types";
 
 /**
  * A valid nonce: 1 to 64 characters of the base64url alphabet.
@@ -26,17 +24,6 @@ export const noncePattern = /^[\w-]{1,64}$/;
  * ctx.env.get(timeKeySecret); // "MIGHAgEAMBMGByqGSM49…"
  */
 export const timeKeySecret = "ANALYTICS_TIME_KEY";
-
-/**
- * What the time module gives: the public `answer`, and `signed` for the ingest answer.
- *
- * @example
- * const time = await timeModule.signed("mm7k2", "p-7f3a");
- */
-export type TimeModule = TimeApi & {
-  /** The signed time for a nonce, or `undefined` without a usable secret (logged once). */
-  signed(project: string, nonce: string): Promise<SignedTime | undefined>;
-};
 
 /**
  * Imports the private time key from its base64 PKCS#8 text.
@@ -137,15 +124,4 @@ export function createTimeApi(ctx: ServerContext, projects: ProjectsModule): Tim
       }
     }
   };
-}
-
-/**
- * The answer of an app whose plugin has no shared database, logged once.
- *
- * @param ctx - The plugin context.
- * @returns `503` `{ "error": "not-configured" }`.
- */
-export function notConfigured(ctx: ServerContext): Response {
-  warnOnce(ctx, "analytics:not-configured");
-  return answerJson(503, { error: "not-configured" });
 }

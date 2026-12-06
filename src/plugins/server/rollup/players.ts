@@ -11,10 +11,11 @@
  * leaves the cursor `players:D`; the next run removes D's partial rows and closes D as
  * `allowance` or `raw-cut`.
  */
+import { counting, rowsRead } from "../sql";
 import { maxChunks, playersPackets } from "./bounds";
 import { measureOf, plannedOf, type ReadMeasure } from "./brake";
 import { type Allowance, entryOf, type Night, rangeOf, spend, untried } from "./night";
-import { counting, dropCursor, inChunk, notPerPlayer, rowsRead, setCursor, setStatus } from "./sql";
+import { dropCursor, inChunk, notPerPlayer, setCursor, setStatus } from "./sql";
 
 /**
  * How the nightly players per cell run.

@@ -9,10 +9,12 @@
 import { sign } from "../../../protocol";
 import { dayMs, hourMs } from "../calendar";
 import { emitForgotten } from "../emit";
-import { endRequest, isExpired, saveRequest } from "../forget/request";
-import { blown, type GuardApi } from "../guard/api";
+import { blown } from "../fuse";
+import type { GuardApi } from "../modules";
+import { endRequest, isExpired, saveRequest } from "../request";
 import type { ForgetRequest, ForgottenEvent, Scope } from "../types";
-import { forgetUrl, longestPause, post, type Reply, readForgetAnswer } from "./send";
+import { forgetUrl, post, type Reply } from "../wire";
+import { longestPause, readForgetAnswer } from "./send";
 
 /**
  * The sender of the forget request.

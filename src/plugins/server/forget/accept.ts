@@ -5,15 +5,13 @@
  * answer that is the same for a known and an unknown id.
  */
 import type { WorkerEnv } from "@moku-labs/worker";
+import { addDeleteRows, playerDaysKept, requestsName } from "../bounds";
 import { dayOf } from "../calendar";
-import { answerJson, hoursToMidnight } from "../ingest/answer";
-import { overRateLimit, readCapped, signedByProject } from "../ingest/layers";
-import type { ProjectsModule } from "../projects/api";
-import { rowsOf } from "../projects/api";
-import { addDeleteRows, playerDaysKept } from "../retention/api";
+import { answerJson, hoursToMidnight, overRateLimit, readCapped, signedByProject } from "../http";
+import { rowsOf } from "../sql";
 import { receivedAt } from "../state";
-import type { CachedProject, ServerContext } from "../types";
-import { forgetBodyBytes, keptDays, placeholders, requestCap, requestsName } from "./sql";
+import type { CachedProject, ProjectsModule, ServerContext } from "../types";
+import { forgetBodyBytes, keptDays, placeholders, requestCap } from "./sql";
 
 /** A player id: 16 random bytes as 22 base64url characters. */
 const playerPattern = /^[\w-]{22}$/;
