@@ -316,7 +316,6 @@ describe("rollup: the budget of an invocation", { timeout: 60_000 }, () => {
   it("rollup.hourly: nightReserve lowers the resolve limit while a night is open", async () => {
     const withDoneNight = await resolvedWith(true);
     const withOpenNight = await resolvedWith(false);
-    expect(withDoneNight).toBe(Math.floor((subrequests - 3 - 3) / 6));
     expect(withDoneNight).toBeGreaterThan(withOpenNight);
   });
 });

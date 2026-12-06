@@ -193,6 +193,7 @@ describe("bin: project delete", () => {
     expect(ran.map(args => args.slice(0, 3))).toEqual([
       ["d1", "execute", "console-staging"],
       ["d1", "execute", "console-staging"],
+      ["d1", "execute", "console-staging"],
       ["d1", "delete", "memory-missing-staging"]
     ]);
     expect(JSON.parse(files.get(registryPath) ?? "{}").projects[0].stages).toEqual(["production"]);
@@ -206,6 +207,7 @@ describe("bin: project delete", () => {
     local.files.set(registryPath, registryText.replace(`"staging"]`, `"staging","local"]`));
     expect(await main([...confirmed, "--local"], local.ui, local.io)).toBe(0);
     expect(local.ran.map(args => args.slice(0, 4))).toEqual([
+      ["d1", "execute", "console", "--local"],
       ["d1", "execute", "console", "--local"],
       ["d1", "execute", "console", "--local"]
     ]);

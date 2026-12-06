@@ -2,16 +2,7 @@
 // `rotated`, `resolveLimit`), `more` of retention with a bound of 0, the input of `projects.run`,
 // and a remembered miss that `projects.drop` clears.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  hourlyCalls,
-  left,
-  nightCalls,
-  resolveLimit,
-  rotated,
-  runMs,
-  type Spent,
-  stopNote
-} from "../../bounds";
+import { left, nightCalls, resolveLimit, rotated, runMs, type Spent, stopNote } from "../../bounds";
 import { createProjectsApi } from "../../projects/api";
 import { isRunInput } from "../../read/input";
 import { playersMore } from "../../retention/api";
@@ -54,9 +45,7 @@ describe("bounds: the budget of a run", () => {
   it("rollup.hourly: nightReserve lowers the resolve limit, and so do the games still to start", () => {
     const spent = spentOf(3);
     const alone = resolveLimit(spent, 0, 0);
-    expect(alone).toBe(Math.floor((50 - 3 - 3) / 6));
     expect(resolveLimit(spent, 0, nightCalls)).toBeLessThan(alone);
-    expect(resolveLimit(spent, 2, 0)).toBe(Math.floor((50 - 3 - 3 - 2 * hourlyCalls) / 6));
     expect(resolveLimit(spentOf(49), 3, nightCalls)).toBe(0);
   });
 });

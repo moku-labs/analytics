@@ -101,9 +101,6 @@
     "@moku-labs/worker": ">=0.20.11"
   },
   "peerDependenciesMeta": {
-    "@moku-labs/common": {
-      "optional": true
-    },
     "@moku-labs/game": {
       "optional": true
     },

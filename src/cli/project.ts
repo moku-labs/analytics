@@ -506,10 +506,15 @@ function localSteps(io: CliIo, input: CreateProjectInput, made: Made): [Step[], 
 async function runSteps(steps: Step[]): Promise<string | undefined> {
   const done: string[] = [];
   for (const step of steps) {
-    // oxlint-disable-next-line no-await-in-loop -- each step needs the one before it
-    const error = await step.run();
-    if (error !== "") {
-      return `${step.what} failed (${error}); done: ${done.join(", ") || "nothing"}`;
+    let failure: string;
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- each step needs the one before it
+      failure = await step.run();
+    } catch (error) {
+      failure = error instanceof Error && error.message !== "" ? error.message : "threw";
+    }
+    if (failure !== "") {
+      return `${step.what} failed (${failure}); done: ${done.join(", ") || "nothing"}`;
     }
     done.push(step.what);
   }
@@ -621,8 +626,50 @@ function sharedStep(io: CliIo, what: string, place: Place, sql: string): Step {
 }
 
 /**
- * The steps of a delete, in order: the `projects` and `schemas` rows of the shared database, the
- * game database (no Cloudflare call when local), and the registry without the stage.
+ * Whether a database may still exist: `false` only when `wrangler d1 list --json` ran, printed a
+ * list and no database of it has the name. A list that fails or is not a list proves nothing.
+ *
+ * @param io - The seam.
+ * @param name - The database name.
+ * @returns False when the database is known to be gone.
+ */
+async function mayExist(io: CliIo, name: string): Promise<boolean> {
+  const listed = await io.run("wrangler", ["d1", "list", "--json"]);
+  if (listed.code !== 0) return true;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(listed.stdout);
+  } catch {
+    return true;
+  }
+  if (!Array.isArray(parsed)) return true;
+  return parsed.some(item => !isRecord(item) || item.name === name);
+}
+
+/**
+ * The step that deletes a game database. A repeat of a delete that already took the database is
+ * not a failure: when `d1 delete` fails and the account's list no longer has the database, the step
+ * is done.
+ *
+ * @param io - The seam.
+ * @param database - The database name in the stage.
+ * @returns The step.
+ */
+function databaseStep(io: CliIo, database: string): Step {
+  return {
+    what: "delete the game database",
+    run: async () => {
+      const { code } = await io.run("wrangler", ["d1", "delete", database, "-y"]);
+      if (code === 0) return "";
+      return (await mayExist(io, database)) ? `exit ${code}` : "";
+    }
+  };
+}
+
+/**
+ * The steps of a delete, in order: the `projects`, `schemas` and `budget_days` rows of the shared
+ * database, the game database (no Cloudflare call when local), and the registry without the stage.
+ * The `audit` rows stay: they are the record that the delete happened.
  *
  * @param io - The seam.
  * @param input - The project to delete.
@@ -643,16 +690,21 @@ function deleteSteps(
   return [
     rows("projects", "delete the projects row"),
     rows("schemas", "delete the schemas rows"),
-    ...(local ? [] : [wrangler(io, "delete the game database", ["d1", "delete", database, "-y"])]),
+    rows("budget_days", "delete the budget days rows"),
+    ...(local ? [] : [databaseStep(io, database)]),
     removeStep(io, input.registry, registry, entry, local ? "local" : input.stage)
   ];
 }
 
 /**
- * Deletes a game's data in one stage: its `projects` and `schemas` rows, its D1 database and its
- * registry stage (the entry too when no stage is left). Refuses unless `confirm` equals the name
- * and the registry has the name for the stage. A failed step stops the rest and says what was
- * done. With `local: true` it makes no Cloudflare call: the rows of the local D1 only.
+ * Deletes a game's data in one stage: its `projects`, `schemas` and `budget_days` rows, its D1
+ * database and its registry stage (the entry too when no stage is left). The `audit` rows stay as
+ * the record of the delete, and pruning by `auditDays` no longer reaches them once the `projects`
+ * row is gone. Refuses unless `confirm` equals the name and the registry has the name for the
+ * stage. A failed step stops the rest and says what was done; a repeat finishes what a failed run
+ * left (a database already deleted is not a failure). With `local: true` it makes no Cloudflare
+ * call: the rows of the local D1 only. Source maps in the bucket and the Worker secrets are not
+ * touched.
  *
  * @param input - The project to delete and its confirmation.
  * @param io - The command, file and print seam.

@@ -169,7 +169,12 @@ describe("deleteProject", () => {
     const result = await deleteProject({ ...remove, confirm: "memory-missing" }, io);
     expect(printed).toEqual(["deleted memory-missing from staging"]);
     expect(result).toEqual({ ok: true, value: { name: "memory-missing", stage: "staging" } });
-    expect(calls.map(({ command }) => command)).toEqual(["wrangler", "wrangler", "wrangler"]);
+    expect(calls.map(({ command }) => command)).toEqual([
+      "wrangler",
+      "wrangler",
+      "wrangler",
+      "wrangler"
+    ]);
     expect(calls.map(({ args }) => args)).toEqual([
       [
         "d1",
@@ -187,6 +192,14 @@ describe("deleteProject", () => {
         "--command",
         "DELETE FROM schemas WHERE project = 'mm7k2'"
       ],
+      [
+        "d1",
+        "execute",
+        "console-staging",
+        "--remote",
+        "--command",
+        "DELETE FROM budget_days WHERE project = 'mm7k2'"
+      ],
       ["d1", "delete", "memory-missing-staging", "-y"]
     ]);
     expect(stored(written).projects[0]?.stages).toEqual(["production"]);
@@ -200,7 +213,7 @@ describe("deleteProject", () => {
     expect(await deleteProject({ ...remove, confirm: "memory-missing" }, late.io)).toEqual({
       ok: false,
       error:
-        "delete the game database failed (exit 1); done: delete the projects row, delete the schemas rows"
+        "delete the game database failed (exit 1); done: delete the projects row, delete the schemas rows, delete the budget days rows"
     });
     expect(late.written.get(path)).toBe(text);
 
@@ -257,6 +270,14 @@ describe("deleteProject", () => {
         "--local",
         "--command",
         "DELETE FROM schemas WHERE project = 'mm7k2'"
+      ],
+      [
+        "d1",
+        "execute",
+        "console",
+        "--local",
+        "--command",
+        "DELETE FROM budget_days WHERE project = 'mm7k2'"
       ]
     ]);
     expect(calls.some(({ args }) => args.includes("--remote") || args.includes("delete"))).toBe(
