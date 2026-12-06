@@ -6,6 +6,9 @@
 /** One day in milliseconds. */
 export const dayMs = 86_400_000;
 
+/** One second in milliseconds. */
+export const secondMs = 1000;
+
 /** One hour in milliseconds. */
 export const hourMs = 3_600_000;
 

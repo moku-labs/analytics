@@ -1,6 +1,6 @@
 // The pieces of delta S1 that need no database: the budget of a run (`left`, `stopNote`,
 // `rotated`, `resolveLimit`), `more` of retention with a bound of 0, the input of `projects.run`,
-// and a remembered miss that an admin write clears.
+// and a remembered miss that `projects.drop` clears.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   hourlyCalls,
@@ -107,9 +107,9 @@ function missingProjects() {
 }
 
 describe("projects: a remembered miss", () => {
-  // Catches a write that clears the cached row but leaves the miss: a project made by the CLI
-  // and then written by an admin would stay unknown for 60 s.
-  it("projects: an admin write clears a remembered miss", async () => {
+  // Catches a `drop` that clears the cached row but leaves the miss: a project made by the CLI
+  // and then dropped by an admin write would stay unknown for 60 s.
+  it("projects.drop clears a remembered miss, so the next lookup reads again", async () => {
     const { projects, reads } = missingProjects();
     const env = {} as never;
     expect(await projects.lookup(env, "mm7k2")).toBeUndefined();

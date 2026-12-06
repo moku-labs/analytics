@@ -76,6 +76,23 @@ describe("projects.run", { timeout: 60_000 }, () => {
     );
   });
 
+  // Catches a hand retention that writes the `retention` marker (Precision 3): the scheduled run
+  // would then take the night as retained and skip it.
+  it("projects.run retention leaves no retention marker", async () => {
+    const test = await bench();
+    await load(test.game, "day");
+    at("2026-12-05T03:23:00Z");
+    const answer = await test.app.analytics.read.projects.run(test.env, admin, {
+      project,
+      kinds: ["retention"]
+    });
+    expect(answer).toMatchObject({ ok: true, value: { done: true, kind: "retention" } });
+    expect(await single(test.game, "SELECT COUNT(*) FROM runs WHERE kind = 'retention'")).toBe(1);
+    expect(await single(test.game, "SELECT value FROM cursors WHERE name = 'retention'")).toBe(
+      undefined
+    );
+  });
+
   // Catches a hand forget held by the day's rows or reads, or one that hides what it read.
   it("projects.run forget: runs with the day's rows and reads used up, and deletes.read grows", async () => {
     const test = await sweepBench();

@@ -1,5 +1,8 @@
 # game plugin (`@moku-labs/analytics/game`, plugin name `analytics`)
 
+Very Complex tier: one plugin made of module folders (`sessions`, `records`, `transport`, `clock`,
+`receipts`, `forget` and others) over one shared state.
+
 The collector half of Moku Analytics for a game on `@moku-labs/game`: anonymous telemetry, errors,
 sessions, performance, logs and a support link. Specification: `.planning/specs/03-game.md`, as
 changed by `.planning/specs/04-players.md`.
@@ -128,3 +131,17 @@ before anything is collected.
 - `analytics:receipt`: the server's verdict on one `receipts.check`.
 - `analytics:forgotten`: how one `forget()` request ended: `{ taken, reason?, id? }`; `id` only with
   `"refused"`.
+
+## Dependencies
+
+The plugin `depends` on four plugins of `@moku-labs/game`:
+
+- `flowPlugin`: the track effect is registered on its `fx`, and its events `flow:edge`, `flow:rest`
+  and `flow:error` drive the screens, the economy and progress records, the first request and the errors.
+- `lifecyclePlugin`: its event `lifecycle:changed` ends and starts sessions, switches the time source
+  and reports a lost GPU. It is a dependency to type that hook; the plugin calls no method of it.
+- `modelPlugin`: the committed save is read through its store, for the consent switch and for the values
+  at the currency and progress paths of the schema. It is resolved once, on the first event that needs it.
+- `timePlugin`: the frame callback `onFrame("render")` counts frames for the performance summary.
+
+`rendererPlugin` is optional: when the app has it, the performance summary adds the texture memory.

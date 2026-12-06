@@ -34,6 +34,9 @@ const hashes: Readonly<Record<string, "SHA-256" | "SHA-384" | "SHA-512">> = {
   "1.2.840.10045.4.3.4": "SHA-512"
 };
 
+/** The certificates of a transaction's chain: the leaf, the intermediate and the root. */
+const chainLength = 3;
+
 /** The curve of the leaf that signs a transaction: ES256 is ECDSA on P-256. */
 const leafCurve = "P-256";
 
@@ -110,8 +113,12 @@ async function leafOfChain(
   rootSha256: string
 ): Promise<Certificate | undefined> {
   const [leafDer, intermediateDer, rootDer] = chain;
-  if (chain.length !== 3 || !leafDer || !intermediateDer || !rootDer) return undefined;
+  if (chain.length !== chainLength || !leafDer || !intermediateDer || !rootDer) return undefined;
+
+  // Check the root is the pinned one.
   if (hex(await crypto.subtle.digest("SHA-256", rootDer)) !== rootSha256) return undefined;
+
+  // Check the markers and each signature, the leaf by the intermediate, the intermediate by the root.
   const leaf = parseCertificate(leafDer);
   const intermediate = parseCertificate(intermediateDer);
   if (!leaf.extensions.includes(leafMarker)) return undefined;

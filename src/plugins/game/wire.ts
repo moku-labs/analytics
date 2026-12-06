@@ -10,6 +10,23 @@ import type { GuardApi } from "./modules";
 import { isObject, noop } from "./store";
 import type { Scope } from "./types";
 
+/** Contract 01 cuts every id and every envelope text to at most this many characters. */
+export const maxTextChars = 64;
+
+/**
+ * Whether the server refuses a request by its status: a bad body, a bad signature or one too large.
+ * The request is lost, it is not sent again.
+ *
+ * @param status - The HTTP status.
+ * @returns Whether the status is a refusal.
+ * @example
+ * isRefusedStatus(413); // true
+ * isRefusedStatus(429); // false
+ */
+export function isRefusedStatus(status: number): boolean {
+  return status === 400 || status === 401 || status === 413;
+}
+
 /**
  * The URL of one time request.
  *

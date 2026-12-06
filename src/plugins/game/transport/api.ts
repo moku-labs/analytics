@@ -6,13 +6,13 @@
  */
 import type { Packet, PacketFrom, Platform } from "../../../protocol";
 import { sign } from "../../../protocol";
-import { dayMs, dayOf, hourMs } from "../calendar";
+import { dayMs, dayOf, hourMs, secondMs } from "../calendar";
 import type { ClockApi, GuardApi, RecordsApi, TransportApi } from "../modules";
 import { doubledPause, isPause } from "../pause";
 import { drop, setOn } from "../state";
 import { isCount, isObject, readKey, writeKey } from "../store";
 import type { QueuedPacket, Scope, SessionState } from "../types";
-import { ingestUrl, post } from "../wire";
+import { ingestUrl, maxTextChars, post } from "../wire";
 import { createForgetSender } from "./forget";
 import { fitPacket } from "./pack";
 import { readQueue, trimQueue, writeQueue } from "./queue";
@@ -22,21 +22,18 @@ import { isControl, outcomeOf, quietHoursOf, readAnswer, type SendOutcome } from
 const platforms: ReadonlySet<string> = new Set<Platform>(["android", "ios", "web"]);
 
 /** The id of a packet is this prefix and the random text of the seam; it is the nonce of the answer. */
-const PACKET_ID_PREFIX = "p-";
-
-/** Milliseconds in a second: the packet's `sentAfter` is in seconds. */
-const MS_PER_SECOND = 1000;
+const packetIdPrefix = "p-";
 
 /**
- * Envelope text of contract 01: at most 64 characters of `[A-Za-z0-9 ._+/()-]`.
+ * Envelope text of contract 01: at most `maxTextChars` characters of `[A-Za-z0-9 ._+/()-]`.
  *
  * @param text - Any text.
- * @returns The text with every other character removed, cut to 64.
+ * @returns The text with every other character removed, cut to the cap.
  */
 const envelope = (text: unknown): string =>
   String(text)
     .replaceAll(/[^\w ./+()-]/g, "")
-    .slice(0, 64);
+    .slice(0, maxTextChars);
 
 /**
  * Whether the page is a dev build or the editor's agent is on it (`dev: "auto"`).
@@ -97,9 +94,9 @@ function buildPacket(
 ): Packet {
   const { config, seams } = scope;
   return {
-    packet: `${PACKET_ID_PREFIX}${seams.random()}`,
+    packet: `${packetIdPrefix}${seams.random()}`,
     schema: config.schema.version,
-    sentAfter: Math.max(0, Math.round(seams.ticks() - session.startedTicks) / MS_PER_SECOND),
+    sentAfter: Math.max(0, Math.round(seams.ticks() - session.startedTicks) / secondMs),
     from,
     player: { id: session.player },
     session: { id: session.id, sample: session.sample },
@@ -121,6 +118,16 @@ function packetIdOf(body: string): string {
   } catch {
     return "";
   }
+}
+
+/**
+ * Whether a stored value is the day count of the last start: a day and a count of sends.
+ *
+ * @param value - The stored value.
+ * @returns Whether it has the day and the count.
+ */
+function isStoredLast(value: unknown): value is { day: string; sent: number } {
+  return isObject(value) && typeof value.day === "string" && isCount(value.sent);
 }
 
 /**
@@ -177,7 +184,7 @@ export function createTransportApi(
     // What the server said and the day count of the last start.
     loadControl();
     const last = readKey(scope, "last");
-    if (isObject(last) && typeof last.day === "string" && isCount(last.sent)) {
+    if (isStoredLast(last)) {
       network.last = { day: last.day, sent: last.sent };
     }
 
@@ -229,15 +236,20 @@ export function createTransportApi(
   };
 
   const accept = (entry: QueuedPacket, text: string) => {
+    // Read the answer; one that is not the server's counts as no answer.
     const answer = readAnswer(text);
     if (answer === undefined) {
       retry();
       return;
     }
+
+    // Drop the packet and keep what the server said: the control and the signed time.
     remove(entry, false);
     state.transport.control = answer.control;
     if (!answer.control.collect) setOn(state, false);
     if (answer.time !== undefined) clock.sample(answer.time, packetIdOf(entry.body));
+
+    // Reset the pause, obey the quiet time and go on with the next packet.
     network.pause = { length: 0, left: 0 };
     network.quietUntil = seams.now() + answer.control.quietHours * hourMs;
     saveControl();

@@ -7,7 +7,7 @@ import type { Kit } from "../kit";
 import { setConsent, setOn } from "../state";
 import { isObject } from "../store";
 import { clearTrail } from "../trail";
-import type { Scope } from "../types";
+import type { GameContext, Scope } from "../types";
 
 /**
  * The value at a path of a plain object, or `undefined` where the path leaves it.
@@ -26,14 +26,36 @@ export function valueAt(root: unknown, path: readonly string[]): unknown {
 }
 
 /**
- * The committed player of the save, read through `modelPlugin`; `undefined` without a context.
+ * Reads the committed player of the save.
+ */
+export type PlayerReader = () => unknown;
+
+/**
+ * The model API of the host.
+ *
+ * @param host - The plugin context.
+ * @returns The API of `modelPlugin`.
+ */
+function modelOf(host: GameContext) {
+  return host.require(modelPlugin);
+}
+
+/**
+ * Builds the reader of the committed player of the save through `modelPlugin`. The model is
+ * resolved on the first read, not on every event, and not at build time, before the host has
+ * started; without a context the reader answers `undefined`.
  *
  * @param scope - The module scope.
- * @returns The player.
+ * @returns The reader.
  */
-export function playerOf(scope: Scope): unknown {
-  const snapshot: unknown = scope.host?.require(modelPlugin).store.snapshot();
-  return isObject(snapshot) ? snapshot.player : undefined;
+export function createPlayerReader(scope: Scope): PlayerReader {
+  let model: ReturnType<typeof modelOf> | undefined;
+  return () => {
+    const { host } = scope;
+    if (host !== undefined) model ??= modelOf(host);
+    const snapshot: unknown = model?.store.snapshot();
+    return isObject(snapshot) ? snapshot.player : undefined;
+  };
 }
 
 /**
@@ -42,7 +64,7 @@ export function playerOf(scope: Scope): unknown {
  * "no".
  *
  * @param scope - The module scope.
- * @param player - The committed player of the save, from `playerOf`.
+ * @param player - The committed player of the save, from a `PlayerReader`.
  * @returns Whether the player lets analytics collect.
  */
 export function consentOf(scope: Scope, player: unknown): boolean {
@@ -55,10 +77,11 @@ export function consentOf(scope: Scope, player: unknown): boolean {
  * path; see `consentOf` for the rule.
  *
  * @param scope - The module scope.
+ * @param readPlayer - The reader of the committed player.
  * @returns Whether the player lets analytics collect.
  */
-export function readConsent(scope: Scope): boolean {
-  return scope.config.schema.consent === undefined || consentOf(scope, playerOf(scope));
+export function readConsent(scope: Scope, readPlayer: PlayerReader): boolean {
+  return scope.config.schema.consent === undefined || consentOf(scope, readPlayer());
 }
 
 /**

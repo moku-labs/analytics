@@ -8,14 +8,14 @@
  * into `funnel_work` and a last batch upserts from it, multiplied by `B / done` and `estimated`
  * when fewer than `B` were done. A value that does not change writes no row. Every statement of a
  * chunked count is gated on the cursor `funnel:work` the run read, so two runs over one night add
- * each chunk once.
+ * each chunk once. A night resumed after D's funnel was counted does not count it again.
  */
 import { funnelDays } from "../bounds";
 import { addDays, isoWeek } from "../calendar";
 import { counting, type Gate, gateOf, rowsRead } from "../sql";
 import { maxFunnelChunks, runPackets } from "./bounds";
 import { measureOf, plannedOf, type ReadMeasure } from "./brake";
-import { type Allowance, type Night, spend } from "./night";
+import { type Allowance, entryOf, type Night, spend } from "./night";
 import { dropCursor, inChunk, moveCursor, setCursor, setStatus } from "./sql";
 
 /** The cursor of a night whose chunks have not started: SQL `NULL`. */
@@ -73,13 +73,18 @@ function gateAt(night: Night, index: number): Gate {
   if (index > 0) return { name: workCursor, was: index - 1 };
   return { name: workCursor, was: night.cursors.get(workCursor) ?? unset };
 }
+
+/** Days of a week: an install week runs Monday to Sunday. */
+const daysInWeek = 7;
+
 /**
- * Days a day is past its Monday: 0 on a Monday, 6 on a Sunday.
+ * Days a day is past its Monday: 0 on a Monday, 6 on a Sunday (`getUTCDay` counts from Sunday).
  *
  * @param day - The UTC day.
  * @returns The days since its Monday.
  */
-const mondayOffset = (day: string) => (new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7;
+const mondayOffset = (day: string) =>
+  (new Date(`${day}T00:00:00Z`).getUTCDay() + daysInWeek - 1) % daysInWeek;
 
 /**
  * The window of the night: the weeks whose Monday is within the last 28 days and whose first
@@ -89,19 +94,37 @@ const mondayOffset = (day: string) => (new Date(`${day}T00:00:00Z`).getUTCDay() 
  * @returns The window; `lo` equals `hi` when no packet falls in it.
  */
 function windowOf(night: Night): Window {
+  // The window ends with D: at the first id of a later day, else after the highest id.
   const from = addDays(night.day, -funnelDays);
   const hi = night.entries.find(entry => entry.day > night.day)?.firstId ?? night.high + 1;
+
+  // Each Monday from the first one in the window: a week whose first packets were cut is left out.
+  const firstMonday = addDays(from, (daysInWeek - mondayOffset(from)) % daysInWeek);
   const weeks: string[] = [];
   let lo = hi;
-  for (let monday = addDays(from, (7 - mondayOffset(from)) % 7); monday <= night.day; ) {
+  for (let monday = firstMonday; monday <= night.day; monday = addDays(monday, daysInWeek)) {
     const first = night.entries.find(entry => entry.day >= monday)?.firstId ?? hi;
-    if (first >= night.low) {
-      weeks.push(isoWeek(monday));
-      lo = Math.min(lo, first);
-    }
-    monday = addDays(monday, 7);
+    if (first < night.low) continue;
+    weeks.push(isoWeek(monday));
+    lo = Math.min(lo, first);
   }
   return { lo, hi: Math.max(lo, hi), weeks };
+}
+
+/**
+ * Whether D's funnel is still to count tonight: D has no `days` row or no funnel status yet, or a
+ * chunked count left `funnel:work` open. A night resumed after its funnel was counted skips it, as
+ * the distributions and the players per cell skip a day they counted, so it neither reads the
+ * window again nor turns a `full` funnel into `allowance`.
+ *
+ * @param night - The night.
+ * @returns `true` when the funnel runs tonight.
+ * @example
+ * isFunnelOpen(await readNight(database, "2026-12-13")); // false: days.funnel "full", no funnel:work
+ */
+export function isFunnelOpen(night: Night): boolean {
+  const entry = entryOf(night, night.day);
+  return !entry || entry.funnel === null || night.cursors.has(workCursor);
 }
 
 /** Each player once a week and step, with its largest sample, as rows of `seen`. */
@@ -242,6 +265,29 @@ function mayRunChunk(
 }
 
 /**
+ * The batch of one chunk added into `funnel_work`, gated on the cursor the run read: the first
+ * chunk empties the scratch table before it, and every chunk moves the cursor to itself.
+ *
+ * @param database - The game database.
+ * @param window - The window.
+ * @param chunk - The chunk and the number of chunks.
+ * @param chunk.index - The chunk, from 0.
+ * @param chunk.of - The number of chunks.
+ * @param gate - The cursor the run read.
+ * @returns The statements.
+ */
+function chunkStatements(
+  database: D1Database,
+  window: Window,
+  chunk: { index: number; of: number },
+  gate: Gate
+): D1PreparedStatement[] {
+  const clear = chunk.index === 0 ? [clearWork(database, gate)] : [];
+  const count = counting(database, [chunkCount(database, window, chunk, gate)]);
+  return [...clear, ...count, moveCursor(database, gate, chunk.index)];
+}
+
+/**
  * Runs the chunks into `funnel_work` while the brake and the allowance allow, then the last batch.
  *
  * @param database - The game database.
@@ -265,17 +311,20 @@ async function runChunks(
   let next = plan.guess;
   let done = 0;
   while (mayRunChunk(input, { planned, done, read, next })) {
-    const gate = gateAt(night, done);
-    const clear = done === 0 ? [clearWork(database, gate)] : [];
+    // Gate the chunk on the cursor the chunk before it moved, and run its batch.
     const chunk = { index: done, of: chunks };
-    const count = counting(database, [chunkCount(database, window, chunk, gate)]);
-    const results = await database.batch([...clear, ...count, moveCursor(database, gate, done)]);
+    const statements = chunkStatements(database, window, chunk, gateAt(night, done));
+    const results = await database.batch(statements);
+
+    // Spend the allowance, and add the chunk's reads to the brake.
     spend(input.allowance, results);
     const chunkRead = rowsRead(results);
     read += chunkRead;
     next = Math.max(next, chunkRead);
     done += 1;
   }
+
+  // Upsert the values the chunks added, scaled by `B / done`, and close D's funnel.
   if (done === 0) return { done, read };
   const final = await database.batch(finalStatements(database, night, { chunks, done }));
   spend(input.allowance, final);
@@ -292,13 +341,16 @@ async function runChunks(
  * @param input - How the funnel runs.
  * @returns The chunks of the window and those done.
  * @example
- * await countFunnel(database, night, { on: plan.funnel, funnelRead: row.limits.funnelRead, allowance });
+ * const night = await readNight(database, "2026-12-13");
+ * const input = { on: true, funnelRead: 1_000_000, allowance: { left: 20_000, rows: 0 } };
+ * await countFunnel(database, night, input); // { chunks: 1, done: 1 }: 7 packets, funnel "full"
  */
 export async function countFunnel(
   database: D1Database,
   night: Night,
   input: FunnelInput
 ): Promise<FunnelRun> {
+  // Size the window and plan its chunks under the read brake.
   const window = windowOf(night);
   const packets = window.hi - window.lo;
   const chunks = Math.ceil(packets / (input.chunkPackets ?? runPackets));
@@ -309,11 +361,15 @@ export async function countFunnel(
     input.funnelRead,
     maxFunnelChunks
   );
+
+  // Skip tonight when stepDown, the brake or the allowance says so.
   const isSkipped = !input.on || (chunks > 0 && planned === 0) || input.allowance.left <= 0;
   if (isSkipped) {
     await database.batch([setStatus(database, night.day, "funnel", "allowance")]);
     return { chunks, done: 0 };
   }
+
+  // Count in one chunk or in several, and keep the measure for the next night.
   const result =
     chunks <= 1
       ? await runWhole(database, night, window, input)

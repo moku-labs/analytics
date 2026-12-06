@@ -4,12 +4,11 @@
  * that fails answers `400` `bad-input`.
  */
 import type { Platform } from "../../../protocol";
-import type { AuditQuery, ProjectInput, Range, UniqueQuery } from "../types";
+import type { AuditQuery, Filters, ProjectInput, Range, UniqueQuery } from "../types";
 import { byKeysOf, shapeOf } from "./roles";
 import type {
   BudgetInput,
   ControlInput,
-  Filters,
   HealthQuery,
   IssueInput,
   IssueStatusInput,

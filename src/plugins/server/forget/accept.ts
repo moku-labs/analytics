@@ -50,9 +50,11 @@ function playerOf(bytes: Uint8Array): string | undefined {
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) return;
   const keys = Object.keys(value).toSorted();
-  if (keys.length !== 2 || keys[0] !== "player" || keys[1] !== "v") return;
+  const hasOnlyVAndPlayer = keys.length === 2 && keys[0] === "player" && keys[1] === "v";
+  if (!hasOnlyVAndPlayer) return;
   const { v, player } = value as { v: unknown; player: unknown };
-  return v === 1 && typeof player === "string" && playerPattern.test(player) ? player : undefined;
+  const isPlayerBody = v === 1 && typeof player === "string" && playerPattern.test(player);
+  return isPlayerBody ? player : undefined;
 }
 
 /**
@@ -216,11 +218,16 @@ export async function takeRequest(
   env: WorkerEnv,
   passed: ForgetPassed
 ): Promise<{ answer: Response; started: boolean }> {
+  // Take the request in one batch.
   const database = projects.db(passed.found.row.project);
   const raw = database.prepare(env);
   const results = await database.batch(env, requestStatements(raw, passed));
+
+  // Count the rows the batch wrote against the day's delete rows.
   const written = results.reduce((sum, result) => sum + result.meta.rows_written, 0);
   if (written > 0) await addDeleteRows(raw, passed.day, written).run();
+
+  // Answer: taken, or not taken when the id is known and the cap stopped it.
   const [read] = rowsOf<{ pending: number; known: number }>(results[3]);
   const started = (results[0]?.meta.changes ?? 0) > 0;
   if (read?.pending !== 1 && read?.known === 1) {

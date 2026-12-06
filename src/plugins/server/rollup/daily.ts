@@ -10,7 +10,7 @@ import type { ProjectLimits } from "../types";
 import { playersPackets, runPackets } from "./bounds";
 import { writeDayCells } from "./cells";
 import { countDistribution } from "./dist";
-import { countFunnel } from "./funnel";
+import { countFunnel, isFunnelOpen } from "./funnel";
 import type { NightMarks } from "./hourly";
 import { type Allowance, needsOf, rangeOf, readNight, usedOf } from "./night";
 import { countPlayers } from "./players";
@@ -33,6 +33,20 @@ export type NightRun = {
 };
 
 /**
+ * How one night runs besides its time: whether a day already counted is left alone, and the
+ * batches the run's budget still allows.
+ *
+ * @example
+ * const options: NightOptions = { once: true, calls: () => 4 };
+ */
+export type NightOptions = {
+  /** Count nothing when the `night` marker is at D (a hand run, the hourly run). */
+  once?: boolean;
+  /** The batches the run may still make, read when the players per cell start; no bound without it. */
+  calls?: () => number;
+};
+
+/**
  * Whether a marker is at the day or later.
  *
  * @param mark - The marker, `null` before its first write.
@@ -47,15 +61,16 @@ export function isMarked(mark: string | null, day: string): boolean {
 
 /**
  * Runs the nightly count of one game. A failed batch rejects; what it would have written is not
- * written, and the parts before it stay (each part is safe to run again). With `once`, a day whose
- * `night` marker is set already is read and not counted again.
+ * written, and the parts before it stay (each part is safe to run again, and a part D already
+ * counted is skipped). With `once`, a day whose `night` marker is set already is read and not
+ * counted again; with `calls`, the players per cell plan no more chunks than the run may make.
  *
  * @param database - The game database.
  * @param limits - The project's limits.
  * @param now - Server time, ms; D is the UTC day before.
  * @param chunkPackets - Packets of one chunk of every part; in tests only. Without it the
  * distributions and the funnel take `runPackets`, the players per cell `playersPackets`.
- * @param once - Count nothing when the `night` marker is at D (a hand run, the hourly run).
+ * @param options - `once` and `calls`; none for a run that counts whatever the markers say.
  * @returns What the night did.
  * @example
  * await dailyRun(database, row.limits, Date.now()); // { day: "2026-12-04", packets: 5, rows: 140, marks }
@@ -65,11 +80,11 @@ export async function dailyRun(
   limits: ProjectLimits,
   now: number,
   chunkPackets?: number,
-  once = false
+  options: NightOptions = {}
 ): Promise<NightRun> {
   // Read the day that ended; a day already counted is left alone when asked.
   const night = await readNight(database, addDays(dayOf(now), -1));
-  if (once && isMarked(night.marks.night, night.day)) {
+  if (options.once === true && isMarked(night.marks.night, night.day)) {
     return { day: night.day, packets: 0, rows: 0, marks: night.marks };
   }
 
@@ -88,9 +103,16 @@ export async function dailyRun(
     allowance,
     chunkPackets: playerChunk,
     on: plan.players,
-    playersRead: limits.playersRead
+    playersRead: limits.playersRead,
+    ...(options.calls ? { calls: options.calls } : {})
   });
-  await countFunnel(database, night, { ...parts, on: plan.funnel, funnelRead: limits.funnelRead });
+  if (isFunnelOpen(night)) {
+    await countFunnel(database, night, {
+      ...parts,
+      on: plan.funnel,
+      funnelRead: limits.funnelRead
+    });
+  }
 
   // Report the day's packets and the rows the night wrote.
   const range = rangeOf(night, night.day);

@@ -88,6 +88,7 @@ export async function hourlyRun(
   now: number,
   chunkPackets = runPackets
 ): Promise<HourlyRun> {
+  // Read the watermark, the top id, the day's metric rows and the night markers.
   const read = await database.prepare(readSql).all<Mark>();
   const [row] = read.results;
   const marks: NightMarks = {
@@ -96,12 +97,18 @@ export async function hourlyRun(
   };
   const top = row?.top ?? 0;
   const after = row?.mark ?? 0;
+
+  // Stop when the day's metric rows are used up: the watermark stays, the packets wait.
   if (allowance({ metricsRows: row?.used ?? 0 }, limits) === 0) {
     return { packets: 0, rows: 0, note: "allowance", marks, reached: after >= top };
   }
+
+  // Cut the window and run the batch, gated on the watermark read.
   const through = Math.max(after, Math.min(top, after + chunkPackets));
   const window = { after, through, day: dayOf(now) };
   const results = await database.batch(hourlyStatements(database, window, row?.mark ?? unset));
+
+  // Report what the window did.
   return {
     packets: through - after,
     rows: rowsWritten(results),

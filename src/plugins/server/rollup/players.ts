@@ -7,9 +7,10 @@
  * up because their players are disjoint. A read brake on `meta.rows_read` (`limits.playersRead`)
  * lets the night run the chunks whose guessed reads fit, at most `B` and 20, one without a
  * measure. All `B` done: `days.players` is `full`; fewer: `part` with `days.players_scale`
- * `B / done`; none: `allowance`. The stored rows stay as counted. A run that fails between chunks
- * leaves the cursor `players:D`; the next run removes D's partial rows and closes D as
- * `allowance` or `raw-cut`.
+ * `B / done`; none: `allowance`. The stored rows stay as counted. A run with a budget of calls
+ * plans no more chunks than it may make, so a budget stop never falls between chunks: the last
+ * planned chunk closes D in its own batch. A run that fails between chunks leaves the cursor
+ * `players:D`; the next run removes D's partial rows and closes D as `allowance` or `raw-cut`.
  */
 import { counting, type Gate, gateOf, rowsRead } from "../sql";
 import { maxChunks, playersPackets } from "./bounds";
@@ -36,6 +37,11 @@ export type PlayersInput = {
   allowance: Allowance;
   /** Packets of one chunk; `playersPackets` but in tests. */
   chunkPackets?: number;
+  /**
+   * The batches the run's budget still allows, read when D's count starts: the chunks planned
+   * never pass it, so the day closes inside the budget. No bound without it.
+   */
+  calls?: () => number;
 };
 
 /**
@@ -206,6 +212,35 @@ function mayRunChunk(
 }
 
 /**
+ * The batch of chunk `done` of D, gated on the cursor the chunk before it moved: the upsert, then
+ * D closed when it is the last chunk planned, else the cursor moved to it.
+ *
+ * @param database - The game database.
+ * @param night - The night.
+ * @param run - The chunk, the chunks planned and `B`.
+ * @param run.done - The chunks done before this one: its index.
+ * @param run.planned - The chunks planned.
+ * @param run.chunks - `B`.
+ * @param gate - The cursor the run read.
+ * @returns The statements.
+ */
+function chunkStatements(
+  database: D1Database,
+  night: Night,
+  run: { done: number; planned: number; chunks: number },
+  gate: Gate
+): D1PreparedStatement[] {
+  const day = night.day;
+  const range = rangeOf(night, day) ?? { first: 0, next: 0 };
+  const isLastPlanned = run.done === run.planned - 1;
+  const marks = isLastPlanned
+    ? closeDay(database, day, { chunks: run.chunks, done: run.planned }, gate)
+    : [moveCursor(database, gate, run.done)];
+  const chunk = { index: run.done, of: run.chunks };
+  return [...counting(database, [chunkCells(database, day, range, chunk, gate)]), ...marks];
+}
+
+/**
  * Runs the planned chunks while the brake and the allowance allow: after each chunk its real
  * `rows_read` is added, and the next chunk runs only when the sum and the larger of the guess
  * and the last chunk's reads stay within `playersRead`. The planned last chunk closes D in its
@@ -226,36 +261,37 @@ async function runChunks(
   plan: { chunks: number; planned: number; guess: number; input: PlayersInput }
 ): Promise<{ done: number; read: number }> {
   const { chunks, planned, input } = plan;
-  const day = night.day;
-  const range = rangeOf(night, day) ?? { first: 0, next: 0 };
   let read = 0;
   let next = plan.guess;
   let done = 0;
   while (mayRunChunk(input, { planned, done, read, next })) {
-    const gate = gateAt(day, done);
-    const marks =
-      done === planned - 1
-        ? closeDay(database, day, { chunks, done: planned }, gate)
-        : [moveCursor(database, gate, done)];
-    const upsert = counting(database, [
-      chunkCells(database, day, range, { index: done, of: chunks }, gate)
-    ]);
-    const results = await database.batch([...upsert, ...marks]);
+    // Gate the chunk, closing the day when it is the last planned, and run its batch.
+    const statements = chunkStatements(
+      database,
+      night,
+      { done, planned, chunks },
+      gateAt(night.day, done)
+    );
+    const results = await database.batch(statements);
+
+    // Spend the allowance, and add the chunk's reads to the brake.
     spend(input.allowance, results);
     const chunkRead = rowsRead(results);
     read += chunkRead;
     next = Math.max(next, chunkRead);
     done += 1;
   }
+
+  // The brake or the allowance stopped before the last planned chunk: close D with what was done.
   if (done < planned) {
-    await database.batch(closeDay(database, day, { chunks, done }, gateAt(day, done)));
+    await database.batch(closeDay(database, night.day, { chunks, done }, gateAt(night.day, done)));
   }
   return { done, read };
 }
 
 /**
- * Counts D within the brake and the allowance, then keeps the rows one chunk read for the next
- * night (written only when it changed).
+ * Counts D within the brake, the allowance and the calls the run has left, then keeps the rows
+ * one chunk read for the next night (written only when it changed).
  *
  * @param database - The game database.
  * @param night - The night.
@@ -267,23 +303,30 @@ async function countDay(
   night: Night,
   input: PlayersInput
 ): Promise<PlayersRun> {
+  // Size D's chunks and plan them under the brake and the calls the run has left.
   const day = night.day;
   const range = rangeOf(night, day) ?? { first: 0, next: 0 };
   const packets = range.next - range.first;
   const chunks = Math.max(1, Math.ceil(packets / (input.chunkPackets ?? playersPackets)));
-  const { planned, guess } = plannedOf(
+  const brake = plannedOf(
     measureOf(night, measureCursor),
     packets,
     chunks,
     input.playersRead,
     maxChunks
   );
+  const planned = Math.min(brake.planned, input.calls?.() ?? brake.planned);
+
+  // Refuse when D cannot be counted tonight.
   const refusal = refusalOf(night, input, planned);
   if (refusal) {
     await database.batch([setStatus(database, day, "players", refusal)]);
     return { chunks, done: 0 };
   }
-  const { done, read } = await runChunks(database, night, { chunks, planned, guess, input });
+
+  // Run the chunks and keep the measure for the next night.
+  const plan = { chunks, planned, guess: brake.guess, input };
+  const { done, read } = await runChunks(database, night, plan);
   const measure: ReadMeasure = { rows: Math.ceil(read / done), packets };
   await database.batch([setCursor(database, measureCursor, JSON.stringify(measure))]);
   return { chunks, done };
@@ -300,7 +343,9 @@ async function countDay(
  * @returns `B` of D and the chunks done; both 0 when D was not counted tonight. A failed batch
  * rejects and leaves the cursor.
  * @example
- * await countPlayers(database, night, { on: plan.players, playersRead: row.limits.playersRead, allowance });
+ * const night = await readNight(database, "2026-12-04");
+ * const input = { on: true, playersRead: 1_000_000, allowance: { left: 20_000, rows: 0 } };
+ * await countPlayers(database, night, input); // { chunks: 1, done: 1 }: 5 packets, players "full"
  */
 export async function countPlayers(
   database: D1Database,

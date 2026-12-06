@@ -13,6 +13,16 @@ import type { Scope } from "../types";
 const lifeMonths = 13;
 
 /**
+ * Whether a stored value has an id and the month it was made.
+ *
+ * @param value - The parsed `player` key.
+ * @returns Whether it has both.
+ */
+function isStoredId(value: unknown): value is { id: string; month: string } {
+  return isObject(value) && typeof value.id === "string" && typeof value.month === "string";
+}
+
+/**
  * The stored id when it is valid and younger than 13 months at `month`.
  *
  * @param stored - The parsed `player` key.
@@ -20,9 +30,7 @@ const lifeMonths = 13;
  * @returns The id, or `undefined`.
  */
 function keptId(stored: unknown, month: string): string | undefined {
-  if (!isObject(stored) || typeof stored.id !== "string" || typeof stored.month !== "string") {
-    return undefined;
-  }
+  if (!isStoredId(stored)) return undefined;
   const age = monthsBetween(stored.month, month);
   // A clock that went back gives a negative age: the id is kept, it never lives longer than 13 months of real time.
   return playerPattern.test(stored.id) && age < lifeMonths ? stored.id : undefined;

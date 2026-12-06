@@ -160,6 +160,7 @@ function countStatements(database: D1Database, day: string): D1PreparedStatement
  * const night = await readNight(database, "2026-12-04");
  */
 export async function readNight(database: D1Database, day: string): Promise<Night> {
+  // Read the days, the ids held, the open cursors and D's counts in one batch.
   const [entries, ids, cursors, ...counts] = await database.batch([
     database
       .prepare(
@@ -172,6 +173,8 @@ export async function readNight(database: D1Database, day: string): Promise<Nigh
     ),
     ...countStatements(database, day)
   ]);
+
+  // Shape the night: without packets `low` is past `high`, and the markers come from the cursors.
   const [held] = rowsOf<{ low: number | null; high: number | null }>(ids);
   const high = held?.high ?? 0;
   const open = rowsOf<{ name: string; value: number | string }>(cursors);
@@ -314,6 +317,7 @@ export function needsOf(night: Night, chunkPackets: number): RunNeeds {
     bound.playerCellsPerGroup * stats.groups,
     bound.playerCellsPerPlayer * stats.players
   );
+
   const distCells = bound.buckets * stats.groups * (bound.distMetrics + stats.currencies);
   const chunks = Math.ceil(stats.packets / chunkPackets);
   return {

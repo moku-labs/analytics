@@ -341,6 +341,40 @@ export type Page<T> = {
 export type Done = { done: true };
 
 /**
+ * The filters of a read query (contract 03, as changed by 07 and 09). `country` and
+ * `installWeek` filter completed days only.
+ *
+ * @example
+ * const filters: Filters = { version: ["1.0.2", "1.0.3"], platform: "android" };
+ */
+export type Filters = {
+  /** App version, one or a list. */
+  version?: string | string[];
+  /** Platform, one or a list. */
+  platform?: Platform | Platform[];
+  /** Region of the phone's settings, one or a list. */
+  country?: string | string[];
+  /** ISO week of the install, `"YYYY-Www"`. */
+  installWeek?: string;
+};
+
+/**
+ * A number hidden by the under-5 rule.
+ *
+ * @example
+ * const hidden: Suppressed = { value: null, suppressed: true };
+ */
+export type Suppressed = { value: null; suppressed: true };
+
+/**
+ * Why a player value is `null` (contract 09).
+ *
+ * @example
+ * const why: PlayersWhy = "today";
+ */
+export type PlayersWhy = "today" | "raw-cut" | "allowance" | "filter" | "few";
+
+/**
  * The input of a method that names one project.
  *
  * @example

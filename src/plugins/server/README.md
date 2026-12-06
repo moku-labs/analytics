@@ -95,14 +95,16 @@ None. The plugin emits no events.
 | `retention/` | deletion by term and by size | 2, 5 |
 | `rollup/` | the hourly and the daily run | 2, 4, 5 |
 | `audit/` | the audit log | 4, 6 |
-| `read/` | the read API and its role table | 4, 6 |
+| `read/` | the read API and its role table; `read/run.ts` is `projects.run`, the scheduled kinds run by hand; `read/types.ts` holds the read shapes | 4, 6 |
 | `issues/` | grouping errors into issues | 5 |
 | `sourcemaps/` | the upload and the frame resolution | 5 |
 | `receipts/` | the receipt check, the Apple check, the Google check | 7 |
 | `forget/` | a game's request to delete its player's data, and the sweep | 8 |
 
 Module folders never import each other (spec 15 §2.5). What more than one module needs lives in
-root files: `types.ts` (the module shapes too), `http.ts` (answers and refusal layers), `sql.ts`
+root files: `types.ts` (the shapes of `Config`, `State`, `Api` and of what the modules give each
+other, with the filters, the under-5 shape and its reasons that `sql.ts` and `suppress.ts` use;
+the shapes the read API takes and answers are in `read/types.ts`), `http.ts` (answers and refusal layers), `sql.ts`
 (D1 helpers and place filters), `bounds.ts` (shared limits and counter names), `budget.ts` (the
 budget step and the `control` of an answer), `store.ts` (where packet bodies live, decision D11),
 `suppress.ts` (the under-5 rule), `player-facts.ts` and `issue-statements.ts` (the player and

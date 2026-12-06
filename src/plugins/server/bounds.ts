@@ -131,6 +131,12 @@ export function rotated(games: readonly string[], now: number, everyMs: number):
   return [...games.slice(start), ...games.slice(0, start)];
 }
 
+/** D1 calls of a resolve whatever it takes: the pending read, the frames batch, the write batch. */
+const resolveFixedCalls = 3;
+
+/** Ranged reads of a source map that one frame of a stack takes. */
+const rangedReadsPerFrame = 2;
+
 /**
  * Raw fingerprints one game's hourly resolve may take: `floor((calls left - 3 - hourlyCalls *
  * games still to start - nightReserve) / 6)`, at least 0. Three are the resolve's pending read,
@@ -144,12 +150,57 @@ export function rotated(games: readonly string[], now: number, everyMs: number):
  * resolveLimit({ started: Date.now(), calls: 2, limit: 50 }, 2, 0); // 6: floor((50 - 2 - 3 - 6) / 6)
  */
 export function resolveLimit(spent: Spent, toStart: number, nightReserve: number): number {
-  const free = spent.limit - spent.calls - 3 - hourlyCalls * toStart - nightReserve;
-  return Math.max(0, Math.floor(free / (2 * topFrames)));
+  const kept = resolveFixedCalls + hourlyCalls * toStart + nightReserve;
+  const free = spent.limit - spent.calls - kept;
+  return Math.max(0, Math.floor(free / (rangedReadsPerFrame * topFrames)));
 }
 
 /** D1 statement methods that reach the database. */
 const statementCalls: ReadonlySet<PropertyKey> = new Set(["run", "all", "first", "raw"]);
+
+/**
+ * A prepared statement that calls `before` ahead of every call that reaches the database, and
+ * whose `bind` gives a watched statement again. Each one is remembered in `real` with the
+ * statement behind it, so a watched `batch` hands D1 the real ones.
+ *
+ * @param inner - The real statement.
+ * @param real - Each watched statement with the real one behind it.
+ * @param before - What to do before each call.
+ * @returns The watched statement.
+ */
+function watchedStatement(
+  inner: D1PreparedStatement,
+  real: WeakMap<object, D1PreparedStatement>,
+  before: () => void
+): D1PreparedStatement {
+  const outer = new Proxy(inner, {
+    /**
+     * A member of the statement: `bind` gives a watched statement, a call that reaches the
+     * database calls `before` first.
+     *
+     * @param target - The real statement.
+     * @param name - The member.
+     * @returns The member.
+     */
+    get(target, name) {
+      // `bind` keeps the watch on the statement it gives.
+      if (name === "bind") {
+        return (...values: unknown[]) => watchedStatement(target.bind(...values), real, before);
+      }
+
+      // A call that reaches the database calls `before` first; any other member is the real one.
+      const value: unknown = Reflect.get(target, name);
+      if (typeof value !== "function") return value;
+      if (!statementCalls.has(name)) return value.bind(target);
+      return async (...args: unknown[]) => {
+        before();
+        return Reflect.apply(value, target, args);
+      };
+    }
+  });
+  real.set(outer, inner);
+  return outer;
+}
 
 /**
  * A D1 binding that calls `before` ahead of every call that reaches the database: a `batch`, an
@@ -163,33 +214,10 @@ const statementCalls: ReadonlySet<PropertyKey> = new Set(["run", "all", "first",
  * const database = watched(raw, () => { calls += 1; });
  */
 export function watched(database: D1Database, before: () => void): D1Database {
+  // Remember the real statement behind each watched one, so a batch gets the real ones.
   const real = new WeakMap<object, D1PreparedStatement>();
-  const statement = (inner: D1PreparedStatement): D1PreparedStatement => {
-    const outer = new Proxy(inner, {
-      /**
-       * A member of the statement: `bind` gives a watched statement, a call that reaches the
-       * database calls `before` first.
-       *
-       * @param target - The real statement.
-       * @param name - The member.
-       * @returns The member.
-       */
-      get(target, name) {
-        if (name === "bind") {
-          return (...values: unknown[]) => statement(target.bind(...values));
-        }
-        const value: unknown = Reflect.get(target, name);
-        if (typeof value !== "function") return value;
-        if (!statementCalls.has(name)) return value.bind(target);
-        return async (...args: unknown[]) => {
-          before();
-          return Reflect.apply(value, target, args);
-        };
-      }
-    });
-    real.set(outer, inner);
-    return outer;
-  };
+
+  // Watch the binding: `prepare` gives watched statements, `batch` and `exec` call `before` first.
   return new Proxy(database, {
     /**
      * A member of the binding: `prepare` gives watched statements, `batch` and `exec` call
@@ -200,7 +228,9 @@ export function watched(database: D1Database, before: () => void): D1Database {
      * @returns The member.
      */
     get(target, name) {
-      if (name === "prepare") return (sql: string) => statement(target.prepare(sql));
+      if (name === "prepare") {
+        return (sql: string) => watchedStatement(target.prepare(sql), real, before);
+      }
       if (name === "batch") {
         return async (statements: D1PreparedStatement[]) => {
           before();

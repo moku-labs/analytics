@@ -56,7 +56,12 @@ export type Verifiers = {
 };
 
 /**
- * The real store calls.
+ * The store calls the receipts module uses unless a caller passes others: Apple's signed
+ * transaction is checked against the pinned root, and Google answers `unverified` for every proof
+ * today (no source of truth for the package name). Tests pass fakes of `Verifiers` instead.
+ *
+ * @example
+ * await realVerifiers.google("opaque-token", "crystals.small", "{}"); // { verdict: "unverified" }
  */
 export const realVerifiers: Verifiers = Object.freeze({ apple: verifyApple, google: verifyGoogle });
 

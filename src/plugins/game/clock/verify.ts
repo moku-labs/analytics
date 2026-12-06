@@ -37,6 +37,34 @@ export function readTime(text: string): SignedTime | undefined {
 }
 
 /**
+ * Runs a check that answers through `done`, and gives `false` when it has not answered in `ms`, or
+ * when it throws. The first answer wins and stops the timer.
+ *
+ * @param ms - The time limit.
+ * @param check - The check; it calls `done` once with its verdict.
+ * @returns The verdict of the check, or `false`. Never rejects.
+ */
+function settleWithin(
+  ms: number,
+  check: (done: (genuine: boolean) => void) => void
+): Promise<boolean> {
+  return new Promise<boolean>(resolve => {
+    const timer = setTimeout(() => {
+      resolve(false);
+    }, ms);
+    const done = (genuine: boolean) => {
+      clearTimeout(timer);
+      resolve(genuine);
+    };
+    try {
+      check(done);
+    } catch {
+      done(false);
+    }
+  });
+}
+
+/**
  * Checks a signed time against the nonce that was sent. Resolves `false` for a wrong nonce, a wrong
  * signature, a missing `timeKey`, a seam that throws, a stall past `requestMs` or a missing
  * `crypto.subtle`. Never rejects.
@@ -48,27 +76,20 @@ export function readTime(text: string): SignedTime | undefined {
  */
 export function verifyTime(scope: Scope, time: SignedTime, nonce: string): Promise<boolean> {
   const { config, seams, transport } = scope;
+
+  // Refuse what cannot be genuine: no key, no nonce, or the nonce of another request.
   if (config.timeKey === "" || nonce === "" || time.nonce !== nonce) return Promise.resolve(false);
-  return new Promise<boolean>(resolve => {
-    const timer = setTimeout(() => {
-      resolve(false);
-    }, transport.requestMs);
-    const done = (genuine: boolean) => {
-      clearTimeout(timer);
-      resolve(genuine);
-    };
-    try {
-      const text = signedText(config.project, nonce, time.now);
-      seams.verify(config.timeKey, text, time.sig).then(
-        genuine => {
-          done(genuine === true);
-        },
-        () => {
-          done(false);
-        }
-      );
-    } catch {
-      done(false);
-    }
+
+  // Race the seam against `requestMs`.
+  return settleWithin(transport.requestMs, done => {
+    const text = signedText(config.project, nonce, time.now);
+    seams.verify(config.timeKey, text, time.sig).then(
+      genuine => {
+        done(genuine === true);
+      },
+      () => {
+        done(false);
+      }
+    );
   });
 }

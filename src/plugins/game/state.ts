@@ -27,7 +27,7 @@ export function defaultControl(): Control {
  * @returns The empty state.
  * @example
  * const state = createState();
- * state.core.on; // false
+ * state.core.on; // false: nothing is collected until a session begins
  * state.transport.queue; // []
  */
 export function createState(): State {
@@ -64,7 +64,9 @@ export function createState(): State {
  * @param state - The plugin state.
  * @param on - Whether the collector is on.
  * @example
- * setOn(state, false); // state.core.on === false
+ * const state = createState();
+ * setOn(state, true);
+ * state.core.on; // true: records are taken from now
  */
 export function setOn(state: State, on: boolean): void {
   state.core.on = on;
@@ -76,7 +78,9 @@ export function setOn(state: State, on: boolean): void {
  * @param state - The plugin state.
  * @param count - How many were lost.
  * @example
- * drop(state, 1); // state.core.dropped grows by one
+ * const state = createState();
+ * drop(state, 3);
+ * state.core.dropped; // 3: the next packet reports them
  */
 export function drop(state: State, count: number): void {
   state.core.dropped += count;
@@ -89,7 +93,9 @@ export function drop(state: State, count: number): void {
  * @param state - The plugin state.
  * @param consent - The switch.
  * @example
- * setConsent(state, true); // state.core.consent === true
+ * const state = createState();
+ * setConsent(state, true);
+ * state.core.consent; // true: the player allows collecting
  */
 export function setConsent(state: State, consent: boolean): void {
   state.core.consent = consent;

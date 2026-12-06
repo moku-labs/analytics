@@ -11,7 +11,7 @@ import { registerTrack } from "./effect";
 import { createDeviceLostHandler, createFlowErrorHandler } from "./errors/handlers";
 import { dispose } from "./fuse";
 import { createKit, createScope } from "./kit";
-import { applyConsent, consentOf, playerOf, readConsent } from "./records/consent";
+import { applyConsent, consentOf, createPlayerReader, readConsent } from "./records/consent";
 import { createWatcher } from "./records/handlers";
 import { createLogSink } from "./records/sink";
 import type { GameContext, GameHooks, GameTeardownContext } from "./types";
@@ -29,7 +29,8 @@ export function createHooks(ctx: GameContext): GameHooks {
   const scope = createScope(ctx);
   const kit = createKit(scope);
   const { state } = scope;
-  const watcher = createWatcher(scope, kit);
+  const readPlayer = createPlayerReader(scope);
+  const watcher = createWatcher(scope, kit, readPlayer);
   const lost = createDeviceLostHandler(scope, kit);
   const wrap = kit.guard.wrap;
   const clockChanged = wrap("clock", kit.clock.changed);
@@ -39,10 +40,10 @@ export function createHooks(ctx: GameContext): GameHooks {
       if (!state.core.started || event.cause === "edge") return;
       watcher.sync();
       if (event.cause === "load" && state.sessions.session === undefined) {
-        state.core.consent = readConsent(scope);
+        state.core.consent = readConsent(scope, readPlayer);
         kit.sessions.begin();
       } else {
-        applyConsent(scope, kit, readConsent(scope));
+        applyConsent(scope, kit, readConsent(scope, readPlayer));
       }
     }),
     "flow:edge": wrap("edge", event => {
@@ -50,7 +51,7 @@ export function createHooks(ctx: GameContext): GameHooks {
 
       // One read of the save serves the consent switch and the watcher: nothing between them
       // commits to the model.
-      const player = playerOf(scope);
+      const player = readPlayer();
       applyConsent(scope, kit, consentOf(scope, player));
       watcher.edge(event, player);
 

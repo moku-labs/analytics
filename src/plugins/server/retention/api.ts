@@ -15,7 +15,7 @@ import {
   playerDaysKept,
   playersBudgetShare
 } from "../bounds";
-import { addDays, addMonths, dayOf } from "../calendar";
+import { addDays, addMonths, dayMs, dayOf, isoWeek } from "../calendar";
 import { rowsOf, rowsWritten } from "../sql";
 import { warnOnce } from "../state";
 import { dropBelow, playerCallIds } from "../store";
@@ -46,7 +46,16 @@ export const retentionDaysPerRun = 3;
  */
 export const playersMonthsAtMost = 25;
 
-const dayMs = 86_400_000;
+/**
+ * The first day after a month: a `first_day` before it is in the month or earlier, compared as
+ * text on the column itself (no `substr`, so the same rows a month prefix selects).
+ *
+ * @param month - The month, `YYYY-MM`.
+ * @returns The first day of the next month, `YYYY-MM-DD`.
+ */
+function firstDayAfter(month: string): string {
+  return `${addMonths(month, 1)}-01`;
+}
 
 /** The ids held and where the term and the 3-day bound cut, as one read gives them. */
 type Held = { low: number; high: number; size: number; term: number; bound: number };
@@ -86,6 +95,7 @@ export function cutBySize(
  * @returns What is held, or `undefined` without packets.
  */
 async function heldOf(database: D1Database, firstHotDay: string): Promise<Held | undefined> {
+  // Read the ids held, the first id inside the term and the start of the 3-day bound at once.
   const [held, term, bound] = await database.batch([
     database.prepare("SELECT MIN(id) AS low, MAX(id) AS high FROM packets"),
     database.prepare("SELECT MIN(first_id) AS id FROM days WHERE day >= ?").bind(firstHotDay),
@@ -95,10 +105,14 @@ async function heldOf(database: D1Database, firstHotDay: string): Promise<Held |
       )
       .bind(retentionDaysPerRun - 1)
   ]);
+
+  // No packets held: nothing to cut.
   const [ids] = rowsOf<{ low: number | null; high: number | null }>(held);
   const low = ids?.low;
   const high = ids?.high;
   if (typeof low !== "number" || typeof high !== "number") return;
+
+  // A term or a bound with no day past it cuts after the highest id.
   const after = high + 1;
   const [termRow] = rowsOf<{ id: number | null }>(term);
   const [boundRow] = rowsOf<{ id: number }>(bound);
@@ -146,12 +160,14 @@ async function playerTermsOf(
   const rest =
     "MAX(0, ?5 - ?6 * COALESCE((SELECT value FROM counters WHERE day = ?1 AND name = ?2), 0))";
   const share = byHand ? playerCallIds : Math.floor(row.budget / playersBudgetShare);
+  // By hand the rows deleted today do not shrink the share: the counter is multiplied by 0.
+  const countedAgainstTenth = byHand ? 0 : 1;
   const found = await database
     .prepare(
       `SELECT ${rest} AS rest, (SELECT COUNT(*) FROM (SELECT 1 FROM players
-         WHERE last_month < ?3 AND substr(first_day, 1, 7) > ?4 LIMIT ${rest})) AS term`
+         WHERE last_month < ?3 AND first_day >= ?4 LIMIT ${rest})) AS term`
     )
-    .bind(today, deleteRowsName, firstMonth, month25, share, byHand ? 0 : 1)
+    .bind(today, deleteRowsName, firstMonth, firstDayAfter(month25), share, countedAgainstTenth)
     .first<{ rest: number; term: number }>();
   return { firstMonth, month25, rest: found?.rest ?? 0, term: found?.term ?? 0 };
 }
@@ -199,9 +215,9 @@ function playerTermStatements(database: D1Database, terms: PlayerTerms): D1Prepa
   return [
     database
       .prepare(
-        "DELETE FROM players WHERE player IN (SELECT player FROM players WHERE substr(first_day, 1, 7) <= ? LIMIT ?)"
+        "DELETE FROM players WHERE player IN (SELECT player FROM players WHERE first_day < ? LIMIT ?)"
       )
-      .bind(terms.month25, playerCallIds),
+      .bind(firstDayAfter(terms.month25), playerCallIds),
     database
       .prepare(
         "DELETE FROM players WHERE player IN (SELECT player FROM players WHERE last_month < ? LIMIT ?)"
@@ -264,7 +280,7 @@ const termTables = Object.freeze([
 /**
  * The deletes by term, each of at most `playerCallIds` rows by its primary key: quarantine and
  * counters past `hotDays`, the metric tables and `issue_days` past `months`, the funnel's weeks
- * past `months`.
+ * past `months` (an ISO week `YYYY-Www` compared with the week of the first day kept).
  *
  * @param database - The game database.
  * @param row - The project row.
@@ -276,7 +292,7 @@ function termDeletes(database: D1Database, row: ProjectRow, today: string): Boun
   const cuts = {
     hot: addDays(today, 1 - row.retention.hotDays),
     month: `${firstMonth}-01`,
-    week: firstMonth
+    week: isoWeek(`${firstMonth}-01`)
   };
   return termTables.map(({ table, key, by, cut }) => ({
     statement: database
@@ -328,8 +344,8 @@ function runStatement(
   return database
     .prepare(
       `INSERT INTO runs (day, kind, started_at, finished_at, rows, note) SELECT ?1, 'retention', ?2, ?3, changes(), json_object('packetsLeft', ?4, 'playersLeft',
-         MAX(0, (SELECT COUNT(*) FROM players WHERE last_month < ?5 AND substr(first_day, 1, 7) > ?6) - ?7)
-         + MAX(0, (SELECT COUNT(*) FROM players WHERE substr(first_day, 1, 7) <= ?6) - ?8))`
+         MAX(0, (SELECT COUNT(*) FROM players WHERE last_month < ?5 AND first_day >= ?6) - ?7)
+         + MAX(0, (SELECT COUNT(*) FROM players WHERE first_day < ?6) - ?8))`
     )
     .bind(
       dayOf(now),
@@ -337,7 +353,7 @@ function runStatement(
       Date.now(),
       left,
       terms.firstMonth,
-      terms.month25,
+      firstDayAfter(terms.month25),
       terms.rest,
       playerCallIds
     );
@@ -362,10 +378,13 @@ async function closeDeletes(
   rest: number,
   written: readonly number[]
 ): Promise<{ rows: number; more: boolean }> {
+  // Delete the receipts the tenth still allows (the 25-month delete is not held by it).
   const spent = written.slice(1).reduce((sum, rows) => sum + rows, 0);
   const bound = rest - spent;
   const receipts = bound > 0 ? await deleteOld(database, today, bound).run() : undefined;
   const receiptRows = receipts?.meta.rows_written ?? 0;
+
+  // Count everything the work deleted into today's `deletes.rows`.
   const deleted = written.reduce((sum, rows) => sum + rows, 0) + receiptRows;
   const counted = deleted > 0 ? await addDeleteRows(database, today, deleted).run() : undefined;
   const more = bound > 0 && (receipts?.meta.changes ?? 0) >= bound;

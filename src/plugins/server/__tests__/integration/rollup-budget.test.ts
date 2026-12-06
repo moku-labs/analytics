@@ -18,6 +18,55 @@ const openSql =
 const distSql =
   "SELECT metric, version, platform, k1, k2, count, sessions FROM metrics WHERE day = ? AND metric LIKE 'dist.%' ORDER BY metric, version, platform, k1, k2";
 
+const playersSql =
+  "SELECT metric, version, platform, k1, k2, players, behind FROM metric_players WHERE day = ? ORDER BY metric, version, platform, k1, k2";
+
+/** The columns of a packet besides `id` and `packet`. */
+const packetColumns = [
+  "day",
+  "received_at",
+  "schema",
+  "version",
+  "build",
+  "platform",
+  "os",
+  "device",
+  "ram_gb",
+  "locale",
+  "country",
+  "player",
+  "install_week",
+  "sample",
+  "session",
+  "records",
+  "dropped",
+  "facts",
+  "errors",
+  "steps",
+  "body"
+];
+
+/**
+ * The day fixture with its 2026-12-04 copied 2000 times into that day (10 005 packets, two chunks
+ * of the players per cell: B in chunk 0, A and C in chunk 1), and a stored measure that plans both.
+ */
+async function bigDay(game: D1Database): Promise<void> {
+  await load(game, "day");
+  const copied = packetColumns.map(column => `p.${column}`).join(", ");
+  await game.batch([
+    game.prepare("UPDATE packets SET id = id + 10000 WHERE id >= 6"),
+    game.prepare("UPDATE days SET first_id = first_id + 10000 WHERE day = '2026-12-05'"),
+    game.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+       INSERT INTO packets (id, packet, ${packetColumns.join(", ")})
+       SELECT p.id + 5 * n.i, p.packet || '-' || n.i, ${copied} FROM packets p, n WHERE p.id <= 5`
+    ),
+    game
+      .prepare("INSERT INTO cursors (name, value) VALUES ('players:read', ?)")
+      .bind(JSON.stringify({ rows: 1, packets: 10_005 }))
+  ]);
+}
+
 /** The value of a night marker, or `undefined` before its first write. */
 function markOf(game: D1Database, name: "night" | "retention"): Promise<unknown> {
   return single(game, "SELECT value FROM cursors WHERE name = ?", name);
@@ -149,6 +198,32 @@ describe("rollup: the budget of an invocation", { timeout: 60_000 }, () => {
     expect(await markOf(test.game, "night")).toBe(yesterday);
     expect(await markOf(test.game, "retention")).toBe(yesterday);
     expect(await single(test.game, openSql, yesterday)).toBe(0);
+  });
+
+  // Catches a budget stop between player chunks that loses the cells counted: the stop left the
+  // cursor `players:D`, and the next run took it for a failed run and deleted D's rows.
+  it("rollup.daily: a night stopped by the budget between player chunks keeps the cells it counted", async () => {
+    // Metric rows for the detail of 10 005 packets, so the plan keeps the players per cell.
+    const test = await bench({ budget: 100_000 });
+    await bigDay(test.game);
+    at("2026-12-05T03:17:00Z");
+    await test.app.analytics.rollup.hourly(test.env);
+    // A day the last night never reached: one batch of the distributions and one of the players.
+    await test.game.prepare("INSERT INTO days (day, first_id) VALUES ('2026-12-02', 0)").run();
+    // 18 calls, 12 of them kept: the lookup, the read, the day's cells, the distributions of the
+    // missed day and of D, the players of the missed day, then one player chunk.
+    at("2026-12-05T03:23:00Z");
+    const stopped = await test.newApp("shared", 18).analytics.rollup.daily(test.env);
+    expect(stopped.games[0]?.note).toContain("calls");
+    const counted0 = await table(test.game, playersSql, yesterday);
+    expect(counted0.length).toBeGreaterThan(0);
+
+    at("2026-12-05T05:17:00Z");
+    await test.app.analytics.rollup.hourly(test.env);
+    expect(await markOf(test.game, "night")).toBe(yesterday);
+    expect(await table(test.game, playersSql, yesterday)).toEqual(counted0);
+    const daySql = "SELECT players, players_scale FROM days WHERE day = ?";
+    expect(await table(test.game, daySql, yesterday)).toEqual([["part", 2]]);
   });
 
   // Catches a night part that is not held by the budget, a `missed` batch counted outside it, and a
@@ -370,5 +445,22 @@ describe("rollup: two runs over the same packets", { timeout: 60_000 }, () => {
     expect(
       await single(raced.game, "SELECT COUNT(*) FROM cursors WHERE name = 'funnel:work'")
     ).toBe(0);
+  });
+
+  // Catches a resumed night that counts the funnel again: it reads the window once more, and with
+  // the day's metric rows used up it turns D's `full` funnel into `allowance`.
+  it("a night resumed after its funnel was counted neither reads the funnel again nor changes days.funnel", async () => {
+    const test = await funnelBench();
+    const night = Date.parse("2026-12-14T03:23:00Z");
+    const funnelOf = () => single(test.game, "SELECT funnel FROM days WHERE day = '2026-12-13'");
+    await dailyRun(counted(test), limitsOf(), night, 4);
+    expect(await funnelOf()).toBe("full");
+    const expected = await table(test.game, funnelSql);
+
+    // A funnel statement in the resumed night rejects it.
+    await dailyRun(breakOn(counted(test), /funnel_work|INTO funnel_players/), limitsOf(), night, 4);
+    await dailyRun(counted(test), limitsOf({ metricsRows: 0 }), night, 4);
+    expect(await funnelOf()).toBe("full");
+    expect(await table(test.game, funnelSql)).toEqual(expected);
   });
 });

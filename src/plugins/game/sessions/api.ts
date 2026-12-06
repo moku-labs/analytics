@@ -3,12 +3,13 @@
  * random id, the player id and the sampling of `control`, and follows background and resume.
  */
 import { keptAt } from "../../../protocol";
-import { defaultBackgroundSeconds } from "../calendar";
+import { defaultBackgroundSeconds, secondMs } from "../calendar";
 import { blown } from "../fuse";
 import type { IdentityApi, PerfApi, RecordsApi, SessionsApi, TransportApi } from "../modules";
 import { setOn } from "../state";
 import { clearTrail, readTrail, type Trail, writeTrail } from "../trail";
 import type { Scope, SessionState } from "../types";
+import { maxTextChars } from "../wire";
 import { endStatusOf } from "./status";
 
 /** The modules sessions use. */
@@ -26,6 +27,9 @@ const notReported = Object.freeze({ peakMb: null, reason: null });
 /** The trail is written at most this often, besides its fixed moments. */
 const trailEveryMs = 10_000;
 
+/** The id of a session is this prefix and the random text of the seam. */
+const sessionIdPrefix = "s-";
+
 /**
  * Builds the sessions module.
  *
@@ -40,7 +44,7 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
   const trailOf = (session: SessionState): Trail => ({
     id: session.id,
     start: session.startedAt,
-    t: Math.round(seams.ticks() - session.startedTicks) / 1000,
+    t: Math.round(seams.ticks() - session.startedTicks) / secondMs,
     background: session.background,
     error: session.error,
     kept: session.kept
@@ -70,7 +74,7 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
     // The new session: a random id, the player and the sampling of `control`.
     const sample = state.transport.control.sample;
     const session: SessionState = {
-      id: `s-${seams.random()}`.replaceAll(/[^\w-]/g, "").slice(0, 64),
+      id: `${sessionIdPrefix}${seams.random()}`.replaceAll(/[^\w-]/g, "").slice(0, maxTextChars),
       player,
       startedTicks: seams.ticks(),
       startedAt: seams.now(),
@@ -102,8 +106,11 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
     if (state.sessions.session !== undefined) return;
     const previous = readTrail(scope);
     setOn(state, false);
-    const player = state.core.started && state.core.consent ? identity.player() : undefined;
-    if (player === undefined || blown(state) || !state.transport.control.collect) {
+    const canCollect = state.core.started && state.core.consent;
+    const player = canCollect ? identity.player() : undefined;
+    const isCollectionOff =
+      player === undefined || blown(state) || !state.transport.control.collect;
+    if (isCollectionOff) {
       clearTrail(scope);
       return;
     }
@@ -140,7 +147,7 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
     session.background = false;
     const away = seams.ticks() - (state.sessions.backgroundAt ?? seams.ticks());
     state.sessions.backgroundAt = undefined;
-    if (away <= (config.sessions?.backgroundSeconds ?? defaultBackgroundSeconds) * 1000) {
+    if (away <= (config.sessions?.backgroundSeconds ?? defaultBackgroundSeconds) * secondMs) {
       records.add("session.resume", "info", "session", {});
       save();
       return;

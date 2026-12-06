@@ -15,6 +15,19 @@ import type { ForgetRequest, Scope } from "./types";
 const termMonths = 13;
 
 /**
+ * Whether a stored value has the id and the day of a request; the id is not checked against the
+ * player pattern here.
+ *
+ * @param value - The parsed `forget` key.
+ * @returns Whether it has both.
+ */
+function isStoredRequest(
+  value: unknown
+): value is { id: string; since: string; pause?: unknown; quietUntil?: unknown } {
+  return isObject(value) && typeof value.id === "string" && typeof value.since === "string";
+}
+
+/**
  * Reads the stored request. A key that is not a request (no valid id, no day) gives `undefined`; a
  * pause or a quiet time that is not valid starts from none.
  *
@@ -24,10 +37,7 @@ const termMonths = 13;
 export function readRequest(scope: Scope): ForgetRequest | undefined {
   // A key that is not a request gives none.
   const stored = readKey(scope, "forget");
-  if (!isObject(stored) || typeof stored.id !== "string" || typeof stored.since !== "string") {
-    return undefined;
-  }
-  if (!playerPattern.test(stored.id)) return undefined;
+  if (!isStoredRequest(stored) || !playerPattern.test(stored.id)) return undefined;
 
   // A pause or a quiet time that is not valid starts from none.
   const pause = stored.pause;
@@ -60,7 +70,8 @@ export function saveRequest(scope: Scope): boolean {
  * @param request - The pending request, `state.forget.forget`.
  * @param change - Its doubled pause, or the moment its quiet time ends.
  * @example
- * holdRequest(scope, request, { quietUntil: seams.now() + hourMs }); // after a 429
+ * holdRequest(scope, request, { pause: { length: 2, left: 2 } });
+ * // request.pause is { length: 2, left: 2 }, no more sends in this start, and `forget` is stored again
  */
 export function holdRequest(
   scope: Scope,

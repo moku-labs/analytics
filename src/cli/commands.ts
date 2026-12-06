@@ -209,13 +209,17 @@ export async function projectDelete(
 }
 
 /**
- * Whether a loaded module has a default export.
+ * Whether a loaded module has a schema as its default export: an object with a text `version`.
+ * What else is wrong with it, `registerSchema` lists.
  *
  * @param loaded - The module namespace.
- * @returns True when `default` is there.
+ * @returns True when `default` is an object with a string `version`.
  */
 function hasDefault(loaded: unknown): loaded is { default: Schema } {
-  return typeof loaded === "object" && loaded !== null && "default" in loaded && !!loaded.default;
+  if (typeof loaded !== "object" || loaded === null || !("default" in loaded)) return false;
+  const schema = loaded.default;
+  if (typeof schema !== "object" || schema === null) return false;
+  return "version" in schema && typeof schema.version === "string";
 }
 
 /**
@@ -234,6 +238,7 @@ export async function schemaRegister(
   ui: BrandConsole,
   io: CommandIo
 ): Promise<number> {
+  // Read the flags; a missing one is a usage error.
   const project = flags.get("project");
   const file = flags.get("schema");
   const shared = flags.get("shared");
@@ -241,11 +246,15 @@ export async function schemaRegister(
     ui.error(usage);
     return 1;
   }
+
+  // Import the module and take its default export as the schema.
   const loaded = await io.load(file);
   if (!hasDefault(loaded)) {
-    ui.error(`moku-analytics: ${file} has no default export`);
+    ui.error(`moku-analytics: ${file} has no default export that is a schema`);
     return 1;
   }
+
+  // Store it for the project on the stage's shared database.
   const input = {
     project,
     schema: loaded.default,

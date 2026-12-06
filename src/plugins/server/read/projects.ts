@@ -25,6 +25,9 @@ import {
 import { runQuery } from "./run";
 import type { ProjectEntry, ProjectView, ReadProjectsApi, TodayCard } from "./types";
 
+/** Calls of a `projects.list` that no card may use: the read of the shared database and the audit row. */
+const reservedCalls = 2;
+
 /**
  * Games that get a card in one `projects.list` call: the invocation's subrequests (`config.subrequests`)
  * less the read of the shared database and the audit row; each card is one `batch()` on its game's
@@ -36,7 +39,7 @@ import type { ProjectEntry, ProjectView, ReadProjectsApi, TodayCard } from "./ty
  * const withCard = entries.slice(0, cardGames(ctx.config.subrequests));
  */
 export function cardGames(limit: number): number {
-  return limit - 2;
+  return limit - reservedCalls;
 }
 
 /** Bytes of a new project key, as `project:create` makes one. */
@@ -112,6 +115,7 @@ function cardOf(
   const crashed = of("players.crashed").reduce((sum, cell) => sum + cell.count, 0);
   const onPlatform = (platform: string) =>
     playersOfCells(active.filter(cell => cell.platform === platform));
+
   return {
     playersToday,
     sessionsToday: of("sessions.count").reduce((sum, cell) => sum + cell.count, 0),
@@ -171,10 +175,12 @@ async function listProjects(
       "SELECT project, name, status, budget FROM projects ORDER BY project"
     );
   const entries: ProjectEntry[] = [];
+  const cardLimit = cardGames(limit);
   let cards = 0;
   for (const row of listed.results) {
     const entry: ProjectEntry = { id: row.project, name: row.name, status: row.status, card: none };
-    if (projects.configured(row.project) && cards < cardGames(limit)) {
+    const hasRoomForCard = projects.configured(row.project) && cards < cardLimit;
+    if (hasRoomForCard) {
       cards += 1;
       const today = await todayOf(projects.db(row.project).prepare(env), row, now);
       entry.card = today.card;
@@ -321,6 +327,7 @@ export function createReadProjectsApi(ctx: ServerContext, modules: ReadModules):
       }
     ),
     retireKey: guarded(ctx, modules, "projects.retireKey", isKeyInput, async (input, scope) => {
+      // Read the keys as stored now, not as this isolate cached them.
       const stored = await projects
         .shared()
         .first<{ keys: string }>(
@@ -329,8 +336,12 @@ export function createReadProjectsApi(ctx: ServerContext, modules: ReadModules):
           input.project
         );
       const keys: ProjectKey[] = JSON.parse(stored?.keys ?? "[]");
+
+      // Refuse a key that is not active, or the last active one.
       const next = retired(keys, input.key, dayOf(Date.now()));
       if (!next) return refused(400, "bad-input");
+
+      // Store the keys with this one retired today.
       await write(
         scope.env,
         scope.found.row,

@@ -219,20 +219,27 @@ export function guardedCall<I extends object, T>(
   extra?: AuditExtra<T>
 ): ReadCall<I, T> {
   return async (env, actor, input) => {
+    // Without a shared database there is nothing to read and nowhere to audit.
     if (!ctx.config.shared) {
       warnOnce(ctx, "analytics:not-configured");
       return refused(503, "not-configured");
     }
     const audit = (detail: AuditDetail) =>
       modules.audit.record(env, actor, method, projectOf(input), detail);
+
+    // Role: the table says whether this person may call this method.
     if (!mayCall(actor.role, method)) {
       await audit({ error: "forbidden" });
       return refused(403, "forbidden");
     }
+
+    // Input: the hand-written guard checks the body.
     if (!check(input)) {
       await audit({ error: "bad-input" });
       return refused(400, "bad-input");
     }
+
+    // Query: a D1 error is answered `stale`, never thrown.
     let result: ReadResult<T>;
     try {
       result = await run(env, actor, input);
@@ -240,6 +247,8 @@ export function guardedCall<I extends object, T>(
       ctx.log.warn("analytics:read-stale", { method });
       result = refused(503, "stale");
     }
+
+    // Audit: one row for the call, with the error when it failed.
     const detail = auditDetail(input);
     await audit(
       result.ok ? { ...detail, ...extra?.(result.value) } : { ...detail, error: result.error }

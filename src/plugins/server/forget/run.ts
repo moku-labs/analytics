@@ -127,6 +127,7 @@ export function createForgetRun(ctx: ServerContext, projects: ProjectsModule) {
     project: string,
     byHand = false
   ): Promise<GameReport> => {
+    // Look the project up and step it; a failure ends its work for the invocation.
     const report: Working = { project, packets: 0, rows: 0, note: "", deleted: 0 };
     try {
       const found = await projects.lookup(env, project);
@@ -135,6 +136,8 @@ export function createForgetRun(ctx: ServerContext, projects: ProjectsModule) {
     } catch (error) {
       report.note = warn(project, error);
     }
+
+    // Record the `runs` row when something was deleted.
     if (report.deleted > 0) await record(env, spent, report);
     return { project, packets: report.packets, rows: report.rows, note: report.note };
   };

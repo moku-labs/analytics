@@ -46,44 +46,6 @@ function cutStack(record: PacketRecord, size: number): number {
 }
 
 /**
- * Fits a packet into `limit` bytes. `packet.dropped` is set to `base` plus the cuts before each
- * measure, so the body is exact. The packet and its records are changed in place.
- *
- * @param packet - The packet, with records the caller owns.
- * @param limit - `packetBytes`.
- * @param base - The losses to report before any cut.
- * @returns The body and the cuts, or `undefined` when even the last cut does not fit.
- */
-export function fitPacket(packet: Packet, limit: number, base: number): Fitted | undefined {
-  let cuts = 0;
-  const measure = (): Fitted | undefined => {
-    packet.dropped = base + cuts;
-    const body = JSON.stringify(packet);
-    return byteLength(body) <= limit ? { body, cuts } : undefined;
-  };
-  const errors = packet.records.filter(record => Array.isArray(record.a.trail));
-  const newest = errors.at(-1);
-
-  let fitted = measure();
-  if (fitted !== undefined) return fitted;
-  for (const record of errors) if (record !== newest) cuts += cutTrail(record, shortTrail);
-
-  fitted = measure();
-  while (fitted === undefined && packet.records.some(record => !isLasting(record))) {
-    cuts += dropOrdinary(packet, limit);
-    fitted = measure();
-  }
-  if (fitted !== undefined) return fitted;
-
-  if (newest !== undefined) cuts += cutTrail(newest, shortTrail);
-  fitted = measure();
-  if (fitted !== undefined) return fitted;
-
-  for (const record of errors) cuts += cutStack(record, shortStack);
-  return measure();
-}
-
-/**
  * Removes the oldest ordinary records whose bytes cover what the packet is over the limit, at
  * least one.
  *
@@ -102,4 +64,48 @@ function dropOrdinary(packet: Packet, limit: number): number {
   }
   packet.records = packet.records.filter(record => !removed.has(record));
   return removed.size;
+}
+
+/**
+ * Fits a packet into `limit` bytes. `packet.dropped` is set to `base` plus the cuts before each
+ * measure, so the body is exact. The packet and its records are changed in place.
+ *
+ * @param packet - The packet, with records the caller owns.
+ * @param limit - `packetBytes`.
+ * @param base - The losses to report before any cut.
+ * @returns The body and the cuts, or `undefined` when even the last cut does not fit.
+ */
+export function fitPacket(packet: Packet, limit: number, base: number): Fitted | undefined {
+  let cuts = 0;
+  const measure = (): Fitted | undefined => {
+    packet.dropped = base + cuts;
+    const body = JSON.stringify(packet);
+    return byteLength(body) <= limit ? { body, cuts } : undefined;
+  };
+  const errors = packet.records.filter(record => Array.isArray(record.a.trail));
+  const newest = errors.at(-1);
+
+  // Cut 0: nothing, when the packet fits as it is.
+  let fitted = measure();
+  if (fitted !== undefined) return fitted;
+
+  // Cut 1: the trails of all but the newest error, down to the short trail.
+  for (const record of errors) if (record !== newest) cuts += cutTrail(record, shortTrail);
+
+  // Cut 2: ordinary records, oldest first, until the packet fits or none is left.
+  fitted = measure();
+  while (fitted === undefined && packet.records.some(record => !isLasting(record))) {
+    cuts += dropOrdinary(packet, limit);
+    fitted = measure();
+  }
+  if (fitted !== undefined) return fitted;
+
+  // Cut 3: the trail of the newest error.
+  if (newest !== undefined) cuts += cutTrail(newest, shortTrail);
+  fitted = measure();
+  if (fitted !== undefined) return fitted;
+
+  // Cut 4: the stacks, down to the short stack; the last one, so the packet may still not fit.
+  for (const record of errors) cuts += cutStack(record, shortStack);
+  return measure();
 }

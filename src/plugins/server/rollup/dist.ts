@@ -105,6 +105,7 @@ async function countChunks(
   let gate: Gate = ids.fresh
     ? { name, was: unset, unset: { column: "dist", day } }
     : { name, was: ids.from - 1 };
+
   for (let start = ids.from; start < ids.next; start += size) {
     if (input.allowance.left <= 0) return;
     const through = Math.min(ids.next - 1, start + size - 1);
@@ -151,22 +152,29 @@ async function countDay(
  * @param input - How the distributions run.
  * @returns Resolves when done or stopped; a failed batch rejects and leaves the cursor.
  * @example
- * await countDistribution(database, night, { on: plan.dist, allowance });
+ * const night = await readNight(database, "2026-12-04");
+ * await countDistribution(database, night, { on: true, allowance: { left: 20_000, rows: 0 } });
+ * // the dist.* cells of 2026-12-04's 5 packets in `metrics`, days.dist "full"
  */
 export async function countDistribution(
   database: D1Database,
   night: Night,
   input: DistributionInput
 ): Promise<void> {
+  // Resume the days with an open cursor.
   const prefix = cursorOf("");
   for (const [name, value] of night.cursors) {
     if (!name.startsWith(prefix)) continue;
     await countDay(database, night, name.slice(prefix.length), Number(value) + 1, input);
   }
+
+  // Close the days a failed night never reached.
   const missed = untried(night, "dist", cursorOf);
   if (missed.length > 0) {
     await database.batch(missed.map(day => setStatus(database, day, "dist", "allowance")));
   }
+
+  // Count D when it is not counted yet.
   const entry = entryOf(night, night.day);
   if (!entry || entry.dist !== null || night.cursors.has(cursorOf(night.day))) return;
   await countDay(database, night, night.day, undefined, input);

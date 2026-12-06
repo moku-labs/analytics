@@ -6,14 +6,16 @@
  * `Api`. Plain types; no runtime code.
  */
 import type { WorkerEnv } from "@moku-labs/worker";
-import type { PacketRecord, Platform, SchemaData, Severity } from "../../../protocol";
+import type { PacketRecord, SchemaData, Severity } from "../../../protocol";
 import type {
   Actor,
   BudgetStep,
   Done,
+  Filters,
   Page,
   PlayerDeletion,
   PlayerExport,
+  PlayersWhy,
   PlayerView,
   ProjectControl,
   ProjectInput,
@@ -23,27 +25,10 @@ import type {
   Range,
   ReadResult,
   StoredPacket,
+  Suppressed,
   UniqueAnswer,
   UniqueQuery
 } from "../types";
-
-/**
- * The filters of a read query (contract 03, as changed by 07 and 09). `country` and
- * `installWeek` filter completed days only.
- *
- * @example
- * const filters: Filters = { version: ["1.0.2", "1.0.3"], platform: "android" };
- */
-export type Filters = {
-  /** App version, one or a list. */
-  version?: string | string[];
-  /** Platform, one or a list. */
-  platform?: Platform | Platform[];
-  /** Region of the phone's settings, one or a list. */
-  country?: string | string[];
-  /** ISO week of the install, `"YYYY-Www"`. */
-  installWeek?: string;
-};
 
 /**
  * How far the detail of the range is written (contract 03 "Detail").
@@ -57,22 +42,6 @@ export type Detail = {
   /** Days whose detail was folded. */
   folded: string[];
 };
-
-/**
- * A number hidden by the under-5 rule.
- *
- * @example
- * const hidden: Suppressed = { value: null, suppressed: true };
- */
-export type Suppressed = { value: null; suppressed: true };
-
-/**
- * Why a player value is `null` (contract 09).
- *
- * @example
- * const why: PlayersWhy = "today";
- */
-export type PlayersWhy = "today" | "raw-cut" | "allowance" | "filter" | "few";
 
 /**
  * Today's card of a game on the "All games" screen (contract 09).
@@ -517,7 +486,7 @@ export type IssueView = IssueRow & {
  * The input of a method that names one issue.
  *
  * @example
- * const input: IssueInput = { project: "mm7k2", issue: "i-41" };
+ * const input: IssueInput = { project: "mm7k2", issue: "41" };
  */
 export type IssueInput = ProjectInput & {
   /** Issue id. */
@@ -528,7 +497,7 @@ export type IssueInput = ProjectInput & {
  * The input of `issues.setStatus`.
  *
  * @example
- * const input: IssueStatusInput = { project: "mm7k2", issue: "i-41", status: "fixed" };
+ * const input: IssueStatusInput = { project: "mm7k2", issue: "41", status: "fixed" };
  */
 export type IssueStatusInput = IssueInput & {
   /** The new status. */
@@ -892,13 +861,9 @@ export type ReadMetricsApi = {
    * @returns The rows, or `400` `bad-input`, `403` `forbidden`, `404` `not-found`, `503` `stale`.
    * @example
    * ```ts
-   * // The economy screen of the console, spend by currency and place over five days:
-   * const spend = await app.analytics.read.metrics.query(env, actor, {
-   *   project: "mm7k2", metric: "economy.spend", range: { from: "2026-12-03", to: "2026-12-05" }, by: ["currency", "where"]
-   * });
-   * spend; // { ok: true, value: { metric: "economy.spend", estimated: false, detail: { through: "2026-12-04", folded: [] }, ignored: [],
-   * //   rows: [{ day: "2026-12-04", currency: "gold", where: "shop", count: 8, sum: 80, sessions: 8, players: 8, playersWhy: null },
-   * //          { day: "2026-12-05", currency: "gold", where: "shop", count: { value: null, suppressed: true }, …, players: null, playersWhy: "today" }] } }
+   * // The economy screen of the console: spend by currency and place over three days.
+   * const spend = await app.analytics.read.metrics.query(env, actor, { project: "mm7k2", metric: "economy.spend", range: { from: "2026-12-03", to: "2026-12-05" }, by: ["currency", "where"] });
+   * spend; // { ok: true, value: { metric: "economy.spend", estimated: false, rows: [{ day: "2026-12-04", currency: "gold", where: "shop", count: 8, sum: 80, players: 8, … }], … } }
    * ```
    */
   query(env: WorkerEnv, actor: Actor, input: MetricsQuery): Promise<ReadResult<MetricsAnswer>>;
@@ -927,8 +892,7 @@ export type ReadSessionsApi = {
    * ```ts
    * // The phones screen: how each model loads and ends its sessions on one day.
    * const health = await app.analytics.read.sessions.health(env, actor, { project: "mm7k2", range: { from: "2026-12-04", to: "2026-12-04" }, by: ["device"] });
-   * health; // { ok: true, value: { rows: [{ device: "SM-A266B", ramGb: "4", sessions: 5, status: { ok: 0, exited: 3, unhandled: 0, crashed: 1, abnormal: 1 },
-   * //   firstScreenMs: 3000, fps: 40, slowShare: 0.3, textureMb: 400, crashedPlayers: 2, players: null, playersWhy: "filter" }], … } }
+   * health; // { ok: true, value: { rows: [{ device: "SM-A266B", ramGb: "4", sessions: 5, firstScreenMs: 3000, fps: 40, crashedPlayers: 2, … }], … } }
    * ```
    */
   health(env: WorkerEnv, actor: Actor, input: HealthQuery): Promise<ReadResult<HealthAnswer>>;
@@ -955,8 +919,7 @@ export type ReadQualityApi = {
    * ```ts
    * // The data-quality screen of the console:
    * const quality = await app.analytics.read.quality.summary(env, actor, { project: "mm7k2", range: { from: "2026-12-03", to: "2026-12-05" } });
-   * quality; // { ok: true, value: { packets: { accepted: 13, duplicate: 3, quarantined: 7, counted: 1 }, retention: { lastRun: "2026-12-05", deletedPackets: 0 },
-   * //   approximate: ["duplicate", "quarantined", "counted"], … } }
+   * quality; // { ok: true, value: { packets: { accepted: 13, duplicate: 3, quarantined: 7, counted: 1 }, approximate: ["duplicate", "quarantined", "counted"], … } }
    * ```
    */
   summary(env: WorkerEnv, actor: Actor, input: SummaryInput): Promise<ReadResult<QualitySummary>>;
@@ -1015,10 +978,9 @@ export type ReadIssuesApi = {
    * @returns The issue, or `403`, `404` `not-found`, `503` `stale`.
    * @example
    * ```ts
-   * // The console opens one issue from the list: a crash on the board screen seen by 1 000 players and more.
+   * // The console opens one issue from the list: a crash seen by 1 000 players and more.
    * const issue = await app.analytics.read.issues.get(env, actor, { project: "mm7k2", issue: "1" });
-   * issue; // { ok: true, value: { id: "1", type: "TypeError", players: 1000, playersCapped: true, estimated: false,
-   * //   phones: [{ device: "SM-A266B", count: 1 }], screens: [{ screen: "board", count: 1 }], sample: { record: { name: "error.exception", … }, trail: [ … ] }, … } }
+   * issue; // { ok: true, value: { id: "1", type: "TypeError", players: 1000, playersCapped: true, screens: [{ screen: "board", count: 1 }], … } }
    * ```
    */
   get(env: WorkerEnv, actor: Actor, input: IssueInput): Promise<ReadResult<IssueView>>;
@@ -1032,7 +994,7 @@ export type ReadIssuesApi = {
    * @returns Done, or `400`, `403`, `404`.
    * @example
    * ```ts
-   * await app.analytics.read.issues.setStatus(env, dev, { project: "mm7k2", issue: "i-41", status: "fixed" }); // { ok: true, value: { done: true } }
+   * await app.analytics.read.issues.setStatus(env, dev, { project: "mm7k2", issue: "41", status: "fixed" }); // { ok: true, value: { done: true } }
    * ```
    */
   setStatus(env: WorkerEnv, actor: Actor, input: IssueStatusInput): Promise<ReadResult<Done>>;
@@ -1161,7 +1123,10 @@ export type ReadPlayersApi = {
  */
 export type ReadApi = {
   /**
-   * Projects and their settings.
+   * The games of the console: the "All games" list with today's card of each, and one game's
+   * settings (collection control, budget, retention, keys, schema) with the hand run of its
+   * scheduled work. The console's project screens and the `project` CLI call it; most of its
+   * methods are admin only.
    *
    * @example
    * ```ts
@@ -1170,7 +1135,8 @@ export type ReadApi = {
    */
   projects: ReadProjectsApi;
   /**
-   * Metrics.
+   * The numbers behind the console's charts: one metric over a range, from the metric tables
+   * only. The console's metric screens, such as the economy screen, call it, every role.
    *
    * @example
    * ```ts
@@ -1179,7 +1145,8 @@ export type ReadApi = {
    */
   metrics: ReadMetricsApi;
   /**
-   * Session health.
+   * How sessions load, run and end, by day, version, phone model, memory or screen. The
+   * phones screen and the health screens of the console call it, every role.
    *
    * @example
    * ```ts
@@ -1188,7 +1155,8 @@ export type ReadApi = {
    */
   sessions: ReadSessionsApi;
   /**
-   * Data quality.
+   * What the server did with the packets: the counts of a range and the quarantine rows. The
+   * data-quality screen of the console calls it; the quarantine rows are for admin and dev.
    *
    * @example
    * ```ts
@@ -1197,16 +1165,18 @@ export type ReadApi = {
    */
   quality: ReadQualityApi;
   /**
-   * Issues.
+   * The errors of a game grouped into issues: the list, one issue with its sample, and the status a
+   * developer sets (fixed, ignored). The issues screens of the console call it.
    *
    * @example
    * ```ts
-   * const issue = await app.analytics.read.issues.get(env, actor, { project: "mm7k2", issue: "i-41" });
+   * const issue = await app.analytics.read.issues.get(env, actor, { project: "mm7k2", issue: "41" });
    * ```
    */
   issues: ReadIssuesApi;
   /**
-   * Records and raw packets.
+   * The raw side of the hot term: a search over warn-and-above records and one whole stored packet.
+   * A developer opens it from an issue or the quality screen; every call is audited with the ids.
    *
    * @example
    * ```ts
@@ -1215,7 +1185,9 @@ export type ReadApi = {
    */
   records: ReadRecordsApi;
   /**
-   * Players.
+   * Unique players over a range for every role, and the support tools for one player by the exact
+   * id: the view (admin, dev), the export and the delete (admin). The console's players screen
+   * and its support tools call it.
    *
    * @example
    * ```ts

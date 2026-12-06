@@ -6,6 +6,7 @@
  * `dropPlayer` come with the read API (stage 6).
  */
 import type { Packet } from "../../protocol";
+import { rowsOf } from "./sql";
 import type { StoredPacket } from "./types";
 
 /**
@@ -191,8 +192,7 @@ export function playerPackets(
  * @returns The packets.
  */
 export function packetsOf(result: D1Result | undefined, player: string): StoredPacket[] {
-  const rows = (result?.results ?? []) as { body: string }[];
-  return rows.map(row => storedOf(row.body, player));
+  return rowsOf<{ body: string }>(result).map(row => storedOf(row.body, player));
 }
 
 /**

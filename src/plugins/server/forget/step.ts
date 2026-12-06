@@ -520,6 +520,24 @@ function isOverAllowance(head: Head, row: ProjectRow, tenth: number): boolean {
 }
 
 /**
+ * The rows a won work batch deleted, and the packets among them.
+ *
+ * @param work - The work batch.
+ * @param results - Its results, in order.
+ * @returns The rows deleted and the packets.
+ */
+function deletedBy(work: Work, results: readonly D1Result[]): { deleted: number; packets: number } {
+  let deleted = 0;
+  let packets = 0;
+  for (const [index, step] of work.statements.entries()) {
+    const changes = results[index]?.meta.changes ?? 0;
+    if (step.kind !== "none") deleted += changes;
+    if (step.kind === "packets") packets += changes;
+  }
+  return { deleted, packets };
+}
+
+/**
  * `forgetStep`: one step of a game's sweep, by the state it reads. Nothing past a day's allowance:
  * `deletes.read` at `limits.forgetRead`, or `deletes.rows` at a tenth of the budget while no request
  * is 7 days old (E); a step by hand passes both and still adds to them. Throws what D1 throws; the
@@ -581,22 +599,4 @@ export async function forgetStep(
     read: read + batchRead,
     ...deletedBy(work, results)
   };
-}
-
-/**
- * The rows a won work batch deleted, and the packets among them.
- *
- * @param work - The work batch.
- * @param results - Its results, in order.
- * @returns The rows deleted and the packets.
- */
-function deletedBy(work: Work, results: readonly D1Result[]): { deleted: number; packets: number } {
-  let deleted = 0;
-  let packets = 0;
-  for (const [index, step] of work.statements.entries()) {
-    const changes = results[index]?.meta.changes ?? 0;
-    if (step.kind !== "none") deleted += changes;
-    if (step.kind === "packets") packets += changes;
-  }
-  return { deleted, packets };
 }

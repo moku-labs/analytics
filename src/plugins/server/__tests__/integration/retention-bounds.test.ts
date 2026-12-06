@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { playerCallIds } from "../../store";
 import { at, bench, project } from "./harness";
-import { breakOn, counted, load, single } from "./rollup-bench";
+import { breakOn, counted, load, single, table } from "./rollup-bench";
 
 const admin = { id: "admin@example.com", role: "admin" as const };
 
@@ -72,6 +72,50 @@ describe("retention: bounds", { timeout: 60_000 }, () => {
     });
     expect(second).toMatchObject({ ok: true, value: { done: true } });
     expect(await oldCounters(test.game)).toBe(0);
+  });
+
+  // Catches a term cut in the wrong format: `funnel_players.week` is an ISO week, and a cut bound
+  // to the month (`"2025-11"`) keeps every week of the boundary year ('W' sorts after '1'). Also a
+  // term delete of a metric or issue table that takes a row inside the term, or none past it.
+  it("retention: the terms of funnel_players, metrics_detail, metric_players and issue_days delete the rows past months and keep the rows inside", async () => {
+    // `months` 13 on 2026-12-05: the first month kept is 2025-11, its first ISO week 2025-W44.
+    const test = await bench();
+    await test.game.batch([
+      ...["2025-W05", "2025-W50"].map(week =>
+        test.game
+          .prepare(
+            "INSERT INTO funnel_players (week, track, step, players, behind, estimated) VALUES (?, 'main', 'intro:start', 1, 1, 0)"
+          )
+          .bind(week)
+      ),
+      ...["2025-10-31", "2025-11-01"].flatMap(day => [
+        test.game
+          .prepare(
+            "INSERT INTO metrics_detail (day, metric, version, platform, country, install_week, k1, k2, count, sum, sessions) VALUES (?, 'sessions.count', '1.0.0', 'android', 'UA', '2025-W40', '', '', 1, 1, 1)"
+          )
+          .bind(day),
+        test.game
+          .prepare(
+            "INSERT INTO metric_players (day, metric, version, platform, k1, k2, players, behind) VALUES (?, 'sessions.count', '1.0.0', 'android', '', '', 1, 1)"
+          )
+          .bind(day),
+        test.game
+          .prepare(
+            "INSERT INTO issue_days (issue, day, version, platform, device, screen, count) VALUES (1, ?, '1.0.0', 'android', 'SM-A266B', 'board', 1)"
+          )
+          .bind(day)
+      ])
+    ]);
+    at("2026-12-05T03:23:00Z");
+    const answer = await test.app.analytics.read.projects.run(test.env, admin, {
+      project,
+      kinds: ["retention"]
+    });
+    expect(answer).toMatchObject({ ok: true, value: { done: true } });
+    expect(await table(test.game, "SELECT week FROM funnel_players")).toEqual([["2025-W50"]]);
+    for (const name of ["metrics_detail", "metric_players", "issue_days"]) {
+      expect(await table(test.game, `SELECT day FROM ${name}`)).toEqual([["2025-11-01"]]);
+    }
   });
 
   // Catches an unbounded audit delete on the shared database.

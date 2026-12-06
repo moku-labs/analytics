@@ -21,7 +21,7 @@ import {
   watched
 } from "../bounds";
 import { stepOf } from "../budget";
-import { addDays, dayOf } from "../calendar";
+import { addDays, dayMs, dayOf } from "../calendar";
 import type {
   IssuesModule,
   OneRun,
@@ -55,9 +55,6 @@ type NightDone = { report: GameReport; marks: NightMarks };
 
 /** The interval of the hourly run, ms: its start moves by one game an hour. */
 const hourMs = 3_600_000;
-
-/** The interval of the daily run, ms: its start moves by one game a day. */
-const dayMs = 86_400_000;
 
 /** The UTC hour from which the hourly run finishes nights. */
 const nightsFromHour = 4;
@@ -115,6 +112,18 @@ function stopping(database: D1Database, spent: Spent): D1Database {
     }
     if (!left(spent, countReserve)) throw new Stopped(stopNote(spent));
   });
+}
+
+/**
+ * The calls a count on the `stopping` database may still make: each one keeps `countReserve`
+ * behind it, as the gate does, and none is left once the wall time is up. The players per cell
+ * plan no more chunks than this, so a budget stop never falls between their chunks.
+ *
+ * @param spent - What the invocation has spent.
+ * @returns The calls left, read when asked.
+ */
+function callsLeftOf(spent: Spent): () => number {
+  return () => (left(spent, countReserve) ? spent.limit - spent.calls - countReserve + 1 : 0);
 }
 
 /**
@@ -236,13 +245,18 @@ async function countOf(
   once: boolean
 ): Promise<{ rows: number; note: string; marks?: NightMarks }> {
   try {
+    // Count the night on the stopping database, then write its budget day.
     const found = await run.modules.projects.lookup(run.env, project);
     if (!found) return { rows: 0, note: "unknown" };
     const database = stopping(run.modules.projects.db(project).prepare(run.env), run.spent);
-    const night = await dailyRun(database, found.row.limits, run.now, undefined, once);
+    const options = { once, calls: callsLeftOf(run.spent) };
+    const night = await dailyRun(database, found.row.limits, run.now, undefined, options);
     await writeBudgetDay(run, project, night, found.row.budget);
-    if (isMarked(night.marks.night, night.day))
+
+    // Write the `night` marker unless it holds D already.
+    if (isMarked(night.marks.night, night.day)) {
       return { rows: night.rows, note: "", marks: night.marks };
+    }
     const note = await writeMark(run, project, "night", night.day);
     const marks = note === "" ? { ...night.marks, night: night.day } : night.marks;
     return { rows: night.rows, note, marks };
@@ -294,18 +308,25 @@ async function nightOf(
   project: string,
   input: { once: boolean; known?: NightMarks }
 ): Promise<NightDone> {
+  // Count, or skip when the markers already read hold D.
   const day = addDays(dayOf(run.now), -1);
   const skipCount = input.once && input.known !== undefined && isMarked(input.known.night, day);
   const count = skipCount
     ? { rows: 0, note: "", marks: input.known }
     : await countOf(run, project, input.once);
   const marks = count.marks ?? input.known ?? { night: unmarked, retention: unmarked };
-  if (count.note === "unknown")
+  if (count.note === "unknown") {
     return { report: { project, packets: 0, rows: 0, note: "unknown" }, marks };
-  if (input.once && isMarked(marks.retention, day)) {
+  }
+
+  // Retain, unless asked to skip a retention already marked at D.
+  const isRetentionDone = input.once && isMarked(marks.retention, day);
+  if (isRetentionDone) {
     return { report: { project, packets: 0, rows: count.rows, note: count.note }, marks };
   }
   const kept = await retentionOf(run, project, day);
+
+  // Assemble the entry: the count's rows and note with retention's.
   const note = joined(count.note, kept.note);
   const report = { project, packets: kept.packets, rows: count.rows + kept.rows, note };
   return { report, marks: kept.marked ? { ...marks, retention: day } : marks };
@@ -323,6 +344,9 @@ function isOpen(marks: NightMarks, now: number): boolean {
   return !isMarked(marks.night, day) || !isMarked(marks.retention, day);
 }
 
+/** A game whose night is open, with its markers and its entry of the report. */
+type OpenNight = { project: string; marks: NightMarks; report: GameReport };
+
 /**
  * From 04:00 UTC, with calls left after every game's hourly work, the hourly run finishes the
  * nights of the games whose markers are older than yesterday, in the run's order. Each night's
@@ -332,10 +356,7 @@ function isOpen(marks: NightMarks, now: number): boolean {
  * @param open - The games with an open night, their markers and their entry.
  * @returns Resolves when done or out of calls.
  */
-async function finishNights(
-  run: Run,
-  open: { project: string; marks: NightMarks; report: GameReport }[]
-): Promise<void> {
+async function finishNights(run: Run, open: OpenNight[]): Promise<void> {
   const day = addDays(dayOf(run.now), -1);
   for (const game of open) {
     const need = isMarked(game.marks.night, day) ? retentionCalls + 1 : nightCalls;
@@ -348,6 +369,26 @@ async function finishNights(
 }
 
 /**
+ * The calls an hourly run keeps from a game's resolve for a night it will finish (`nightReserve`):
+ * `nightCalls` from 04:00 UTC while a night is open, one found so far or the game's own; else 0.
+ *
+ * @param open - The games found with an open night so far; it grows while the run goes.
+ * @param late - The run is at or past 04:00 UTC.
+ * @param run - The invocation.
+ * @returns The reserve of a game, from the markers its batch read.
+ */
+function nightReserve(
+  open: readonly OpenNight[],
+  late: boolean,
+  run: Run
+): (marks: NightMarks) => number {
+  return marks => {
+    const anyOpen = open.length > 0 || isOpen(marks, run.now);
+    return late && anyOpen ? nightCalls : 0;
+  };
+}
+
+/**
  * The scheduled hourly run: every game from the hour's rotating start while `hourlyCalls` are
  * left, then the open nights from 04:00 UTC.
  *
@@ -356,14 +397,14 @@ async function finishNights(
  * @returns The report.
  */
 async function hourlyAll(run: Run, games: string[]): Promise<RunReport> {
+  // Order the games from the hour's start; from 04:00 UTC the run also finishes nights.
   const order = rotated(games, run.now, hourMs);
   const late = new Date(run.now).getUTCHours() >= nightsFromHour;
   const reports: GameReport[] = [];
-  const open: { project: string; marks: NightMarks; report: GameReport }[] = [];
-  const reserve = (marks: NightMarks) => {
-    const anyOpen = open.length > 0 || isOpen(marks, run.now);
-    return late && anyOpen ? nightCalls : 0;
-  };
+  const open: OpenNight[] = [];
+  const reserve = nightReserve(open, late, run);
+
+  // Run each game's hourly work while calls last, and note the games whose night is open.
   for (const [index, project] of order.entries()) {
     if (!left(run.spent, hourlyCalls)) break;
     const toStart = order.length - index - 1;
@@ -371,6 +412,8 @@ async function hourlyAll(run: Run, games: string[]): Promise<RunReport> {
     reports.push(report);
     if (done && isOpen(done.marks, run.now)) open.push({ project, marks: done.marks, report });
   }
+
+  // Finish the open nights from 04:00 UTC.
   if (late) await finishNights(run, open);
   return { kind: "hourly", games: reports, left: order.length - reports.length };
 }
@@ -383,6 +426,7 @@ async function hourlyAll(run: Run, games: string[]): Promise<RunReport> {
  * @returns The report.
  */
 async function dailyAll(run: Run, games: string[]): Promise<RunReport> {
+  // The start moves by one game a day.
   const order = rotated(games, run.now, dayMs);
   const reports: GameReport[] = [];
   for (const project of order) {
@@ -405,6 +449,7 @@ async function dailyAll(run: Run, games: string[]): Promise<RunReport> {
  * @returns The rollup API; `hourlyOne` and `nightOne` take bindings the caller counted into `spent`.
  */
 export function createRollupApi(ctx: ServerContext, modules: Modules) {
+  // The invocations: a scheduled one counts its own calls, a one-game run uses the caller's.
   const games = () => Object.keys(ctx.config.projects);
   const invocation = (env: WorkerEnv): Run => {
     const spent: Spent = { started: Date.now(), calls: 0, limit: ctx.config.subrequests };
@@ -417,10 +462,14 @@ export function createRollupApi(ctx: ServerContext, modules: Modules) {
     spent,
     now: Date.now()
   });
+
+  // The scheduled runs over every configured game.
   const api: RollupApi = {
     hourly: async env => hourlyAll(invocation(env), games()),
     daily: async env => dailyAll(invocation(env), games())
   };
+
+  // The one-game runs of `projects.run`.
   const hourlyOne = async (env: WorkerEnv, project: string, spent: Spent): Promise<OneRun> => {
     if (!left(spent, hourlyCalls)) return { done: false, rows: 0, note: stopNote(spent) };
     const run = one(env, spent);

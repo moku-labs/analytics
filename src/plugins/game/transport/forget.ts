@@ -14,22 +14,8 @@ import type { GuardApi } from "../modules";
 import { doubledPause } from "../pause";
 import { endRequest, holdRequest, isExpired } from "../request";
 import type { ForgetRequest, ForgottenEvent, Scope } from "../types";
-import { forgetUrl, post, type Reply } from "../wire";
+import { forgetUrl, isRefusedStatus, post, type Reply } from "../wire";
 import { readForgetAnswer } from "./send";
-
-/**
- * Whether the server refuses a forget request by its status: a bad body, a bad signature or one too
- * large. The request ends, it is not sent again.
- *
- * @param status - The HTTP status.
- * @returns Whether the status is a refusal.
- * @example
- * isRefusedStatus(413); // true
- * isRefusedStatus(429); // false
- */
-function isRefusedStatus(status: number): boolean {
-  return status === 400 || status === 401 || status === 413;
-}
 
 /**
  * The sender of the forget request.
@@ -121,20 +107,27 @@ export function createForgetSender(
   };
 
   const send: ForgetSender["send"] = () => {
+    // Refuse without a request, a started plugin or a live fuse.
     const request = state.forget.forget;
-    if (request === undefined || !state.core.started || blown(state)) return false;
+    const isIdle = request === undefined || !state.core.started || blown(state);
+    if (isIdle) return false;
+
+    // A dev page: one line, no id; the request is never sent from there.
     if (deps.devLog()) {
-      // One line, no id; the request is never sent from a dev page.
       scope.log?.info("analytics:forget", { v: 1 });
       end({ taken: false, reason: "dev" });
       return false;
     }
+
+    // The network, the expiry, the pause and the quiet time.
     if (!state.transport.network.open) return false;
     if (isExpired(request, seams.now())) {
       end({ taken: false, reason: "expired" });
       return false;
     }
     if (isHeld(request)) return false;
+
+    // Send the request signed with the project key.
     const body = JSON.stringify({ v: 1, player: request.id });
     const url = forgetUrl(config.endpoint, config.project, sign(config.key, body));
     state.transport.sending = true;

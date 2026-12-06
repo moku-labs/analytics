@@ -73,6 +73,18 @@ export async function uniqueRowsOf(database: D1Database, query: UniqueQuery): Pr
 }
 
 /**
+ * Whether a grouped `platform` column holds one of the platforms of contract 01.
+ *
+ * @param value - The column as the query returns it.
+ * @returns `true` for `"android"`, `"ios"` and `"web"`.
+ * @example
+ * isPlatform("ios"); // true
+ */
+function isPlatform(value: string): value is PlayerRow["platform"] {
+  return value === "android" || value === "ios" || value === "web";
+}
+
+/**
  * One row of the `players.unique` answer: the players of a group, or `null` with `"few"` for a
  * group of fewer than 5, with the group's `platform` or `country` when the query groups by one.
  *
@@ -86,7 +98,7 @@ function uniqueRowOf(found: UniqueGroup, by: UniqueQuery["by"]): UniqueAnswer["r
     players: few ? none : found.players,
     playersWhy: few ? ("few" as const) : none
   };
-  if (by === "platform") return { platform: found.g as PlayerRow["platform"], ...value };
+  if (by === "platform" && isPlatform(found.g)) return { platform: found.g, ...value };
   if (by === "country") return { country: found.g, ...value };
   return value;
 }

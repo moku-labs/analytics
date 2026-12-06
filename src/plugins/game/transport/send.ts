@@ -5,7 +5,7 @@
  */
 import type { Control, SignedTime } from "../../../protocol";
 import { isObject } from "../store";
-import { isSignedTime } from "../wire";
+import { isRefusedStatus, isSignedTime } from "../wire";
 
 /**
  * What the transport does with a packet after an answer: `accepted` (drop it, store `control`,
@@ -13,6 +13,13 @@ import { isSignedTime } from "../wire";
  * (`429`: keep it and obey `quietHours`), `retry` (keep it and stop until the next start).
  */
 export type SendOutcome = "accepted" | "lost" | "missing" | "quiet" | "retry";
+
+/** The outcome of the statuses that each have one of their own; the refused ones are `lost`. */
+const outcomeByStatus: Readonly<Record<number, SendOutcome>> = {
+  200: "accepted",
+  404: "missing",
+  429: "quiet"
+};
 
 /**
  * The outcome of a status code: `200` accepted; `400`, `401`, `413` lost; `404` missing; `429`
@@ -24,10 +31,8 @@ export type SendOutcome = "accepted" | "lost" | "missing" | "quiet" | "retry";
  * outcomeOf(413); // "lost"
  */
 export function outcomeOf(status: number): SendOutcome {
-  if (status === 200) return "accepted";
-  if (status === 400 || status === 401 || status === 413) return "lost";
-  if (status === 404) return "missing";
-  return status === 429 ? "quiet" : "retry";
+  if (isRefusedStatus(status)) return "lost";
+  return outcomeByStatus[status] ?? "retry";
 }
 
 /**
@@ -36,7 +41,7 @@ export function outcomeOf(status: number): SendOutcome {
  * @param list - The value.
  * @returns Whether it is one.
  */
-function strings(list: unknown): boolean {
+function isStringList(list: unknown): boolean {
   return Array.isArray(list) && list.every(item => typeof item === "string");
 }
 
@@ -53,8 +58,8 @@ export function isControl(value: unknown): value is Control {
     typeof value.sample === "number" &&
     Number.isInteger(value.sample) &&
     value.sample >= 1 &&
-    (value.only === null || strings(value.only)) &&
-    strings(value.off) &&
+    (value.only === null || isStringList(value.only)) &&
+    isStringList(value.off) &&
     typeof value.quietHours === "number" &&
     Number.isFinite(value.quietHours) &&
     value.quietHours >= 0
@@ -70,9 +75,8 @@ export function isControl(value: unknown): value is Control {
 export function readAnswer(text: string): { control: Control; time?: SignedTime } | undefined {
   try {
     const answer: unknown = JSON.parse(text);
-    if (!isObject(answer) || typeof answer.status !== "string" || !isControl(answer.control)) {
-      return undefined;
-    }
+    const hasStatus = isObject(answer) && typeof answer.status === "string";
+    if (!hasStatus || !isControl(answer.control)) return undefined;
     return isSignedTime(answer.time)
       ? { control: answer.control, time: answer.time }
       : { control: answer.control };

@@ -64,6 +64,12 @@ const hotDays = 30;
 /** Months a project's totals stay in the database. */
 const retentionMonths = 13;
 
+/** Bytes of randomness in a project id (the text is longer: base64url). */
+const projectIdChars = 6;
+
+/** Bytes of randomness in the project key and in the build key. */
+const keyChars = 32;
+
 /** One step of `createProject`: what it is, for the failure message, and its work (`""` when done). */
 type Step = { what: string; run: () => Promise<string> };
 
@@ -133,6 +139,65 @@ function sqlText(value: string): string {
 }
 
 /**
+ * Whether a parsed value is a plain object, not a list and not `null`.
+ *
+ * @param value - The parsed value.
+ * @returns True for an object with keys.
+ */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Whether a parsed value is a list of texts.
+ *
+ * @param value - The parsed value.
+ * @returns True for an array of strings.
+ */
+function isTextList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(item => typeof item === "string");
+}
+
+/**
+ * Whether a parsed value is a registry entry, with every field the commands read.
+ *
+ * @param value - The parsed value.
+ * @returns True for an entry.
+ */
+function isEntry(value: unknown): value is RegistryEntry {
+  if (!isRecord(value) || !isRecord(value.d1)) return false;
+  const named = typeof value.project === "string" && typeof value.name === "string";
+  const d1Named = typeof value.d1.name === "string" && typeof value.d1.binding === "string";
+  return named && typeof value.database === "string" && d1Named && isTextList(value.stages);
+}
+
+/**
+ * Whether a parsed value is the public time key of each stage.
+ *
+ * @param value - The parsed value.
+ * @returns True for an object of texts.
+ */
+function isTimeKeys(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every(key => typeof key === "string");
+}
+
+/**
+ * The registry a parsed file holds. A missing `projects` or `timeKeys` is an empty one; a field of
+ * the wrong shape makes the whole file no registry.
+ *
+ * @param parsed - The parsed file.
+ * @returns The registry, or `undefined` when the file is not one.
+ */
+function registryOf(parsed: unknown): Registry | undefined {
+  if (!isRecord(parsed)) return undefined;
+  const projects = parsed.projects === undefined ? [] : parsed.projects;
+  const timeKeys = parsed.timeKeys === undefined ? {} : parsed.timeKeys;
+  if (!Array.isArray(projects) || !projects.every(entry => isEntry(entry))) return undefined;
+  if (!isTimeKeys(timeKeys)) return undefined;
+  return { projects, timeKeys };
+}
+
+/**
  * The registry file, or an empty registry when there is none yet.
  *
  * @param io - The seam.
@@ -146,12 +211,13 @@ async function readRegistry(io: CliIo, path: string): Promise<Registry | string>
   } catch {
     return { projects: [], timeKeys: {} };
   }
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(text) as Partial<Registry>;
-    return { projects: parsed.projects ?? [], timeKeys: parsed.timeKeys ?? {} };
+    parsed = JSON.parse(text);
   } catch {
     return `${path} is not JSON`;
   }
+  return registryOf(parsed) ?? `${path} is not a registry`;
 }
 
 /**
@@ -178,8 +244,10 @@ async function databaseRoom(io: CliIo): Promise<string | undefined> {
  * @returns The entry, with no stage yet.
  */
 function newEntry(name: string, registry: Registry): RegistryEntry {
-  let project = randomText(6);
-  while (registry.projects.some(entry => entry.project === project)) project = randomText(6);
+  let project = randomText(projectIdChars);
+  while (registry.projects.some(entry => entry.project === project)) {
+    project = randomText(projectIdChars);
+  }
   const database = name.replaceAll(/-(\w)/g, (_, letter: string) => letter.toUpperCase());
   const binding = `DB_${name.toUpperCase().replaceAll("-", "_")}`;
   return { project, name, database, d1: { name, binding }, stages: [] };
@@ -215,13 +283,13 @@ async function makeValues(
   place: string
 ): Promise<Made> {
   const entry = registry.projects.find(known => known.name === input.name);
-  const buildKey = randomText(32);
+  const buildKey = randomText(keyChars);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(buildKey));
   const known = registry.timeKeys[place];
   const pair = known ? { timeKey: known, privateTimeKey: undefined } : await timePair();
   return {
     entry: entry ?? newEntry(input.name, registry),
-    key: randomText(32),
+    key: randomText(keyChars),
     buildKey,
     buildKeyHash: base64Url(new Uint8Array(digest)),
     ...pair
@@ -596,9 +664,12 @@ export async function deleteProject(
   input: DeleteProjectInput,
   io: CliIo
 ): Promise<CliResult<{ name: string; stage: string }>> {
+  // Refuse without the name confirmed, before anything is read.
   if (input.confirm !== input.name) {
     return { ok: false, error: `confirm must equal "${input.name}"; nothing was deleted` };
   }
+
+  // Find the project in the registry for the stage; delete only what the registry knows.
   const place = input.local === true ? "local" : input.stage;
   const registry = await readRegistry(io, input.registry);
   if (typeof registry === "string") return { ok: false, error: registry };
@@ -607,6 +678,7 @@ export async function deleteProject(
   );
   if (!entry) return { ok: false, error: `${input.name} is not in ${place}` };
 
+  // Run the deletes in order, the registry last, then say what went.
   const failed = await runSteps(deleteSteps(io, input, registry, entry));
   if (failed !== undefined) return { ok: false, error: failed };
   io.print(`deleted ${input.name} from ${place}`);
@@ -642,6 +714,7 @@ export async function registerSchema(
   input: RegisterSchemaInput,
   io: CliIo
 ): Promise<CliResult<{ version: string }>> {
+  // Refuse a project the registry does not have for the stage.
   const place = input.local === true ? "local" : input.stage;
   const registry = await readRegistry(io, input.registry);
   if (typeof registry === "string") return { ok: false, error: registry };
@@ -650,6 +723,7 @@ export async function registerSchema(
   );
   if (!known) return { ok: false, error: `${input.project} is not in ${place}` };
 
+  // Refuse a schema with problems, and list them.
   const problems = schemaProblems(input.schema);
   if (problems.length > 0) {
     return {
@@ -657,6 +731,8 @@ export async function registerSchema(
       error: `the schema has ${problems.length} problem(s): ${problems.join("; ")}`
     };
   }
+
+  // Store the version on the stage's shared database, then say so.
   const sql = schemaRowSql(input.project, input.schema);
   const failed = await runSteps([sharedStep(io, "store the schema", input, sql)]);
   if (failed !== undefined) return { ok: false, error: failed };

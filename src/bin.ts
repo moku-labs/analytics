@@ -101,15 +101,16 @@ function flagsOf(argv: readonly string[]): Map<string, string> {
 /**
  * The bin's file, network, command and environment access on Node or Bun.
  *
+ * @param launcher - The program every command runs through; `bunx`, so the console repository's
+ * own Wrangler is the one used. A test names another program.
  * @returns The seam.
  * @example
  * const io = nodeIo();
  * await io.write("analytics.projects.json", "{}");
  */
-export function nodeIo(): BinIo {
+export function nodeIo(launcher = "bunx"): BinIo {
   return {
-    // Wrangler runs through `bunx`, so the console repository's own version is the one used.
-    run: (command, args, input) => runCommand("bunx", [command, ...args], input),
+    run: (command, args, input) => runCommand(launcher, [command, ...args], input),
     write: (file, text) => writeFile(file, text, "utf8"),
     load: file => import(pathToFileURL(path.resolve(file)).href),
     read: file => readFile(file, "utf8"),
@@ -123,7 +124,7 @@ export function nodeIo(): BinIo {
       return { status: answer.status };
     },
     // The bin runs outside a plugin, so there is no `ctx.env`: the seam reads the process directly.
-    env: name => process.env[name]
+    env: name => process.env[name] // @env-allow
   };
 }
 
@@ -194,6 +195,19 @@ async function upload(flags: Map<string, string>, ui: BrandConsole, io: BinIo): 
   return 0;
 }
 
+/** One command of the bin: its flags, the console and the seam in, its exit code out. */
+type Handler = (flags: Map<string, string>, ui: BrandConsole, io: BinIo) => Promise<number>;
+
+/** The commands of the bin, by the words that name them: `command sub`, or `command` alone. */
+const handlers = new Map<string, Handler>([
+  ["fields", fields],
+  ["sourcemaps upload", upload],
+  ["project create", projectCreate],
+  ["project list", projectList],
+  ["project delete", projectDelete],
+  ["schema register", schemaRegister]
+]);
+
 /**
  * Runs one command line of the bin and resolves its exit code. A failure is printed through the
  * branded console; nothing throws out of it.
@@ -210,21 +224,21 @@ export async function main(
   ui: BrandConsole = createBrandConsole(),
   io: BinIo = nodeIo()
 ): Promise<number> {
-  const [command, sub] = argv;
-  const flags = flagsOf(argv);
+  // Find the command by its two words, or by its first when it has no subcommand (`fields`).
+  const [command = "", sub = ""] = argv;
+  const handler = handlers.get(`${command} ${sub}`) ?? handlers.get(command);
+  if (!handler) {
+    ui.error(`moku-analytics: unknown command. ${usage}`);
+    return 1;
+  }
+
+  // Run it; a throw is printed, never rethrown.
   try {
-    if (command === "fields") return await fields(flags, ui, io);
-    if (command === "sourcemaps" && sub === "upload") return await upload(flags, ui, io);
-    if (command === "project" && sub === "create") return await projectCreate(flags, ui, io);
-    if (command === "project" && sub === "list") return await projectList(flags, ui, io);
-    if (command === "project" && sub === "delete") return await projectDelete(flags, ui, io);
-    if (command === "schema" && sub === "register") return await schemaRegister(flags, ui, io);
+    return await handler(flagsOf(argv), ui, io);
   } catch (error) {
     ui.error(`moku-analytics: ${error instanceof Error ? error.message : "failed"}`);
     return 1;
   }
-  ui.error(`moku-analytics: unknown command. ${usage}`);
-  return 1;
 }
 
 if (import.meta.main) process.exitCode = await main(process.argv.slice(2));

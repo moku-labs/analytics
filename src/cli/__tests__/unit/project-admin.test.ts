@@ -269,6 +269,37 @@ describe("deleteProject", () => {
 const register = { project: "mm7k2", stage: "staging", registry: path, shared: "console" };
 const good = defineSchema({ version: "1-0-0", offers: ["starter"] });
 
+describe("a registry file of the wrong shape", () => {
+  const entry = entryOf(["staging"]);
+  const shapes = [
+    `{"projects":"x"}`,
+    `{"projects":[null]}`,
+    `{"projects":[{"project":"mm7k2","name":"memory-missing","stages":"staging"}]}`,
+    `{"projects":[{"project":1,"name":"memory-missing","database":"d","d1":{"name":"n"},"stages":[]}]}`,
+    JSON.stringify({ projects: [{ ...entry, d1: undefined }] }),
+    JSON.stringify({ projects: [entry], timeKeys: [] }),
+    JSON.stringify({ projects: [entry], timeKeys: { staging: 1 } }),
+    "[]",
+    "null"
+  ];
+
+  // Catches a registry like {"projects":"x"} passing the read: listing, deleting and registering
+  // would throw a TypeError out of the helper, and a bad entry would reach a `d1 delete`.
+  it("is refused by list, delete and register, which run no command and write nothing", async () => {
+    for (const shape of shapes) {
+      const { io, calls, written } = fakeIo({ [path]: shape });
+      const refusal = { ok: false, error: `${path} is not a registry` };
+      expect(await listProjects({ registry: path }, io), shape).toEqual(refusal);
+      expect(await deleteProject({ ...remove, confirm: "memory-missing" }, io), shape).toEqual(
+        refusal
+      );
+      expect(await registerSchema({ ...register, schema: good }, io), shape).toEqual(refusal);
+      expect(calls, shape).toEqual([]);
+      expect(written.get(path), shape).toBe(shape);
+    }
+  });
+});
+
 describe("registerSchema", () => {
   // Catches a schema stored under a project the registry has not made for the stage: the row would
   // sit in a shared database that no game of this stage reads.

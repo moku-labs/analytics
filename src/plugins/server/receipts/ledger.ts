@@ -135,6 +135,8 @@ export async function record(
 ): Promise<"valid" | "duplicate"> {
   const raw = database.prepare(env);
   const key = hashOf(purchase.purchase);
+
+  // Upsert the purchase and count its verdict in one batch.
   const [upsert] = await raw.batch([
     raw
       .prepare(
@@ -147,6 +149,8 @@ export async function record(
       )
       .bind(today, key)
   ]);
+
+  // The upsert's `seen` says whether the purchase is new.
   const [row] = rowsOf<{ seen: number }>(upsert);
   return row?.seen === 1 ? "valid" : "duplicate";
 }

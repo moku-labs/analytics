@@ -51,7 +51,10 @@ export function writeQueue(scope: Scope, queue: readonly QueuedPacket[]): void {
  * @param today - Today, `YYYY-MM-DD`.
  * @returns The queue that is kept and how many packets were dropped.
  * @example
- * trimQueue([], defaultTransport, "2026-12-05"); // { queue: [], dropped: 0 }
+ * const old = { day: "2026-11-20", body: "{}" };
+ * const fresh = { day: "2026-12-04", body: "{}" };
+ * trimQueue([old, fresh], { ...defaultTransport, queueDays: 7 }, "2026-12-05");
+ * // { queue: [fresh], dropped: 1 }: the packet of 15 days ago is past queueDays
  */
 export function trimQueue(
   queue: readonly QueuedPacket[],

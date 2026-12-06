@@ -266,6 +266,21 @@ describe("bin: schema register", () => {
     expect(bare.ran.length + broken.ran.length).toBe(0);
   });
 
+  // Catches a default export that is not a schema (a string, a null, an object with no version)
+  // taken as one: it would reach registerSchema, and the bin would store a row for it.
+  it("a default export that is not a schema exits 1, says so and stores nothing", async () => {
+    // `null` as a module a JSON file would give, so no `null` literal is written.
+    const nothing: unknown = JSON.parse("null");
+    for (const loaded of [{ default: "x" }, { default: nothing }, { default: { version: 1 } }]) {
+      const run = setup({ loaded });
+      expect(await main(line, run.ui, run.io), JSON.stringify(loaded)).toBe(1);
+      expect(run.errors.join("\n")).toContain(
+        "game.schema.mjs has no default export that is a schema"
+      );
+      expect(run.ran).toEqual([]);
+    }
+  });
+
   // Catches a schema with problems stored: the refusal comes from registerSchema and the bin only
   // prints it.
   it("a schema with problems is refused with its problems and stores nothing", async () => {
@@ -358,11 +373,12 @@ describe("bin: a missing or malformed flag runs nothing", () => {
 
 describe("bin: the real seam", () => {
   // Catches a seam that writes the registry to the wrong place, imports another file than the one
-  // named, or does not hand the command to Wrangler through bunx.
+  // named, or does not hand the command and its arguments to the launcher and return its output.
+  // The launcher is this process's own executable, so the test needs no `bunx` on the PATH.
   it("writes a file, imports a module's default export and runs a command", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "moku-bin-project-"));
     try {
-      const io = nodeIo();
+      const io = nodeIo(process.execPath);
       const file = path.join(root, "registry.json");
       await io.write(file, "{}");
       expect(readFileSync(file, "utf8")).toBe("{}");
@@ -371,9 +387,12 @@ describe("bin: the real seam", () => {
       writeFileSync(module, "export default { version: '1-0-0' };");
       expect(await io.load(module)).toMatchObject({ default: { version: "1-0-0" } });
 
-      const version = await io.run("--version", []);
-      expect(version.code).toBe(0);
-      expect(version.stdout).toMatch(/^\d+\.\d+\.\d+/);
+      const printed = await io.run("-e", [
+        "process.stdout.write(process.argv.slice(1).join())",
+        "a",
+        "b"
+      ]);
+      expect(printed).toEqual({ code: 0, stdout: "a,b" });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

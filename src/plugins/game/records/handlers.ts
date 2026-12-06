@@ -6,7 +6,8 @@
  */
 import type { Kit } from "../kit";
 import type { GameHooks, Scope } from "../types";
-import { playerOf, valueAt } from "./consent";
+import type { PlayerReader } from "./consent";
+import { valueAt } from "./consent";
 
 /**
  * The watcher of the save paths.
@@ -32,9 +33,10 @@ type Watched = { key: string; path: readonly string[] };
  *
  * @param scope - The module scope.
  * @param kit - The modules.
+ * @param readPlayer - The reader of the committed player.
  * @returns The watcher.
  */
-export function createWatcher(scope: Scope, kit: Kit): Watcher {
+export function createWatcher(scope: Scope, kit: Kit, readPlayer: PlayerReader): Watcher {
   const { state, config } = scope;
   const currencies = Object.entries(config.schema.economy ?? {});
   const tracks = Object.entries(config.schema.progress ?? {}).flatMap(([track, entry]) =>
@@ -65,7 +67,7 @@ export function createWatcher(scope: Scope, kit: Kit): Watcher {
   };
 
   const sync: Watcher["sync"] = () => {
-    takeBaseline(playerOf(scope));
+    takeBaseline(readPlayer());
   };
 
   const economy = (player: unknown, where: string) => {
@@ -87,7 +89,7 @@ export function createWatcher(scope: Scope, kit: Kit): Watcher {
     }
   };
 
-  const edge: Watcher["edge"] = (event, player = playerOf(scope)) => {
+  const edge: Watcher["edge"] = (event, player = readPlayer()) => {
     // Collecting is off: the values only become the baseline.
     if (!state.core.on) {
       takeBaseline(player);

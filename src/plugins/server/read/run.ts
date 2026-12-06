@@ -14,6 +14,9 @@ import type { RunAnswer, RunInput, RunKind } from "./types";
 /** Calls a hand run holds from the start: the guard's lookup and the audit row after the run. */
 const heldCalls = 2;
 
+/** The kind named when the input holds none; the input check lets at least one through, so this never shows. */
+const lastKindFallback: RunKind = "hourly";
+
 /**
  * Repeats one part while it is not done and its calls are left.
  *
@@ -78,12 +81,15 @@ function budgetNote(note: string): Pick<RunAnswer, "note"> {
  * @param runs - The one-game runs.
  * @returns The query; the guard wraps it with the role, the input check and the audit row.
  * @example
- * run: guarded(ctx, modules, "projects.run", isRunInput, runQuery(ctx, modules.runs), answer => ({ done: answer.done }));
+ * await runQuery(ctx, runs)({ project: "mm7k2", kinds: ["hourly"] }, scope); // { ok: true, value: { done: true, kind: "hourly", calls: 9, rows: 340 } }
  */
 export function runQuery(ctx: ServerContext, runs: RunsModule): Query<RunInput, RunAnswer> {
   return async (input, scope) => {
+    // Spend a budget of the request's own: its calls (two held) and its 20 s.
     const spent: Spent = { started: Date.now(), calls: heldCalls, limit: ctx.config.subrequests };
     const env = counted(spent, scope.env);
+
+    // Run the kinds in order until one is not done; the answer names that kind and why it stopped.
     let rows = 0;
     for (const kind of input.kinds) {
       const done = await kindOf(runs, kind, env, { project: input.project, spent });
@@ -92,7 +98,9 @@ export function runQuery(ctx: ServerContext, runs: RunsModule): Query<RunInput, 
         return ok({ done: false, kind, calls: spent.calls, rows, ...budgetNote(done.note) });
       }
     }
-    const kind = input.kinds.at(-1) ?? "hourly";
+
+    // Answer for the last kind, the one that finished the run.
+    const kind = input.kinds.at(-1) ?? lastKindFallback;
     return ok({ done: true, kind, calls: spent.calls, rows });
   };
 }

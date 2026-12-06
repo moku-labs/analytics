@@ -54,7 +54,8 @@ export function createForgetApi(scope: Scope, deps: ForgetDeps): ForgetApi {
 
     // Refuse: one request is pending. Before the start the stored request is the only place that
     // can say so.
-    if ((state.core.started ? state.forget.forget : readRequest(scope)) !== undefined) {
+    const isPending = (state.core.started ? state.forget.forget : readRequest(scope)) !== undefined;
+    if (isPending) {
       emitForgotten(scope, { taken: false, reason: "pending" });
       return;
     }

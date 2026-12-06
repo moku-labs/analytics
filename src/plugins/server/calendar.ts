@@ -3,7 +3,13 @@
  * from the server clock. Pure functions; text in, text out.
  */
 
-const dayMs = 86_400_000;
+/**
+ * Milliseconds of one UTC day: the step of the calendar and of the runs that rotate once a day.
+ *
+ * @example
+ * const before = now - row.retention.auditDays * dayMs; // the audit rows older than auditDays
+ */
+export const dayMs = 86_400_000;
 
 /**
  * The UTC day of a moment.

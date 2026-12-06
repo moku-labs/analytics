@@ -48,6 +48,7 @@ export const analyticsPlugin = createPlugin("analytics", {
   depends: [flowPlugin, lifecyclePlugin, modelPlugin, timePlugin],
   config: defaultConfig,
   createState,
+  // `register` is typed because the plugin depends on plugins that declare events and declares its own (house-style §1).
   events: (register: RegisterFunction) => ({
     "analytics:time": register<TimeEvent>("A verified time sample or a change of the time source."),
     "analytics:receipt": register<ReceiptEvent>("The server's verdict on a store purchase."),
