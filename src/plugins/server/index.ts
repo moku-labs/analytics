@@ -9,7 +9,7 @@ import { createApi } from "./api-root";
 import { createState } from "./state";
 import type { Config } from "./types";
 
-const defaultConfig: Config = { shared: "", projects: {} };
+const defaultConfig: Config = { shared: "", bucket: "", rateLimit: "", projects: {} };
 
 /**
  * The analytics plugin for a worker app on `@moku-labs/worker`.

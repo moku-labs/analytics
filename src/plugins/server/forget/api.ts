@@ -9,6 +9,9 @@ import type { ForgetApi, ProjectsModule, ServerContext } from "../types";
 import { forgetLayers, notTaken, takeRequest } from "./accept";
 import { createForgetRun } from "./run";
 
+/** D1 calls an accepted request makes past the project lookup: the layer's read, batch, counter. */
+const acceptCalls = 3;
+
 /**
  * The answer to a request that failed: one warning without the id, and "not taken".
  *
@@ -38,11 +41,6 @@ function failed(
  * @param ctx - The plugin context.
  * @param projects - The projects module.
  * @returns The forget API.
- * @example
- * ```ts
- * const forget = createForgetApi(ctx, projects);
- * const response = await forget.accept(env, exec, request); // 200 { "taken": true }
- * ```
  */
 export function createForgetApi(ctx: ServerContext, projects: ProjectsModule): ForgetApi {
   const run = createForgetRun(ctx, projects);
@@ -51,13 +49,15 @@ export function createForgetApi(ctx: ServerContext, projects: ProjectsModule): F
       if (ctx.config.shared === "") return notConfigured(ctx);
       const project = projectOf(new URL(request.url), "forget");
       try {
+        // Refuse a request that fails a layer.
         const cachedBefore = projects.cached(project) !== undefined;
         const passed = await forgetLayers(ctx, projects, env, request, project);
         if ("refused" in passed) return passed.refused;
+
+        // Take it, and start a run when it began a deletion.
         const taken = await takeRequest(projects, env, passed);
-        // The calls this invocation made: the project lookup on a miss, the layer's read, the
-        // batch and the counter.
-        const made = (cachedBefore ? 0 : 1) + 3;
+        const lookupCalls = cachedBefore ? 0 : 1;
+        const made = lookupCalls + acceptCalls;
         if (taken.started) exec.waitUntil(run(env, project, made));
         return taken.answer;
       } catch (error) {

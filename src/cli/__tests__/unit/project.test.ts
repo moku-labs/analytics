@@ -120,6 +120,20 @@ describe("project:create", () => {
     expect(full.calls.some(({ args }) => args[1] === "create")).toBe(false);
   });
 
+  // Catches a refusal that reads "the account holds undefined databases" when wrangler prints a
+  // JSON object (an error body) instead of the list: nothing may be created on a guess.
+  it("refuses with a clear reason when wrangler d1 list prints JSON that is not a list", async () => {
+    const { io, calls } = fakeIo();
+    const run: CliIo["run"] = async (command, args, stdin) => {
+      calls.push({ command, args, input: stdin });
+      return { code: 0, stdout: JSON.stringify({ error: "not logged in" }) };
+    };
+    const result = await createProject(input, { ...io, run });
+    expect(result).toEqual({ ok: false, error: expect.stringContaining("did not print a list") });
+    expect(JSON.stringify(result)).not.toContain("undefined");
+    expect(calls.some(({ args }) => args[1] === "create")).toBe(false);
+  });
+
   it("with local: true every call carries --local and none creates a remote database", async () => {
     const { io, calls, printed } = fakeIo({}, 10);
     const result = await createProject({ ...input, local: true }, io);

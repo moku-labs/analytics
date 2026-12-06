@@ -142,7 +142,9 @@ async function readRegistry(io: CliIo, path: string): Promise<Registry | string>
 async function databaseRoom(io: CliIo): Promise<string | undefined> {
   const listed = await io.run("wrangler", ["d1", "list", "--json"]);
   if (listed.code !== 0) return "wrangler d1 list failed";
-  const held = (JSON.parse(listed.stdout) as unknown[]).length;
+  const parsed: unknown = JSON.parse(listed.stdout);
+  if (!Array.isArray(parsed)) return "wrangler d1 list did not print a list of databases";
+  const held = parsed.length;
   if (held + 1 <= freePlanDatabases) return undefined;
   return `the account holds ${held} databases; the Free plan allows ${freePlanDatabases}`;
 }

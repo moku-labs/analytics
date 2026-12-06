@@ -27,6 +27,12 @@ export const forgetRunMs = 20_000;
  */
 export const forgetEveryMs = 300_000;
 
+/** D1 calls a step may need: its own and the `runs` batch of the game after it. */
+const callsPerStep = stepCallsAtMost + 1;
+
+/** D1 calls a game may need: the project lookup, then one step. */
+const callsPerGame = 1 + callsPerStep;
+
 /** One game's entry of a run report. */
 type GameReport = RunReport["games"][number];
 
@@ -104,7 +110,7 @@ async function steps(
   spent: Spent,
   report: Working
 ): Promise<void> {
-  while (left(spent, stepCallsAtMost + 1)) {
+  while (left(spent, callsPerStep)) {
     const outcome = await forgetStep(database, row, Date.now());
     spent.calls += outcome.calls;
     report.rows += outcome.written;
@@ -115,7 +121,7 @@ async function steps(
       return;
     }
   }
-  report.note = spent.calls + stepCallsAtMost + 1 > subrequests ? "calls" : "time";
+  report.note = spent.calls + callsPerStep > subrequests ? "calls" : "time";
 }
 
 /**
@@ -125,9 +131,6 @@ async function steps(
  * @param projects - The projects module.
  * @returns The run: one game (from a request's `waitUntil`, with the D1 calls the request made)
  * or every game.
- * @example
- * const run = createForgetRun(ctx, projects);
- * exec.waitUntil(run(env, "mm7k2", 4));
  */
 export function createForgetRun(
   ctx: ServerContext,
@@ -168,7 +171,7 @@ export function createForgetRun(
     const games = only === undefined ? rotated(all, spent.started) : [only];
     const reports: GameReport[] = [];
     for (const project of games) {
-      if (!left(spent, 1 + stepCallsAtMost + 1)) break;
+      if (!left(spent, callsPerGame)) break;
       reports.push(await game(env, spent, project));
     }
     return { kind: "forget", games: reports, left: games.length - reports.length };

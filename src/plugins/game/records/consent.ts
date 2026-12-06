@@ -36,15 +36,28 @@ export function playerOf(scope: Scope): unknown {
 }
 
 /**
- * Reads the switch from the committed save. A schema without `consent` counts as on, and so does
- * any value at the path but `false`: the game decides when to ask, the plugin only obeys a "no".
+ * The switch in a player save that was read already. A schema without `consent` counts as on, and
+ * so does any value at the path but `false`: the game decides when to ask, the plugin only obeys a
+ * "no".
+ *
+ * @param scope - The module scope.
+ * @param player - The committed player of the save, from `playerOf`.
+ * @returns Whether the player lets analytics collect.
+ */
+export function consentOf(scope: Scope, player: unknown): boolean {
+  const path = scope.config.schema.consent;
+  return path === undefined || valueAt(player, path) !== false;
+}
+
+/**
+ * Reads the switch from the committed save, which is read only when the schema has a `consent`
+ * path; see `consentOf` for the rule.
  *
  * @param scope - The module scope.
  * @returns Whether the player lets analytics collect.
  */
 export function readConsent(scope: Scope): boolean {
-  const path = scope.config.schema.consent;
-  return path === undefined || valueAt(playerOf(scope), path) !== false;
+  return scope.config.schema.consent === undefined || consentOf(scope, playerOf(scope));
 }
 
 /**

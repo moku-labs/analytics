@@ -74,3 +74,16 @@ export function noop(): void {
 export function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+/**
+ * Whether a value is a whole number of at least 0.
+ *
+ * @param value - The value.
+ * @returns Whether it is one.
+ * @example
+ * isCount(3); // true
+ * isCount(-1); // false
+ */
+export function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}

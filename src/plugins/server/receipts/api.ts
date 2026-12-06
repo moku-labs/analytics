@@ -3,7 +3,7 @@
  * budget, the store check, then one upsert of `receipts` keyed by the hash of the purchase id. The
  * proof is never stored or logged, and nothing here reads the player's analytics switch.
  */
-import type { WorkerEnv } from "@moku-labs/worker";
+import type { D1, WorkerEnv } from "@moku-labs/worker";
 import { limits } from "../../../protocol";
 import { dayOf } from "../calendar";
 import {
@@ -57,9 +57,6 @@ export type Verifiers = {
 
 /**
  * The real store calls.
- *
- * @example
- * createReceiptsApi(ctx, projects, realVerifiers);
  */
 export const realVerifiers: Verifiers = Object.freeze({ apple: verifyApple, google: verifyGoogle });
 
@@ -76,6 +73,9 @@ type Passed = { project: string; row: ProjectRow; receipt: ReceiptRequest };
 
 /** The module's dependencies. */
 type Parts = { ctx: ServerContext; projects: ProjectsModule; verify: Verifiers };
+
+/** Where a decision happens: the game's database, the time and its UTC day. */
+type Moment = { database: D1.D1DatabaseApi; now: number; today: string };
 
 /**
  * A refusal with an error code.
@@ -104,6 +104,8 @@ async function pass(
   request: Request
 ): Promise<Passed | { refused: Response }> {
   const { ctx, projects } = parts;
+
+  // Refuse a body over the cap, an unknown or paused project, and a bad signature.
   const bytes = await readCapped(request, limits.packetBytes);
   if (!bytes) return refused(413, "too-large");
   const url = new URL(request.url);
@@ -112,10 +114,14 @@ async function pass(
   if (!found || found.row.status === "paused") return refused(404, "unknown-project");
   const sig = url.searchParams.get("sig") ?? "";
   if (!(await signedByProject(bytes, sig, found.row.keys))) return refused(401, "bad-signature");
+
+  // Refuse a request over the rate limit, telling when to retry.
   if (await overRateLimit(env, ctx.config.rateLimit, project, request)) {
     const headers = { "retry-after": String(rateLimitSeconds) };
     return { refused: answerJson(429, { error: "rate-limit" }, headers) };
   }
+
+  // Refuse a body of the wrong shape; pass the rest.
   const receipt = readRequest(bytes);
   return receipt ? { project, row: found.row, receipt } : refused(400, "bad-input");
 }
@@ -146,6 +152,43 @@ async function askStore(parts: Parts, receipt: ReceiptRequest): Promise<StoreChe
 }
 
 /**
+ * The steps of a decision, which may throw: the budget, the store, the window, the write.
+ *
+ * @param parts - The dependencies.
+ * @param env - The request's bindings.
+ * @param passed - The project and the checked body.
+ * @param moment - The game's database, the time and the day.
+ * @returns The verdict.
+ */
+async function settle(
+  parts: Parts,
+  env: WorkerEnv,
+  passed: Passed,
+  moment: Moment
+): Promise<ReceiptVerdict> {
+  const { ctx } = parts;
+  const { database, now, today } = moment;
+
+  // Past the day's budget nothing is asked.
+  if ((await usedToday(database, env, today)) >= passed.row.limits.receipts) return "unverified";
+
+  // Ask the store; an answer that is not valid is counted and told as it is.
+  const checked = await askStore(parts, passed.receipt);
+  if (checked.verdict !== "valid") {
+    await countCheck(database, env, today, checked.verdict).catch(() => {
+      warnOnce(ctx, "analytics:receipt-failed");
+    });
+    return checked.verdict;
+  }
+
+  // A purchase past the window writes nothing; a recent one is recorded once.
+  if (!isWithinWindow(checked.purchasedAt, now)) return "unverified";
+  const { store, product } = passed.receipt;
+  const day = dayOf(checked.purchasedAt);
+  return record(database, env, today, { purchase: checked.purchase, store, product, day });
+}
+
+/**
  * The verdict of a passed request: the day's budget, the store, the 30-day rule, then the write.
  * Past the budget nothing is asked and nothing is written; a purchase date more than 30 days back
  * is `unverified` and writes nothing. A database that refuses a write is `unverified` too (a
@@ -158,22 +201,11 @@ async function askStore(parts: Parts, receipt: ReceiptRequest): Promise<StoreChe
  */
 async function decide(parts: Parts, env: WorkerEnv, passed: Passed): Promise<ReceiptVerdict> {
   const { ctx, projects } = parts;
-  const database = projects.db(passed.project);
   const now = Date.now();
-  const today = dayOf(now);
+  const moment: Moment = { database: projects.db(passed.project), now, today: dayOf(now) };
+
   try {
-    if ((await usedToday(database, env, today)) >= passed.row.limits.receipts) return "unverified";
-    const checked = await askStore(parts, passed.receipt);
-    if (checked.verdict !== "valid") {
-      await countCheck(database, env, today, checked.verdict).catch(() => {
-        warnOnce(ctx, "analytics:receipt-failed");
-      });
-      return checked.verdict;
-    }
-    if (!isWithinWindow(checked.purchasedAt, now)) return "unverified";
-    const { store, product } = passed.receipt;
-    const day = dayOf(checked.purchasedAt);
-    return await record(database, env, today, { purchase: checked.purchase, store, product, day });
+    return await settle(parts, env, passed, moment);
   } catch {
     warnOnce(ctx, "analytics:receipt-failed");
     return "unverified";

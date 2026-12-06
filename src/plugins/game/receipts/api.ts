@@ -69,6 +69,7 @@ export function createReceiptsApi(scope: Scope, guard: GuardApi): ReceiptsApi {
     state.started && !blown(state) && state.network.open && seams.now() >= state.network.quietUntil;
 
   const check: ReceiptsApi["check"] = input => {
+    // The call is answered exactly once, whatever path ends it.
     const purchase = isObject(input) && typeof input.purchase === "string" ? input.purchase : "";
     let answered = false;
     const answer = (verdict: ReceiptEvent["verdict"]) => {
@@ -76,11 +77,15 @@ export function createReceiptsApi(scope: Scope, guard: GuardApi): ReceiptsApi {
       answered = true;
       emitReceipt(scope, { purchase, verdict });
     };
+
     try {
+      // A call the wire cannot carry, or one made too early, stays unverified.
       if (!isReceipt(input) || !canAsk()) {
         answer("unverified");
         return;
       }
+
+      // Sign the exact body text and send it; the server's verdict answers the call.
       const body = JSON.stringify({
         store: input.store,
         product: input.product,

@@ -68,6 +68,32 @@ export function notTaken(quietHours: number): Response {
 }
 
 /**
+ * The forget requests taken on a day, by one point read of `counters`.
+ *
+ * @param projects - The projects module.
+ * @param env - The request's bindings.
+ * @param project - The project id of the path.
+ * @param day - Server UTC day.
+ * @returns The requests counted, 0 with no counter row.
+ */
+async function requestsToday(
+  projects: ProjectsModule,
+  env: WorkerEnv,
+  project: string,
+  day: string
+): Promise<number> {
+  const used = await projects
+    .db(project)
+    .first<{ value: number }>(
+      env,
+      "SELECT value FROM counters WHERE day = ? AND name = ?",
+      day,
+      requestsName
+    );
+  return used?.value ?? 0;
+}
+
+/**
  * The layers of a forget request, each refusing with nothing written: the body under 256 bytes,
  * the project, the signature, the rate limit (the binding of ingest), the body's shape, then the
  * fast refusal of a day whose requests are used up (one point read of `counters`).
@@ -78,9 +104,6 @@ export function notTaken(quietHours: number): Response {
  * @param request - The request.
  * @param project - The project id of the path.
  * @returns The refusal, or what passed.
- * @example
- * const passed = await forgetLayers(ctx, projects, env, request, "mm7k2");
- * if ("refused" in passed) return passed.refused;
  */
 export async function forgetLayers(
   ctx: ServerContext,
@@ -89,6 +112,7 @@ export async function forgetLayers(
   request: Request,
   project: string
 ): Promise<ForgetPassed | { refused: Response }> {
+  // Refuse a body over the cap, an unknown or paused project, and a bad signature.
   const bytes = await readCapped(request, forgetBodyBytes);
   if (!bytes) return { refused: answerJson(413, { error: "too-large" }) };
   const found = await projects.lookup(env, project);
@@ -99,23 +123,21 @@ export async function forgetLayers(
   if (!(await signedByProject(bytes, sig, found.row.keys))) {
     return { refused: answerJson(401, { error: "bad-signature" }) };
   }
+
+  // Refuse a request over the rate limit, or a body of the wrong shape.
   if (await overRateLimit(env, ctx.config.rateLimit, project, request)) {
     return { refused: answerJson(429, {}) };
   }
   const player = playerOf(bytes);
   if (!player) return { refused: answerJson(400, { error: "bad-input" }) };
+
+  // Refuse a day whose requests are used up.
   const now = receivedAt(ctx.state);
   const day = dayOf(now);
   const cap = requestCap(found.row.budget);
-  const used = await projects
-    .db(project)
-    .first<{ value: number }>(
-      env,
-      "SELECT value FROM counters WHERE day = ? AND name = ?",
-      day,
-      requestsName
-    );
-  if ((used?.value ?? 0) >= cap) return { refused: notTaken(hoursToMidnight(now)) };
+  const used = await requestsToday(projects, env, project, day);
+  if (used >= cap) return { refused: notTaken(hoursToMidnight(now)) };
+
   return { found, player, now, day, cap };
 }
 
@@ -188,8 +210,6 @@ function requestStatements(database: D1Database, passed: ForgetPassed): D1Prepar
  * @param env - The request's bindings.
  * @param passed - The request that passed the layers.
  * @returns The answer and whether a run should start.
- * @example
- * const { answer, started } = await takeRequest(projects, env, passed);
  */
 export async function takeRequest(
   projects: ProjectsModule,

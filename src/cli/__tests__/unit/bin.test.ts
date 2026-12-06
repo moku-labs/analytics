@@ -51,6 +51,57 @@ describe("bin: fields prints the list through the branded console", () => {
   });
 });
 
+describe("bin: failures are printed, never thrown", () => {
+  // Catches a bin that lets a missing or garbled schema file escape as an unhandled rejection
+  // (a stack trace in the build log and no exit code) instead of one error line and exit 1.
+  it("fields on an unreadable file, or on one that is not JSON, prints one line and exits 1", async () => {
+    const unreadable = setup();
+    unreadable.io.read = async path => {
+      throw new Error(`ENOENT: ${path}`);
+    };
+    expect(await main(["fields", "--schema", "missing.json"], unreadable.ui, unreadable.io)).toBe(
+      1
+    );
+    expect(unreadable.errors.join("\n")).toContain("moku-analytics: ENOENT: missing.json");
+
+    const garbled = setup();
+    garbled.io.read = async () => "not json {";
+    expect(await main(["fields", "--schema", "schema.json"], garbled.ui, garbled.io)).toBe(1);
+    expect(garbled.errors).toHaveLength(1);
+    expect(garbled.errors[0]).toContain("moku-analytics:");
+    expect(garbled.out).toEqual([]);
+  });
+
+  // Catches an upload whose failure (a server refusal, here a rejected map) exits 0, so the
+  // game's build goes on with no maps stored.
+  it("sourcemaps upload prints the error of a failed upload and exits 1", async () => {
+    const key = "s3cr3t-build-key";
+    const failing = setup({ MOKU_ANALYTICS_BUILD_KEY: key });
+    failing.io.put = async () => ({ status: 401 });
+    const code = await main(
+      [
+        "sourcemaps",
+        "upload",
+        "--project",
+        "mm7k2",
+        "--build",
+        "31",
+        "--platform",
+        "web",
+        "--dir",
+        "maps"
+      ],
+      failing.ui,
+      failing.io
+    );
+    expect(code).toBe(1);
+    expect(failing.errors).toHaveLength(1);
+    expect(failing.errors[0]).toContain("moku-analytics: game.js: the server answered 401");
+    expect(failing.errors[0]).not.toContain(key);
+    expect(failing.out).toEqual([]);
+  });
+});
+
 describe("bin: sourcemaps upload", () => {
   // Catches the key printed into a build log, a build number passed as text, a wrong platform
   // sent to the server, and an upload without the key.

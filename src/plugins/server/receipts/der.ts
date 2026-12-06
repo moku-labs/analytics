@@ -57,6 +57,60 @@ const objectId = 0x06;
 const explicitVersion = 0xa0;
 const explicitExtensions = 0xa3;
 
+/** The low five bits of a tag byte; all set means a tag number in following bytes, not read here. */
+const tagNumberMask = 0x1f;
+
+/** A length byte from this value is the long form: the count of the length bytes that follow. */
+const longFormLength = 0x80;
+
+/** Most length bytes a DER length may use here: four, so a length stays an exact integer. */
+const maxLengthBytes = 4;
+
+/** The value of one length byte in a multi-byte length. */
+const lengthByteBase = 256;
+
+/** The value of one byte in a base-128 number of an OID. */
+const oidByteBase = 128;
+
+/** The seven value bits of a base-128 byte; the high bit says another byte follows. */
+const oidValueMask = 0x7f;
+
+/** The first arc of an OID is `40 * arc0 + arc1`; from 80 on, `arc0` is 2. */
+const oidArcSpan = 40;
+const oidSecondRootFrom = 80;
+
+/** The field of `tbsCertificate` after the version that holds the public key, and the one that may start the extensions. */
+const keyField = 5;
+const extensionsField = 6;
+
+/** The integers of an `ECDSA-Sig-Value`: `r` and `s`. */
+const signatureNumbers = 2;
+
+/**
+ * The length of an element and where its content starts, from its first length byte.
+ *
+ * @param bytes - The DER bytes.
+ * @param at - The offset of the element's tag.
+ * @param first - The first length byte.
+ * @returns The content length and the offset of the content.
+ * @throws {Error} When the long form uses a count a DER length here cannot have.
+ */
+function lengthAt(
+  bytes: Uint8Array,
+  at: number,
+  first: number
+): { length: number; content: number } {
+  if (first < longFormLength) return { length: first, content: at + 2 };
+
+  const count = first - longFormLength;
+  if (count < 1 || count > maxLengthBytes) throw new Error("der: bad length");
+  let length = 0;
+  for (let index = 0; index < count; index += 1) {
+    length = length * lengthByteBase + (bytes[at + 2 + index] ?? Number.NaN);
+  }
+  return { length, content: at + 2 + count };
+}
+
 /**
  * Reads the element that starts at an offset.
  *
@@ -68,20 +122,10 @@ const explicitExtensions = 0xa3;
 function elementAt(bytes: Uint8Array, at: number): Element {
   const tag = bytes[at];
   const first = bytes[at + 1];
-  if (tag === undefined || first === undefined || (tag & 0x1f) === 0x1f) {
+  if (tag === undefined || first === undefined || (tag & tagNumberMask) === tagNumberMask) {
     throw new Error("der: bad element");
   }
-  let length = first;
-  let content = at + 2;
-  if (first >= 0x80) {
-    const count = first - 0x80;
-    if (count < 1 || count > 4) throw new Error("der: bad length");
-    length = 0;
-    for (let index = 0; index < count; index += 1) {
-      length = length * 256 + (bytes[at + 2 + index] ?? Number.NaN);
-    }
-    content = at + 2 + count;
-  }
+  const { length, content } = lengthAt(bytes, at, first);
   const end = content + length;
   if (!Number.isInteger(end) || end > bytes.length) throw new Error("der: past the data");
   return { tag, start: at, content, end };
@@ -108,6 +152,25 @@ function childrenOf(bytes: Uint8Array, parent: Element): Element[] {
 }
 
 /**
+ * The numbers of a run of base-128 bytes, a byte below `0x80` ending each.
+ *
+ * @param bytes - The content of an OBJECT IDENTIFIER.
+ * @returns The numbers, in order.
+ */
+function base128Numbers(bytes: Uint8Array): number[] {
+  const numbers: number[] = [];
+  let value = 0;
+  for (const byte of bytes) {
+    value = value * oidByteBase + (byte & oidValueMask);
+    if (byte < longFormLength) {
+      numbers.push(value);
+      value = 0;
+    }
+  }
+  return numbers;
+}
+
+/**
  * The dotted text of an object identifier.
  *
  * @param bytes - The DER bytes.
@@ -117,17 +180,11 @@ function childrenOf(bytes: Uint8Array, parent: Element): Element[] {
  */
 function oidOf(bytes: Uint8Array, element: Element | undefined): string {
   if (element?.tag !== objectId) throw new Error("der: not an OID");
-  const parts: number[] = [];
-  let value = 0;
-  for (const byte of bytes.subarray(element.content, element.end)) {
-    value = value * 128 + (byte & 0x7f);
-    if (byte < 0x80) {
-      parts.push(value);
-      value = 0;
-    }
-  }
-  const [head = 0, ...rest] = parts;
-  const arcs = head < 80 ? [Math.floor(head / 40), head % 40] : [2, head - 80];
+  const [head = 0, ...rest] = base128Numbers(bytes.subarray(element.content, element.end));
+  const arcs =
+    head < oidSecondRootFrom
+      ? [Math.floor(head / oidArcSpan), head % oidArcSpan]
+      : [2, head - oidSecondRootFrom];
   return [...arcs, ...rest].join(".");
 }
 
@@ -195,7 +252,7 @@ export function parseCertificate(der: Uint8Array): Certificate {
   const signature = need(parts, 2, bitString);
   const fields = childrenOf(der, signed);
   const first = fields[0]?.tag === explicitVersion ? 1 : 0;
-  const info = need(fields, first + 5, sequence);
+  const info = need(fields, first + keyField, sequence);
   if (der[signature.content] !== 0) throw new Error("der: signature has unused bits");
   return {
     signed: der.subarray(signed.start, signed.end),
@@ -203,8 +260,26 @@ export function parseCertificate(der: Uint8Array): Certificate {
     signature: der.subarray(signature.content + 1, signature.end),
     key: der.subarray(info.start, info.end),
     curve: curveOf(der, info),
-    extensions: extensionsOf(der, fields, first + 6)
+    extensions: extensionsOf(der, fields, first + extensionsField)
   };
+}
+
+/**
+ * The digits of a DER INTEGER without its leading zero bytes.
+ *
+ * @param der - The DER bytes.
+ * @param element - An INTEGER element.
+ * @param size - Bytes one number may have at most.
+ * @returns The digits.
+ * @throws {Error} When the element is not an INTEGER or its digits do not fit `size`.
+ */
+function digitsOf(der: Uint8Array, element: Element, size: number): Uint8Array {
+  if (element.tag !== integer) throw new Error("der: not an integer");
+
+  let digits = der.subarray(element.content, element.end);
+  while (digits.length > 0 && digits[0] === 0) digits = digits.subarray(1);
+  if (digits.length > size) throw new Error("der: integer too large");
+  return digits;
 }
 
 /**
@@ -221,13 +296,11 @@ export function rawSignature(der: Uint8Array, size: number): Uint8Array {
   const pair = elementAt(der, 0);
   if (pair.tag !== sequence || pair.end !== der.length) throw new Error("der: not a signature");
   const numbers = childrenOf(der, pair);
-  if (numbers.length !== 2) throw new Error("der: not a signature");
-  const raw = new Uint8Array(size * 2);
+  if (numbers.length !== signatureNumbers) throw new Error("der: not a signature");
+
+  const raw = new Uint8Array(size * signatureNumbers);
   for (const [index, number] of numbers.entries()) {
-    if (number.tag !== integer) throw new Error("der: not an integer");
-    let digits = der.subarray(number.content, number.end);
-    while (digits.length > 0 && digits[0] === 0) digits = digits.subarray(1);
-    if (digits.length > size) throw new Error("der: integer too large");
+    const digits = digitsOf(der, number, size);
     raw.set(digits, index * size + size - digits.length);
   }
   return raw;

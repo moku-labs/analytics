@@ -189,8 +189,6 @@ export function playerPackets(
  * @param result - The statement's result.
  * @param player - The exact player id the call named.
  * @returns The packets.
- * @example
- * const packets = packetsOf(results[0], id);
  */
 export function packetsOf(result: D1Result | undefined, player: string): StoredPacket[] {
   const rows = (result?.results ?? []) as { body: string }[];
@@ -218,7 +216,7 @@ const emptied = `UPDATE packets SET packet = 'gone:' || id, received_at = 0, sch
  * @param values - Its values, in order.
  * @returns The statement; run it in the batch of the delete.
  * @example
- * await database.batch([emptyNewest(database, "id < ?", [cut]), …]);
+ * await database.batch([emptyNewest(database, "id < ?", [50_001]), …]);
  */
 export function emptyNewest(
   database: D1Database,
@@ -234,9 +232,6 @@ export function emptyNewest(
  * The statements of one delete of packets: the delete leaves out the newest row, and `empty`
  * empties it when the delete would have taken it. Run `empty` first and `drop` last, so
  * `changes()` after the pair is the count of the delete.
- *
- * @example
- * const { empty, drop } = dropBelow(database, cut);
  */
 export type Drop = {
   /** Empties the newest row when the condition holds for it. */
@@ -337,8 +332,6 @@ export function dropForgotten(
  * @param database - The game database.
  * @param below - The first row id that stays.
  * @returns The statements; the packets gone are `empty` and `drop` changes.
- * @example
- * const { empty, drop } = dropBelow(database, cut);
  */
 export function dropBelow(database: D1Database, below: number): Drop {
   return dropWhere(database, "id < ?", [below]);

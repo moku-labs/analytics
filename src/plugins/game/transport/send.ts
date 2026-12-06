@@ -7,9 +7,6 @@ import type { Control, SignedTime } from "../../../protocol";
 import { isObject } from "../store";
 import { isSignedTime } from "../wire";
 
-/** The longest pause after failed sends, in starts. */
-export const longestPause = 8;
-
 /**
  * What the transport does with a packet after an answer: `accepted` (drop it, store `control`,
  * `day` and `time`), `lost` (drop it, counted), `missing` (`404`: drop it and pause a day), `quiet`
@@ -85,6 +82,19 @@ export function readAnswer(text: string): { control: Control; time?: SignedTime 
 }
 
 /**
+ * Whether a value is a number of hours the server can ask for: finite and above 0.
+ *
+ * @param value - The value.
+ * @returns Whether it is one.
+ * @example
+ * isPositiveHours(6); // true
+ * isPositiveHours(0); // false
+ */
+function isPositiveHours(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+/**
  * The `quietHours` of a `429` body; `1` when the body does not say.
  *
  * @param text - The body text.
@@ -94,7 +104,7 @@ export function quietHoursOf(text: string): number {
   try {
     const body: unknown = JSON.parse(text);
     const hours = isObject(body) && isObject(body.control) ? body.control.quietHours : undefined;
-    return typeof hours === "number" && Number.isFinite(hours) && hours > 0 ? hours : 1;
+    return isPositiveHours(hours) ? hours : 1;
   } catch {
     return 1;
   }
@@ -114,7 +124,7 @@ export function readForgetAnswer(text: string): { taken: boolean; quietHours: nu
     const hours = body.quietHours;
     return {
       taken: body.taken,
-      quietHours: typeof hours === "number" && Number.isFinite(hours) && hours > 0 ? hours : 1
+      quietHours: isPositiveHours(hours) ? hours : 1
     };
   } catch {
     return undefined;

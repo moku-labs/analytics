@@ -45,21 +45,28 @@ export function createForgetApi(scope: Scope, deps: ForgetDeps): ForgetApi {
   };
 
   const request: ForgetApi["request"] = () => {
+    // Refuse: without a project there is no server to ask, so only the local part runs.
     if (config.project === "") {
       wipe();
       emitForgotten(scope, { taken: false, reason: "no-project" });
       return;
     }
-    // Before the start the stored request is the only place that can say one is pending.
+
+    // Refuse: one request is pending. Before the start the stored request is the only place that
+    // can say so.
     if ((state.started ? state.forget : readRequest(scope)) !== undefined) {
       emitForgotten(scope, { taken: false, reason: "pending" });
       return;
     }
+
+    // Refuse: there is no player id to delete.
     const id = state.player ?? storedPlayer(scope);
     if (id === undefined) {
       emitForgotten(scope, { taken: false, reason: "no-id" });
       return;
     }
+
+    // Make the request and store it; a storage that refuses leaves nothing half done.
     const made: ForgetRequest = {
       id,
       since: dayOf(seams.now()),
@@ -72,6 +79,8 @@ export function createForgetApi(scope: Scope, deps: ForgetDeps): ForgetApi {
       emitForgotten(scope, { taken: false, reason: "storage" });
       return;
     }
+
+    // Wipe what was collected, begin a new session when collecting, and send the request.
     state.forgetHeld = false;
     wipe();
     if (state.started && state.consent) sessions.begin();
@@ -79,15 +88,20 @@ export function createForgetApi(scope: Scope, deps: ForgetDeps): ForgetApi {
   };
 
   const load: ForgetApi["load"] = () => {
+    // Pick up the request the last start left.
     const stored = readRequest(scope);
     if (stored === undefined) return;
     state.forget = stored;
     state.forgetHeld = false;
+
+    // A pause of failed starts holds the request and uses up one start.
     if (stored.pause.left > 0) {
       stored.pause = { length: stored.pause.length, left: stored.pause.left - 1 };
       state.forgetHeld = true;
       saveRequest(scope);
     }
+
+    // Finish the local part when the app died before the id was removed.
     if (storedPlayer(scope) === stored.id) wipe();
   };
 

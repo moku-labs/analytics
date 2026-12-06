@@ -53,7 +53,16 @@ export const buildKeyVariable = "MOKU_ANALYTICS_BUILD_KEY";
 
 const usage =
   "usage: moku-analytics fields --schema <file> | moku-analytics sourcemaps upload --project <id> --build <n> --platform <android|ios|web> --dir <maps> [--endpoint <url>]";
-const platforms: ReadonlySet<string> = new Set(["android", "ios", "web"]);
+
+/**
+ * Whether a text names a platform the server takes maps for.
+ *
+ * @param value - The `--platform` flag.
+ * @returns True for `android`, `ios` and `web`.
+ */
+function isPlatform(value: string): value is Platform {
+  return value === "android" || value === "ios" || value === "web";
+}
 
 /**
  * The `--name value` pairs of an argument list.
@@ -125,7 +134,7 @@ async function upload(flags: Map<string, string>, ui: BrandConsole, io: BinIo): 
   const platform = flags.get("platform") ?? "";
   const dir = flags.get("dir");
   const buildKey = io.env(buildKeyVariable);
-  if (!project || !dir || !Number.isInteger(build) || build < 0 || !platforms.has(platform)) {
+  if (!project || !dir || !Number.isInteger(build) || build < 0 || !isPlatform(platform)) {
     ui.error(usage);
     return 1;
   }
@@ -142,7 +151,7 @@ async function upload(flags: Map<string, string>, ui: BrandConsole, io: BinIo): 
     put: io.put
   };
   const endpoint = flags.get("endpoint") ?? defaultEndpoint;
-  const input = { endpoint, project, build, platform: platform as Platform, dir, buildKey };
+  const input = { endpoint, project, build, platform, dir, buildKey };
   const result = await uploadMaps(input, uploadIo);
   if (!result.ok) {
     ui.error(`moku-analytics: ${result.error}`);

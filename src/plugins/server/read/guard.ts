@@ -11,7 +11,9 @@ import { warnOnce } from "../state";
 import type {
   Actor,
   AuditApi,
+  AuditDetail,
   CachedProject,
+  JsonValue,
   PlayersModule,
   ProjectInput,
   ProjectsModule,
@@ -82,7 +84,7 @@ export type Query<I, T> = (input: I, scope: ReadScope) => Promise<ReadResult<T>>
  * @example
  * const extra: AuditExtra<Page<RecordRow>> = page => ({ packets: page.rows.map(row => row.packet) });
  */
-export type AuditExtra<T> = (value: T) => Partial<Record<string, unknown>>;
+export type AuditExtra<T> = (value: T) => AuditDetail;
 
 /**
  * A value answered.
@@ -130,16 +132,17 @@ function projectOf(input: unknown): string {
  * @example
  * auditDetail({ project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" }); // { player: "<16 hex characters>" }
  */
-export function auditDetail(input: object): Partial<Record<string, unknown>> {
-  const detail: Partial<Record<string, unknown>> = {};
+export function auditDetail(input: object): AuditDetail {
+  const detail: AuditDetail = {};
   for (const [key, value] of Object.entries(input)) {
     if (key === "project") continue;
     if ((key === "id" || key === "player") && typeof value === "string") {
       detail.player = playerHash(value);
     } else if (key === "data" && typeof value === "object" && value && "version" in value) {
-      detail.schema = value.version;
+      // The checked input came from a JSON body, so its fields are JSON.
+      detail.schema = value.version as JsonValue;
     } else {
-      detail[key] = value;
+      detail[key] = value as JsonValue;
     }
   }
   return detail;
@@ -173,7 +176,7 @@ export function guardedCall<I extends object, T>(
       warnOnce(ctx, "analytics:not-configured");
       return refused(503, "not-configured");
     }
-    const audit = (detail: unknown) =>
+    const audit = (detail: AuditDetail) =>
       modules.audit.record(env, actor, method, projectOf(input), detail);
     if (!mayCall(actor.role, method)) {
       await audit({ error: "forbidden" });

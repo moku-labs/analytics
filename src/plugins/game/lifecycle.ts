@@ -11,7 +11,7 @@ import { registerTrack } from "./effect";
 import { createDeviceLostHandler, createFlowErrorHandler } from "./errors/handlers";
 import { dispose } from "./fuse";
 import { createKit, createScope } from "./kit";
-import { applyConsent, readConsent } from "./records/consent";
+import { applyConsent, consentOf, playerOf, readConsent } from "./records/consent";
 import { createWatcher } from "./records/handlers";
 import { createLogSink } from "./records/sink";
 import type { GameContext, GameHooks, GameTeardownContext } from "./types";
@@ -47,8 +47,14 @@ export function createHooks(ctx: GameContext): GameHooks {
     }),
     "flow:edge": wrap("edge", event => {
       if (!state.started) return;
-      applyConsent(scope, kit, readConsent(scope));
-      watcher.edge(event);
+
+      // One read of the save serves the consent switch and the watcher: nothing between them
+      // commits to the model.
+      const player = playerOf(scope);
+      applyConsent(scope, kit, consentOf(scope, player));
+      watcher.edge(event, player);
+
+      // The screen the player is on, for the records and the trail.
       state.screen = event.next;
       kit.perf.screen(event.next);
       kit.sessions.touch();

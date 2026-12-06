@@ -21,6 +21,19 @@ const gameFamilies: ReadonlySet<string> = new Set([
   "purchase"
 ]);
 
+/** The values of each schema list, as sets: what a field of kind `{ list }` may hold. */
+type SchemaLists = ReadonlyMap<SchemaList, ReadonlySet<string>>;
+
+/** Every schema list. */
+const schemaLists: readonly SchemaList[] = [
+  "track",
+  "step",
+  "currency",
+  "place",
+  "offer",
+  "product"
+];
+
 /**
  * The values of one schema list.
  *
@@ -38,19 +51,29 @@ function listOf(schema: Schema, list: SchemaList): readonly string[] {
 }
 
 /**
+ * The values of every schema list, built once for a schema.
+ *
+ * @param schema - The schema.
+ * @returns Each list with its values as a set.
+ */
+function listSetsOf(schema: Schema): SchemaLists {
+  return new Map(schemaLists.map(list => [list, new Set(listOf(schema, list))]));
+}
+
+/**
  * A value that fits its kind, cut to its cap where it is text from code, or `undefined`. `null`
  * passes where the shell cannot report a number or an identifier yet.
  *
  * @param kind - The kind of the field.
  * @param value - The value.
- * @param schema - The schema with the lists.
+ * @param lists - The lists of the schema.
  * @returns The value to keep, or `undefined`.
  */
-function fitted(kind: FamilyKind, value: FieldValue, schema: Schema): FieldValue | undefined {
+function fitted(kind: FamilyKind, value: FieldValue, lists: SchemaLists): FieldValue | undefined {
   if (typeof kind === "string") return fittedPlain(kind, value) ? value : undefined;
   if (typeof value !== "string") return undefined;
   if (Array.isArray(kind)) return kind.includes(value) ? value : undefined;
-  if ("list" in kind) return listOf(schema, kind.list).includes(value) ? value : undefined;
+  if ("list" in kind) return lists.get(kind.list)?.has(value) ? value : undefined;
   return "text" in kind ? value.slice(0, kind.text) : undefined;
 }
 
@@ -79,19 +102,19 @@ function fittedPlain(
  *
  * @param kinds - The fields of the record name.
  * @param fields - The fields as given.
- * @param schema - The schema.
+ * @param lists - The lists of the schema.
  * @returns The clean fields and how many were removed.
  */
 function cleanFields(
   kinds: FamilyFields,
   fields: { [field: string]: FieldValue },
-  schema: Schema
+  lists: SchemaLists
 ): { a: { [field: string]: FieldValue }; removed: number } {
   const a: { [field: string]: FieldValue } = {};
   let removed = 0;
   for (const [field, value] of Object.entries(fields)) {
     const kind = Object.hasOwn(kinds, field) ? kinds[field] : undefined;
-    const kept = kind === undefined ? undefined : fitted(kind, value, schema);
+    const kept = kind === undefined ? undefined : fitted(kind, value, lists);
     if (kept === undefined) removed += 1;
     else a[field] = kept;
   }
@@ -133,12 +156,12 @@ function makeRoom(state: State, size: number): boolean {
  * The record name a `track` input stands for: a free event of the schema (`game.<name>`, also when
  * given without the prefix) or a name of a game family; `undefined` for anything else.
  *
- * @param schema - The schema.
+ * @param names - Every record name the schema allows.
  * @param name - The name as given.
  * @returns The record name, or `undefined`.
  */
-function trackedName(schema: Schema, name: string): string | undefined {
-  const known = (candidate: string) => schema.names.includes(candidate);
+function trackedName(names: ReadonlySet<string>, name: string): string | undefined {
+  const known = (candidate: string) => names.has(candidate);
   const family = name.split(".")[0] ?? "";
   if (gameFamilies.has(family) && known(name)) return name;
   return known(`game.${name}`) ? `game.${name}` : undefined;
@@ -153,9 +176,16 @@ function trackedName(schema: Schema, name: string): string | undefined {
 export function createRecordsApi(scope: Scope): RecordsApi {
   const { state, config, transport, seams } = scope;
 
+  // The schema is frozen config: its lists and names are looked up as sets built once.
+  const lists = listSetsOf(config.schema);
+  const names: ReadonlySet<string> = new Set(config.schema.names);
+
   const add: RecordsApi["add"] = (name, sev, by, fields) => {
+    // A session that is not sampled in takes nothing, and counts nothing.
     const session = state.session;
     if (session !== undefined && !session.kept && state.on) return;
+
+    // Drop what the schema or `control` does not allow.
     const kinds = Object.hasOwn(config.schema.fields, name)
       ? config.schema.fields[name]
       : undefined;
@@ -163,18 +193,22 @@ export function createRecordsApi(scope: Scope): RecordsApi {
       state.dropped += 1;
       return;
     }
-    const { a, removed } = cleanFields(kinds, fields, config.schema);
+
+    // Keep only the fields of the right type, and make room in a full buffer.
+    const { a, removed } = cleanFields(kinds, fields, lists);
     state.dropped += removed;
     if (!makeRoom(state, transport.records)) {
       state.dropped += 1;
       return;
     }
+
+    // Stamp the time since the session began and buffer the record.
     const t = Math.round(seams.ticks() - session.startedTicks) / 1000;
     state.buffer.push({ name, t, sev, by, a });
   };
 
   const track: RecordsApi["track"] = input => {
-    const name = trackedName(config.schema, String(input.name));
+    const name = trackedName(names, String(input.name));
     if (name === undefined) {
       state.dropped += 1;
       return;

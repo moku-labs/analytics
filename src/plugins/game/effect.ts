@@ -48,6 +48,7 @@ function creatorsOf<S extends SchemaInput, Result>(
   out: (input: TrackInput) => Result
 ): TrackCreators<S, Result> {
   const free = (name: string, fields: TrackFields) => out({ name: `game.${name}`, fields });
+  // The cast stays: the arguments are typed from the generic `S` (`StepOf`), not relatable to string.
   return Object.assign(free, {
     progress: (track: string, step: string, event: string) =>
       out({ name: `progress.${event}`, fields: { track, step } }),

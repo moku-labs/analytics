@@ -12,6 +12,9 @@ import type { ClockState, Scope } from "../types";
 import { post, timeUrl } from "../wire";
 import { readTime, verifyTime } from "./verify";
 
+/** The longest nonce of a time request, in characters. */
+const NONCE_MAX_CHARS = 64;
+
 /**
  * Builds the clock module.
  *
@@ -55,15 +58,21 @@ export function createClockApi(scope: Scope, guard: GuardApi): ClockApi {
     void check(time, nonce);
   };
 
+  // One time request a start, only on an open network, with no packet on the wire and no sample.
+  const cannotAsk = () =>
+    !state.network.open || state.timeAsked || state.sending || state.clock !== undefined;
+
   const ask = guard.wrap("clock", () => {
-    if (!state.network.open || state.timeAsked || state.sending || state.clock !== undefined)
-      return;
+    if (cannotAsk()) return;
     state.timeAsked = true;
+
+    // The nonce the signed time must carry: base64url characters of the seam's random text.
     const nonce = seams
       .random()
       .replaceAll(/[^\w-]/g, "")
-      .slice(0, 64);
+      .slice(0, NONCE_MAX_CHARS);
     if (nonce === "") return;
+
     post(scope, guard, {
       method: "GET",
       url: timeUrl(config.endpoint, config.project, nonce),

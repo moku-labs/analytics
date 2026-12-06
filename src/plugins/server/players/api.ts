@@ -30,6 +30,9 @@ export const uniqueRangeDays = 31;
 
 const dayMs = 86_400_000;
 
+/** The number of the first bound parameter after `?1` (from) and `?2` (to) in the unique query. */
+const firstFilterParameter = 3;
+
 /** One group of `players.unique` as the query returns it. */
 type UniqueGroup = { g: string; players: number; behind: number; top: number };
 
@@ -70,6 +73,25 @@ export async function uniqueRowsOf(database: D1Database, query: UniqueQuery): Pr
 }
 
 /**
+ * One row of the `players.unique` answer: the players of a group, or `null` with `"few"` for a
+ * group of fewer than 5, with the group's `platform` or `country` when the query groups by one.
+ *
+ * @param found - The group as the query returns it.
+ * @param by - What the query groups by, if anything.
+ * @returns The row.
+ */
+function uniqueRowOf(found: UniqueGroup, by: UniqueQuery["by"]): UniqueAnswer["rows"][number] {
+  const few = isSmall(found.behind);
+  const value = {
+    players: few ? none : found.players,
+    playersWhy: few ? ("few" as const) : none
+  };
+  if (by === "platform") return { platform: found.g as PlayerRow["platform"], ...value };
+  if (by === "country") return { country: found.g, ...value };
+  return value;
+}
+
+/**
  * `players.unique` from `player_days` at query time: each player once over the range (the largest
  * `sample` of the player, so a sampled player counts as the players it stands for), by `platform`,
  * by `country` or as one row; a group of fewer than 5 players is `null` with `"few"`.
@@ -85,7 +107,9 @@ export async function uniquePlayers(
   query: UniqueQuery
 ): Promise<UniqueAnswer> {
   const { filters, by } = query;
-  const where = whereOf(filters, uniquePlaces, 3);
+
+  // Group the range's players: each once, with the largest `sample` it had.
+  const where = whereOf(filters, uniquePlaces, firstFilterParameter);
   const flags = `${filters?.paid ? " AND paid = 1" : ""}${filters?.crashed ? " AND crashed = 1" : ""}`;
   const group = by ?? "''";
   const result = await database
@@ -97,20 +121,15 @@ export async function uniquePlayers(
     )
     .bind(query.from, query.to, ...where.values)
     .all<UniqueGroup>();
+
+  // An ungrouped range with no player still answers one row of zero.
   const groups = result.results;
   if (!by && groups.length === 0) groups.push({ g: "", players: 0, behind: 0, top: 0 });
+
+  // Answer each group, hiding a small one.
   return {
     estimated: groups.some(found => found.top > 1),
-    rows: groups.map(found => {
-      const few = isSmall(found.behind);
-      const value = {
-        players: few ? none : found.players,
-        playersWhy: few ? ("few" as const) : none
-      };
-      if (by === "platform") return { platform: found.g as PlayerRow["platform"], ...value };
-      if (by === "country") return { country: found.g, ...value };
-      return value;
-    })
+    rows: groups.map(found => uniqueRowOf(found, by))
   };
 }
 
@@ -182,6 +201,24 @@ type Found = {
 };
 
 /**
+ * The id ranges of the held days, each with a boolean `open`, and those with no id dropped. The
+ * newest day stays even with no packet read in it (its range is at least one id wide): its
+ * `player_days` row is deleted in the last batch, and a packet that lands before then goes with it.
+ *
+ * @param stored - The ranges as the query returns them.
+ * @returns The ranges with at least one id.
+ */
+function heldRanges(stored: readonly StoredRange[]): DayRange[] {
+  return stored
+    .map(({ open, ...range }) => ({
+      ...range,
+      to: open === 1 ? Math.max(range.to ?? 0, range.from + 1) : range.to,
+      open: open === 1
+    }))
+    .filter(range => range.to > range.from);
+}
+
+/**
  * The player row, the held days and the id ranges of those days, or `undefined` for an id with
  * neither a `players` row nor a `forget` row.
  *
@@ -190,12 +227,17 @@ type Found = {
  * @returns What is held.
  */
 async function foundOf(database: D1Database, id: string): Promise<Found | undefined> {
+  // Read the row, the held days and their ranges in one batch.
   const [pending, newest, players, days, ranges] = await database.batch(
     readStatements(database, id)
   );
   const [row] = rowsOf<StoredPlayer>(players);
   const forgotten = rowsOf(pending).length > 0;
+
+  // An id with neither a row nor a deletion running is unknown.
   if (!row && !forgotten) return;
+
+  // Shape what is held.
   return {
     player: row && {
       firstDay: row.first_day,
@@ -212,16 +254,7 @@ async function foundOf(database: D1Database, id: string): Promise<Found | undefi
       crashed: day.crashed === 1,
       paid: day.paid === 1
     })),
-    ranges: rowsOf<StoredRange>(ranges)
-      // The newest day stays even with no packet read in it (its range is at least one id wide): its
-      // `player_days` row is deleted in the last batch, and a packet that lands before then goes
-      // with it.
-      .map(({ open, ...range }) => ({
-        ...range,
-        to: open === 1 ? Math.max(range.to ?? 0, range.from + 1) : range.to,
-        open: open === 1
-      }))
-      .filter(range => range.to > range.from)
+    ranges: heldRanges(rowsOf<StoredRange>(ranges))
   };
 }
 
@@ -434,6 +467,26 @@ function lastSteps(
 }
 
 /**
+ * The rows a delete call removed, by kind; the issue pairs and the `forget` row are not counted.
+ *
+ * @param steps - The statements, each with what it removes.
+ * @param results - Their results, in order.
+ * @returns The counts of the answer.
+ */
+function deletedBy(
+  steps: readonly { kind: Kind; statement: D1PreparedStatement }[],
+  results: readonly D1Result[]
+): PlayerDeletion["deleted"] {
+  const deleted = { packets: 0, quarantine: 0, days: 0, player: 0 };
+  for (const [index, step] of steps.entries()) {
+    if (step.kind !== "pairs" && step.kind !== "forget") {
+      deleted[step.kind] += results[index]?.meta.changes ?? 0;
+    }
+  }
+  return deleted;
+}
+
+/**
  * `players.delete`: one batch a call over the same id ranges as `exportPlayer`. A day's
  * `player_days` row goes in the batch that deletes the last of its packets (the open day, the
  * newest of `days`, on the last call without an upper bound: a packet that commits after the call's
@@ -462,10 +515,13 @@ export async function deletePlayer(
   cursor?: string,
   hotDays = 0
 ): Promise<PlayerDeletion | "bad-cursor" | undefined> {
+  // Find what is held and the ranges of this call.
   const found = await foundOf(database, id);
   if (!found) return;
   const walk = walkOf(found.ranges, cursor);
   if (!walk) return "bad-cursor";
+
+  // Plan the statements; a game that keeps packets longer than `player_days` leaves a `forget` row.
   const last = walk.next === undefined;
   const steps = deleteSteps(database, id, found, { ranges: walk.ranges, last });
   if (last && hotDays > playerDaysKept) {
@@ -476,15 +532,14 @@ export async function deletePlayer(
         .bind(id, today)
     });
   }
+
+  // Run them in one batch and add the rows written to the day's `deletes.rows`.
   const results = await database.batch(steps.map(step => step.statement));
   const written = results.reduce((sum, result) => sum + result.meta.rows_written, 0);
   if (written > 0) await addDeleteRows(database, today, written).run();
-  const deleted = { packets: 0, quarantine: 0, days: 0, player: 0 };
-  for (const [index, step] of steps.entries()) {
-    if (step.kind !== "pairs" && step.kind !== "forget") {
-      deleted[step.kind] += results[index]?.meta.changes ?? 0;
-    }
-  }
+
+  // Tell what was deleted, and where the next call starts.
+  const deleted = deletedBy(steps, results);
   if (walk.next === undefined) return { deleted, more: false };
   return { deleted, more: true, cursor: String(walk.next) };
 }

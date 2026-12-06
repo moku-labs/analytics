@@ -58,9 +58,14 @@ export function trimQueue(
   transport: TransportSettings,
   today: string
 ): { queue: QueuedPacket[]; dropped: number } {
+  // Too old: drop the packets older than the days the queue keeps.
   const kept = queue.filter(entry => !(daysBetween(entry.day, today) > transport.queueDays));
+
+  // Too many: drop the oldest past the packet limit.
   const overCount = Math.max(0, kept.length - transport.queuePackets);
   const counted = kept.slice(overCount);
+
+  // Too big: drop the oldest until the bytes fit the storage limit.
   let bytes = 0;
   for (const entry of counted) bytes += byteLength(entry.body);
   let first = 0;
@@ -68,6 +73,7 @@ export function trimQueue(
     bytes -= byteLength(counted[first]?.body ?? "");
     first += 1;
   }
+
   const result = counted.slice(first);
   return { queue: result, dropped: queue.length - result.length };
 }

@@ -104,47 +104,48 @@ export type PostRequest = {
 };
 
 /**
- * Sends one request through `seams.fetch` with the time limit. `seams.fetch` is called at once; the
- * answer comes to `done` as the status and the text, or `undefined` on a timeout or a network
- * error. The timer and the callbacks run through `guard`.
+ * Runs a callback of one request through the guard: a failure in it is caught and counted. A
+ * request with `always` runs it even after the fuse is blown; the flag is read at each call.
+ *
+ * @param guard - The guard.
+ * @param request - The request, for its `always` flag.
+ * @param callback - The callback.
+ * @returns The callback behind the guard.
+ */
+function guardedCallback<Inputs extends unknown[]>(
+  guard: GuardApi,
+  request: PostRequest,
+  callback: (...values: Inputs) => void
+): (...values: Inputs) => void {
+  if (request.always !== true) return guard.wrap("transport", callback);
+  return (...values) => {
+    guard.read(
+      "transport",
+      () => {
+        callback(...values);
+      },
+      noop
+    );
+  };
+}
+
+/**
+ * Calls `seams.fetch` at once and hands the answer, or its absence, to `finish`. A call that throws
+ * counts as a network error.
  *
  * @param scope - The module scope.
- * @param guard - The guard.
- * @param request - The method, the URL, the exact body text and what to do with the answer.
+ * @param request - The method, the URL and the exact body text.
+ * @param signal - The signal that aborts the request at the time limit.
+ * @param finish - Called with the reply, or with nothing on a network error.
  */
-export function post(scope: Scope, guard: GuardApi, request: PostRequest): void {
-  let settled = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const guarded = <Inputs extends unknown[]>(
-    fn: (...values: Inputs) => void
-  ): ((...values: Inputs) => void) =>
-    request.always === true
-      ? (...values) => {
-          guard.read(
-            "transport",
-            () => {
-              fn(...values);
-            },
-            noop
-          );
-        }
-      : guard.wrap("transport", fn);
-  const finish = guarded((answer?: Reply) => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    request.done(answer);
-  });
-  const controller = new AbortController();
-  timer = setTimeout(
-    guarded(() => {
-      controller.abort();
-      finish();
-    }),
-    scope.transport.requestMs
-  );
+function startFetch(
+  scope: Scope,
+  request: PostRequest,
+  signal: AbortSignal,
+  finish: (answer?: Reply) => void
+): void {
   try {
-    const init = { method: request.method ?? "POST", signal: controller.signal };
+    const init = { method: request.method ?? "POST", signal };
     scope.seams
       .fetch(request.url, request.body === undefined ? init : { ...init, body: request.body })
       .then(async response => ({ status: response.status, text: await response.text() }))
@@ -155,4 +156,38 @@ export function post(scope: Scope, guard: GuardApi, request: PostRequest): void 
   } catch {
     finish();
   }
+}
+
+/**
+ * Sends one request through `seams.fetch` with the time limit. `seams.fetch` is called at once; the
+ * answer comes to `done` as the status and the text, or `undefined` on a timeout or a network
+ * error. The timer and the callbacks run through `guard`.
+ *
+ * @param scope - The module scope.
+ * @param guard - The guard.
+ * @param request - The method, the URL, the exact body text and what to do with the answer.
+ */
+export function post(scope: Scope, guard: GuardApi, request: PostRequest): void {
+  // The request ends once: by its answer, a network error or the timer, whichever comes first.
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const finish = guardedCallback(guard, request, (answer?: Reply) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    request.done(answer);
+  });
+
+  // The time limit: past `requestMs` the request is aborted and ends without an answer.
+  const controller = new AbortController();
+  timer = setTimeout(
+    guardedCallback(guard, request, () => {
+      controller.abort();
+      finish();
+    }),
+    scope.transport.requestMs
+  );
+
+  // The request itself.
+  startFetch(scope, request, controller.signal, finish);
 }

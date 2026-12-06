@@ -75,9 +75,19 @@ function projectRow(record: ProjectRecord): ProjectRow {
  */
 export function createProjectsApi(ctx: ServerContext): ProjectsModule {
   const configured = (project: string) => Object.hasOwn(ctx.config.projects, project);
-  const shared = () => ctx.require(d1Plugin).use(ctx.config.shared);
-  const db = (project: string) =>
-    ctx.require(d1Plugin).use(ctx.config.projects[project]?.database ?? "");
+  // `use` only wraps the config key in a lazy binding getter and holds no state, so one surface per
+  // database key serves every call.
+  const d1 = ctx.require(d1Plugin);
+  const surfaces = new Map<string, ReturnType<typeof d1.use>>();
+  const surfaceOf = (key: string) => {
+    const known = surfaces.get(key);
+    if (known) return known;
+    const made = d1.use(key);
+    surfaces.set(key, made);
+    return made;
+  };
+  const shared = () => surfaceOf(ctx.config.shared);
+  const db = (project: string) => surfaceOf(ctx.config.projects[project]?.database ?? "");
   const cached = (project: string) => {
     const entry = ctx.state.projects.get(project);
     return entry && Date.now() - entry.at < projectCacheMs ? entry : undefined;

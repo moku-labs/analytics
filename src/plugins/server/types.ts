@@ -28,10 +28,10 @@ import type { LookupFrame } from "./lookup";
 export type Config = {
   /** Key of the d1 instance that is the shared database. Empty: every method answers `503` `not-configured`. */
   shared: string;
-  /** Optional key of the storage (R2) instance. Without it: no source maps, no archive. */
-  bucket?: string;
-  /** Optional name of a Workers rate-limit binding (layer 2). Without it the check is skipped. */
-  rateLimit?: string;
+  /** Key of the storage (R2) instance. Empty (the default): no source maps, no archive. */
+  bucket: string;
+  /** Name of a Workers rate-limit binding (layer 2). Empty (the default): the check is skipped. */
+  rateLimit: string;
   /** Project id -> the key of that game's d1 instance. */
   projects: Record<string, { database: string }>;
 };
@@ -1155,6 +1155,28 @@ export type AuditQuery = {
 };
 
 /**
+ * A JSON value: what survives `JSON.stringify` and `JSON.parse` unchanged.
+ *
+ * @example
+ * const value: JsonValue = { metric: "economy.spend", days: [1, 2], paid: true, note: null };
+ */
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | JsonValue[]
+  | { [key: string]: JsonValue };
+
+/**
+ * The detail of an audit row: a short JSON object, never a player id.
+ *
+ * @example
+ * const detail: AuditDetail = { metric: "economy.spend", range: { from: "2026-12-01", to: "2026-12-05" } };
+ */
+export type AuditDetail = { [key: string]: JsonValue };
+
+/**
  * One audit row. A call that named a player holds a hash of the id, never the id.
  *
  * @example
@@ -1171,8 +1193,8 @@ export type AuditRow = {
   method: string;
   /** The project, or `""`. */
   project: string;
-  /** A short detail. */
-  detail: unknown;
+  /** A short detail, the JSON the call recorded. */
+  detail: JsonValue;
 };
 
 /**
@@ -1944,7 +1966,7 @@ export type AuditApi = {
     actor: AuditActor,
     method: string,
     project: string,
-    detail: unknown
+    detail: AuditDetail
   ): Promise<void>;
   /**
    * Audit rows of the range, newest first, with a cursor. Admin.

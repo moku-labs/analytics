@@ -3,6 +3,7 @@
  * back, save it after a change, end it, and the check that the server's own term has passed.
  */
 import { monthOf, monthsBetween } from "./calendar";
+import { isPause } from "./pause";
 import { playerPattern } from "./player";
 import { isObject, readKey, removeKey, writeKey } from "./store";
 import type { ForgetRequest, Scope } from "./types";
@@ -14,15 +15,6 @@ import type { ForgetRequest, Scope } from "./types";
 const termMonths = 13;
 
 /**
- * Whether a value is a whole number of at least 0.
- *
- * @param value - The value.
- * @returns Whether it is one.
- */
-const isCount = (value: unknown): value is number =>
-  typeof value === "number" && Number.isInteger(value) && value >= 0;
-
-/**
  * Reads the stored request. A key that is not a request (no valid id, no day) gives `undefined`; a
  * pause or a quiet time that is not valid starts from none.
  *
@@ -30,20 +22,20 @@ const isCount = (value: unknown): value is number =>
  * @returns The request, or `undefined`.
  */
 export function readRequest(scope: Scope): ForgetRequest | undefined {
+  // A key that is not a request gives none.
   const stored = readKey(scope, "forget");
   if (!isObject(stored) || typeof stored.id !== "string" || typeof stored.since !== "string") {
     return undefined;
   }
   if (!playerPattern.test(stored.id)) return undefined;
+
+  // A pause or a quiet time that is not valid starts from none.
   const pause = stored.pause;
   const quiet = stored.quietUntil;
   return {
     id: stored.id,
     since: stored.since,
-    pause:
-      isObject(pause) && isCount(pause.length) && isCount(pause.left)
-        ? { length: pause.length, left: pause.left }
-        : { length: 0, left: 0 },
+    pause: isPause(pause) ? { length: pause.length, left: pause.left } : { length: 0, left: 0 },
     quietUntil: typeof quiet === "number" && Number.isFinite(quiet) ? quiet : 0
   };
 }

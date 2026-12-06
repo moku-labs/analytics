@@ -202,10 +202,10 @@ export async function signedByProject(
 
 /**
  * Asks the Workers rate-limit binding named in the config, keyed `project + ":" + address`. No
- * binding named, or none of that name: never limited. The address goes nowhere else.
+ * binding named (`""` is none), or none of that name: never limited. The address goes nowhere else.
  *
  * @param env - The request's bindings.
- * @param binding - The binding name from `config.rateLimit`, or `undefined`.
+ * @param binding - The binding name from `config.rateLimit`; `""` or `undefined` is none.
  * @param project - The project id.
  * @param request - The request, for `cf-connecting-ip`.
  * @returns Whether the caller is over the limit.
@@ -218,7 +218,7 @@ export async function overRateLimit(
   project: string,
   request: Request
 ): Promise<boolean> {
-  const limiter = binding === undefined ? undefined : env[binding];
+  const limiter = binding ? env[binding] : undefined;
   if (!isRateLimit(limiter)) return false;
   const address = request.headers.get("cf-connecting-ip") ?? "";
   const { success } = await limiter.limit({ key: `${project}:${address}` });

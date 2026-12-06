@@ -18,9 +18,10 @@ export type Watcher = {
    * For each currency path whose value changed between two numbers: `economy.earn` or
    * `economy.spend` with `sum` the absolute difference, `balance` the new value and `where` from
    * `schema.where["node/outcome"]`, else `"other"`. A progress track with `path` gives
-   * `progress.complete` when the value there changes to one of its steps.
+   * `progress.complete` when the value there changes to one of its steps. The player save is read
+   * here unless the caller already holds it.
    */
-  edge: GameHooks["flow:edge"];
+  edge(event: Parameters<GameHooks["flow:edge"]>[0], player?: unknown): void;
 };
 
 /** One watched save path. */
@@ -59,9 +60,12 @@ export function createWatcher(scope: Scope, kit: Kit): Watcher {
     return { before, after };
   };
 
-  const sync: Watcher["sync"] = () => {
-    const player = playerOf(scope);
+  const takeBaseline = (player: unknown) => {
     for (const { key, path } of watchedPaths) state.watched.set(key, valueAt(player, path));
+  };
+
+  const sync: Watcher["sync"] = () => {
+    takeBaseline(playerOf(scope));
   };
 
   const economy = (player: unknown, where: string) => {
@@ -82,12 +86,14 @@ export function createWatcher(scope: Scope, kit: Kit): Watcher {
     }
   };
 
-  const edge: Watcher["edge"] = event => {
+  const edge: Watcher["edge"] = (event, player = playerOf(scope)) => {
+    // Collecting is off: the values only become the baseline.
     if (!state.on) {
-      sync();
+      takeBaseline(player);
       return;
     }
-    const player = playerOf(scope);
+
+    // Compare the values with the ones seen before, and record what changed.
     economy(player, config.schema.where?.[`${event.node}/${event.outcome}`] ?? "other");
     progress(player);
   };

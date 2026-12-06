@@ -38,6 +38,12 @@ export const putBackMs = 3_600_000;
  */
 export const stepCallsAtMost = 3;
 
+/** D1 calls of a step that lost the compare-and-set: the read and the work batch, no counters. */
+const lostStepCalls = 2;
+
+/** Rows the counter upsert of a step writes: one for `deletes.rows` and one for `deletes.read`. */
+const counterRows = 2;
+
 /**
  * What one step did.
  *
@@ -210,6 +216,45 @@ function listingWork(cursor: Cursor, listed: readonly Listed[]): Work {
 }
 
 /**
+ * The `player_days` rows of the pass on a closed day, deleted once its packets are walked.
+ *
+ * @param database - The game database.
+ * @param day - The cursor's day.
+ * @param was - The cursor's text.
+ * @returns The statement.
+ */
+function closeDayStatement(database: D1Database, day: string, was: string): D1PreparedStatement {
+  return database
+    .prepare(
+      `DELETE FROM player_days WHERE day = ? AND player IN (SELECT player FROM forget WHERE pass = 1) AND ${cursorGate}`
+    )
+    .bind(day, was);
+}
+
+/**
+ * The cursor after a walking step: on the same day while the range is not done, then on the next
+ * listed day, then to `ending` when no listed day is left.
+ *
+ * @param cursor - The cursor read.
+ * @param head - The read.
+ * @param range - Where the step reached (`to`) and whether it reached the end of the day (`done`).
+ * @param range.to - The id the step walked up to.
+ * @param range.done - Whether the step reached the end of the day.
+ * @returns The cursor to write.
+ */
+function nextCursorAfter(cursor: Cursor, head: Head, range: { to: number; done: boolean }): Cursor {
+  if (!range.done) return { ...cursor, reached: range.to };
+
+  if (head.listed !== null && head.listedFirst !== null) {
+    return { ...cursor, day: head.listed, reached: head.listedFirst };
+  }
+
+  const last =
+    head.next === null ? { day: cursor.day, reached: range.to } : { day: "", reached: 0 };
+  return { ...cursor, state: "ending", ...last };
+}
+
+/**
  * Walking: the next range of the cursor's day, at most `playerCallIds` ids from `reached`, inside
  * the day's ids (to the next day's first id, or past the newest packet for the open day). When the
  * range reaches the end of a closed day, that day's `player_days` rows of the pass go too.
@@ -221,9 +266,13 @@ function listingWork(cursor: Cursor, listed: readonly Listed[]): Work {
  * @returns The work.
  */
 function walkingWork(database: D1Database, cursor: Cursor, head: Head, was: string): Work {
+  // The range of this step, inside the cursor's day.
   const closed = head.next !== null;
   const end = head.next ?? (head.top ?? cursor.reached - 1) + 1;
   const to = Math.max(cursor.reached, Math.min(cursor.reached + playerCallIds, end));
+  const done = to >= end;
+
+  // The statements it runs: the packets of the range, then the day's player rows once it is done.
   const statements: Work["statements"] = [];
   if (to > cursor.reached) {
     const { empty, drop } = dropForgotten(
@@ -233,23 +282,12 @@ function walkingWork(database: D1Database, cursor: Cursor, head: Head, was: stri
     );
     statements.push({ kind: "packets", statement: empty }, { kind: "packets", statement: drop });
   }
-  const done = to >= end;
   if (closed && done) {
-    statements.push({
-      kind: "rows",
-      statement: database
-        .prepare(
-          `DELETE FROM player_days WHERE day = ? AND player IN (SELECT player FROM forget WHERE pass = 1) AND ${cursorGate}`
-        )
-        .bind(cursor.day, was)
-    });
+    statements.push({ kind: "rows", statement: closeDayStatement(database, cursor.day, was) });
   }
-  if (!done) return { statements, next: { ...cursor, reached: to } };
-  if (head.listed !== null && head.listedFirst !== null) {
-    return { statements, next: { ...cursor, day: head.listed, reached: head.listedFirst } };
-  }
-  const last = closed ? { day: "", reached: 0 } : { day: cursor.day, reached: to };
-  return { statements, next: { ...cursor, state: "ending", ...last } };
+
+  // Where the cursor goes next.
+  return { statements, next: nextCursorAfter(cursor, head, { to, done }) };
 }
 
 /**
@@ -309,6 +347,57 @@ function sliceStatements(
 }
 
 /**
+ * Whether the last walked day, open or closed, holds more than `playerCallIds` ids after `reached`,
+ * which sends an ending cursor back to walking. A cursor with no last day never does.
+ *
+ * @param head - The read.
+ * @param cursor - The cursor read.
+ * @returns True when the span is too long for the ending step.
+ */
+function needsRewalk(head: Head, cursor: Cursor): boolean {
+  if (cursor.day === "") return false;
+
+  const end = head.next ?? (head.top ?? 0) + 1;
+  return end - cursor.reached > playerCallIds;
+}
+
+/**
+ * The statements of the last walked day for an ending slice: its packets from `reached` (no upper
+ * bound without a later day) and its `player_days` rows of the slice.
+ *
+ * @param database - The game database.
+ * @param position - Where the cursor stands.
+ * @param position.cursor - The cursor read.
+ * @param position.head - The read.
+ * @param ids - The slice.
+ * @param was - The cursor's text.
+ * @returns The statements.
+ */
+function openDayStatements(
+  database: D1Database,
+  position: { cursor: Cursor; head: Head },
+  ids: readonly string[],
+  was: string
+): Work["statements"] {
+  const { cursor, head } = position;
+  const range =
+    head.next === null ? { from: cursor.reached } : { from: cursor.reached, to: head.next };
+  const { empty, drop } = dropForgotten(database, range, { sql: cursorGate, was }, ids);
+  return [
+    { kind: "packets", statement: empty },
+    { kind: "packets", statement: drop },
+    {
+      kind: "rows",
+      statement: database
+        .prepare(
+          `DELETE FROM player_days WHERE day = ? AND player IN (${ids.map(() => "?").join(", ")}) AND ${cursorGate}`
+        )
+        .bind(cursor.day, ...ids, was)
+    }
+  ];
+}
+
+/**
  * Ending: one slice of at most `sliceIds` ids of the pass. With a last walked day that was open,
  * first the span check (more than `playerCallIds` ids after `reached` sends the cursor back to
  * walking), then that day's packets of the slice from `reached` (no upper bound without a later
@@ -331,32 +420,22 @@ function endingWork(
   was: string
 ): Work {
   const { cursor, head, slice, today, now } = input;
+
+  // No id left: the pass is over, the cursor goes idle.
   const idle: Cursor = { ...idleCursor, n: cursor.n, ended: now };
   if (slice.length === 0) return { statements: [], next: idle };
+
+  // This slice, and the cursor after it.
   const ids = slice.slice(0, sliceIds);
   const next = slice.length > sliceIds ? { ...cursor, slice: cursor.slice + 1 } : idle;
-  const statements: Work["statements"] = [];
-  if (cursor.day !== "") {
-    const end = head.next ?? undefined;
-    if ((end ?? (head.top ?? 0) + 1) - cursor.reached > playerCallIds) {
-      return { statements: [], next: { ...cursor, state: "walking" } };
-    }
-    const range = end === undefined ? { from: cursor.reached } : { from: cursor.reached, to: end };
-    const { empty, drop } = dropForgotten(database, range, { sql: cursorGate, was }, ids);
-    statements.push(
-      { kind: "packets", statement: empty },
-      { kind: "packets", statement: drop },
-      {
-        kind: "rows",
-        statement: database
-          .prepare(
-            `DELETE FROM player_days WHERE day = ? AND player IN (${ids.map(() => "?").join(", ")}) AND ${cursorGate}`
-          )
-          .bind(cursor.day, ...ids, was)
-      }
-    );
-  }
-  return { statements: [...statements, ...sliceStatements(database, ids, today, was)], next };
+
+  // A last day grown past one step goes back to walking.
+  if (needsRewalk(head, cursor)) return { statements: [], next: { ...cursor, state: "walking" } };
+
+  // The last walked day's packets of the slice, then the slice's own statements.
+  const dayStatements =
+    cursor.day === "" ? [] : openDayStatements(database, { cursor, head }, ids, was);
+  return { statements: [...dayStatements, ...sliceStatements(database, ids, today, was)], next };
 }
 
 /**
@@ -378,7 +457,7 @@ function countStatement(
     .prepare(
       `INSERT INTO counters (day, name, value) VALUES (?1, '${deleteRowsName}', ?2), (?1, '${readName}', ?3) ON CONFLICT (day, name) DO UPDATE SET value = value + excluded.value`
     )
-    .bind(today, written + 2, read);
+    .bind(today, written + counterRows, read);
 }
 
 /**
@@ -426,6 +505,21 @@ function workOf(
 }
 
 /**
+ * Whether a day's allowance stops the step: `deletes.read` at the project's limit, or `deletes.rows`
+ * at a tenth of the budget while no request is 7 days old.
+ *
+ * @param head - The read.
+ * @param row - The project row.
+ * @param tenth - The rows of a day's delete work.
+ * @returns True when the step does nothing today.
+ */
+function isOverAllowance(head: Head, row: ProjectRow, tenth: number): boolean {
+  const readUsedUp = head.read >= row.limits.forgetRead;
+  const rowsUsedUp = head.rows >= tenth && head.old !== 1;
+  return readUsedUp || rowsUsedUp;
+}
+
+/**
  * `forgetStep`: one step of a game's sweep, by the state it reads. Nothing past a day's allowance:
  * `deletes.read` at `limits.forgetRead`, or `deletes.rows` at a tenth of the budget while no request
  * is 7 days old (E). Throws what D1 throws; the caller ends the game's work then.
@@ -434,14 +528,13 @@ function workOf(
  * @param row - The project row.
  * @param now - Server time, ms.
  * @returns What the step did.
- * @example
- * const outcome = await forgetStep(database, row, Date.now()); // { kind: "work", calls: 3, … }
  */
 export async function forgetStep(
   database: D1Database,
   row: ProjectRow,
   now: number
 ): Promise<StepOutcome> {
+  // Read the cursor, today's counters and what the state needs, in one batch.
   const today = dayOf(now);
   const tenth = tenthOf(row.budget);
   const reads = await database.batch(readStatements(database, today, tenth));
@@ -449,10 +542,11 @@ export async function forgetStep(
   const quiet = { calls: 1, written: 0, read, deleted: 0, packets: 0 };
   const [head] = rowsOf<Head>(reads[0]);
   if (!head) return { kind: "idle", ...quiet };
+
+  // Decide the work of the state read; stop when there is none or the day's allowance is used up.
   const was = head.cursor ?? cursorText(idleCursor);
-  const cursor = cursorOf(head.cursor);
   const input = {
-    cursor,
+    cursor: cursorOf(head.cursor),
     head,
     slice: rowsOf<{ player: string }>(reads[1]).map(found => found.player),
     listed: rowsOf<Listed>(reads[2]),
@@ -461,22 +555,26 @@ export async function forgetStep(
   };
   const work = workOf(database, input, was);
   if (!work) return { kind: "idle", ...quiet };
-  if (head.read >= row.limits.forgetRead || (head.rows >= tenth && head.old !== 1)) {
-    return { kind: "allowance", ...quiet };
-  }
+  if (isOverAllowance(head, row, tenth)) return { kind: "allowance", ...quiet };
+
+  // Write the work batch, ending on the compare-and-set of the cursor.
   const statements = work.statements.map(step => step.statement);
   const results = await database.batch([...statements, casStatement(database, work.next, was)]);
   const written = results.reduce((sum, result) => sum + result.meta.rows_written, 0);
   const batchRead = results.reduce((sum, result) => sum + result.meta.rows_read, 0);
-  // A won step always writes the cursor row, so `written` is at least 1 here.
+
+  // Stop when another walker changed the cursor first. A won step always writes the cursor row, so
+  // `written` is at least 1 here.
   if ((results.at(-1)?.meta.changes ?? 0) === 0) {
-    return { kind: "lost", ...quiet, calls: 2, read: read + batchRead };
+    return { kind: "lost", ...quiet, calls: lostStepCalls, read: read + batchRead };
   }
+
+  // Count the step against the day's allowances and tally what it did.
   await countStatement(database, today, written, read + batchRead).run();
   return {
     kind: "work",
-    calls: 3,
-    written: written + 2,
+    calls: stepCallsAtMost,
+    written: written + counterRows,
     read: read + batchRead,
     ...deletedBy(work, results)
   };

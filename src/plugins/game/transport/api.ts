@@ -8,16 +8,23 @@ import type { Packet, PacketFrom, Platform } from "../../../protocol";
 import { sign } from "../../../protocol";
 import { dayMs, dayOf, hourMs } from "../calendar";
 import type { ClockApi, GuardApi, TransportApi } from "../modules";
-import { isObject, readKey, writeKey } from "../store";
-import type { QueuedPacket, Scope } from "../types";
+import { doubledPause, isPause } from "../pause";
+import { isCount, isObject, readKey, writeKey } from "../store";
+import type { QueuedPacket, Scope, SessionState } from "../types";
 import { ingestUrl, post } from "../wire";
 import { createForgetSender } from "./forget";
 import { fitPacket } from "./pack";
 import { readQueue, trimQueue, writeQueue } from "./queue";
-import { isControl, longestPause, outcomeOf, quietHoursOf, readAnswer } from "./send";
+import { isControl, outcomeOf, quietHoursOf, readAnswer, type SendOutcome } from "./send";
 
 /** The platforms of contract 01. */
 const platforms: ReadonlySet<string> = new Set<Platform>(["android", "ios", "web"]);
+
+/** The id of a packet is this prefix and the random text of the seam; it is the nonce of the answer. */
+const PACKET_ID_PREFIX = "p-";
+
+/** Milliseconds in a second: the packet's `sentAfter` is in seconds. */
+const MS_PER_SECOND = 1000;
 
 /**
  * Envelope text of contract 01: at most 64 characters of `[A-Za-z0-9 ._+/()-]`.
@@ -29,15 +36,6 @@ const envelope = (text: unknown): string =>
   String(text)
     .replaceAll(/[^\w ./+()-]/g, "")
     .slice(0, 64);
-
-/**
- * Whether a value is a whole number of at least 0.
- *
- * @param value - The value.
- * @returns Whether it is one.
- */
-const isCount = (value: unknown): value is number =>
-  typeof value === "number" && Number.isInteger(value) && value >= 0;
 
 /**
  * Whether the page is a dev build or the editor's agent is on it (`dev: "auto"`).
@@ -77,6 +75,35 @@ function fromOf(scope: Scope): PacketFrom {
     ramGb: Number.isFinite(device.ramGb) ? device.ramGb : null,
     locale: envelope(device.locale),
     region: /^[A-Z]{2}$/.test(device.region) ? device.region : ""
+  };
+}
+
+/**
+ * The packet of a session: its id, the schema version, the seconds since the session began, who and
+ * what sent it, and the records.
+ *
+ * @param scope - The module scope.
+ * @param session - The open session.
+ * @param from - The `from` block, already built.
+ * @param records - The records of the buffer.
+ * @returns The packet, before it is cut to the byte cap.
+ */
+function buildPacket(
+  scope: Scope,
+  session: SessionState,
+  from: PacketFrom,
+  records: Packet["records"]
+): Packet {
+  const { config, seams } = scope;
+  return {
+    packet: `${PACKET_ID_PREFIX}${seams.random()}`,
+    schema: config.schema.version,
+    sentAfter: Math.max(0, Math.round(seams.ticks() - session.startedTicks) / MS_PER_SECOND),
+    from,
+    player: { id: session.player },
+    session: { id: session.id, sample: session.sample },
+    records,
+    dropped: 0
   };
 }
 
@@ -140,20 +167,23 @@ export function createTransportApi(
     if (isControl(stored.control)) state.control = stored.control;
     if (typeof stored.quietUntil === "number") network.quietUntil = stored.quietUntil;
     const pause = stored.pause;
-    if (isObject(pause) && isCount(pause.length) && isCount(pause.left)) {
-      network.pause = { length: pause.length, left: pause.left };
-    }
+    if (isPause(pause)) network.pause = { length: pause.length, left: pause.left };
   };
 
   const load: TransportApi["load"] = () => {
+    // What the server said and the day count of the last start.
     loadControl();
     const last = readKey(scope, "last");
     if (isObject(last) && typeof last.day === "string" && isCount(last.sent)) {
       network.last = { day: last.day, sent: last.sent };
     }
+
+    // The packets the last start left, cut to the limits.
     const trimmed = trimQueue(readQueue(scope), transport, today());
     state.queue = trimmed.queue;
     state.dropped += trimmed.dropped;
+
+    // A pause of failed starts holds the sends and uses up one start.
     if (network.pause.left > 0) {
       network.pause = { length: network.pause.length, left: network.pause.left - 1 };
       network.held = true;
@@ -162,21 +192,17 @@ export function createTransportApi(
   };
 
   const pack: TransportApi["pack"] = () => {
+    // Nothing to send without a session and a record.
     const session = state.session;
     if (session === undefined || state.buffer.length === 0) return;
+
+    // Take the buffer; a new one fills while this packet is fitted and queued.
     const from = fromOf(scope);
     const records = state.buffer;
     state.buffer = [];
-    const packet: Packet = {
-      packet: `p-${seams.random()}`,
-      schema: config.schema.version,
-      sentAfter: Math.max(0, Math.round(seams.ticks() - session.startedTicks) / 1000),
-      from,
-      player: { id: session.player },
-      session: { id: session.id, sample: session.sample },
-      records,
-      dropped: 0
-    };
+
+    // Build the packet and cut it under the byte cap.
+    const packet = buildPacket(scope, session, from, records);
     const fitted = fitPacket(packet, transport.packetBytes, state.dropped - state.reported);
     if (fitted === undefined) {
       state.dropped += records.length;
@@ -184,6 +210,8 @@ export function createTransportApi(
     }
     state.dropped += fitted.cuts;
     state.reported = state.dropped;
+
+    // A dev page logs the packet; any other page queues it.
     if (devLog()) {
       scope.log?.info("analytics:packet", fitted.body);
       return;
@@ -192,8 +220,7 @@ export function createTransportApi(
   };
 
   const retry = () => {
-    const length = Math.min(Math.max(1, network.pause.length * 2), longestPause);
-    network.pause = { length, left: length - 1 };
+    network.pause = doubledPause(network.pause);
     network.held = true;
     saveControl();
   };
@@ -214,20 +241,35 @@ export function createTransportApi(
     send();
   };
 
-  const settle = (entry: QueuedPacket, answer: { status: number; text: string } | undefined) => {
-    state.sending = false;
-    const text = answer?.text ?? "";
-    const outcome = answer === undefined ? "retry" : outcomeOf(answer.status);
-    if (outcome === "accepted") accept(entry, text);
-    else if (outcome === "lost") {
+  // What the transport does with the packet for each outcome of its answer.
+  const reactions: Record<SendOutcome, (entry: QueuedPacket, text: string) => void> = {
+    accepted: accept,
+    lost: entry => {
       remove(entry, true);
       send();
-    } else if (outcome === "missing") {
+    },
+    missing: entry => {
       remove(entry, true);
       quietFor(dayMs);
-    } else if (outcome === "quiet") quietFor(quietHoursOf(text) * hourMs);
-    else retry();
-    // A forget request that waited for this packet's answer goes next.
+    },
+    quiet: (_entry, text) => {
+      quietFor(quietHoursOf(text) * hourMs);
+    },
+    retry: () => {
+      retry();
+    }
+  };
+
+  const settle = (entry: QueuedPacket, answer: { status: number; text: string } | undefined) => {
+    // The request is over.
+    state.sending = false;
+
+    // Read the outcome: no answer is a retry.
+    const text = answer?.text ?? "";
+    const outcome = answer === undefined ? "retry" : outcomeOf(answer.status);
+
+    // Act on it, then give a forget request that waited for this answer its turn.
+    reactions[outcome](entry, text);
     if (!state.sending) forgetSender.send();
   };
 

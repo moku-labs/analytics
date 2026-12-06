@@ -11,10 +11,25 @@ import { dayMs, hourMs } from "../calendar";
 import { emitForgotten } from "../emit";
 import { blown } from "../fuse";
 import type { GuardApi } from "../modules";
+import { doubledPause } from "../pause";
 import { endRequest, isExpired, saveRequest } from "../request";
 import type { ForgetRequest, ForgottenEvent, Scope } from "../types";
 import { forgetUrl, post, type Reply } from "../wire";
-import { longestPause, readForgetAnswer } from "./send";
+import { readForgetAnswer } from "./send";
+
+/**
+ * Whether the server refuses a forget request by its status: a bad body, a bad signature or one too
+ * large. The request ends, it is not sent again.
+ *
+ * @param status - The HTTP status.
+ * @returns Whether the status is a refusal.
+ * @example
+ * isRefusedStatus(413); // true
+ * isRefusedStatus(429); // false
+ */
+function isRefusedStatus(status: number): boolean {
+  return status === 400 || status === 401 || status === 413;
+}
 
 /**
  * The sender of the forget request.
@@ -64,24 +79,40 @@ export function createForgetSender(
   };
 
   const retry = (request: ForgetRequest) => {
-    const length = Math.min(Math.max(1, request.pause.length * 2), longestPause);
-    request.pause = { length, left: length - 1 };
+    request.pause = doubledPause(request.pause);
     state.forgetHeld = true;
     saveRequest(scope);
   };
 
+  const isHeld = (request: ForgetRequest) =>
+    state.sending || state.forgetHeld || seams.now() < request.quietUntil;
+
   const answered = (request: ForgetRequest, reply: Reply) => {
     const { status } = reply;
-    if (status === 200) {
-      const answer = readForgetAnswer(reply.text);
-      if (answer === undefined) retry(request);
-      else if (answer.taken) end({ taken: true });
-      else quietFor(request, answer.quietHours * hourMs);
-    } else if (status === 429) quietFor(request, hourMs);
-    else if (status === 404) quietFor(request, dayMs);
-    else if (status === 400 || status === 401 || status === 413) {
+
+    // A status that says what to do by its code alone.
+    if (status === 429) {
+      quietFor(request, hourMs);
+      return;
+    }
+    if (status === 404) {
+      quietFor(request, dayMs);
+      return;
+    }
+    if (isRefusedStatus(status)) {
       end({ taken: false, reason: "refused", id: request.id });
-    } else retry(request);
+      return;
+    }
+    if (status !== 200) {
+      retry(request);
+      return;
+    }
+
+    // A 200: the server took the request, or says how long to stay quiet, or sent garbage.
+    const answer = readForgetAnswer(reply.text);
+    if (answer === undefined) retry(request);
+    else if (answer.taken) end({ taken: true });
+    else quietFor(request, answer.quietHours * hourMs);
   };
 
   const settle = (request: ForgetRequest, reply?: Reply) => {
@@ -107,7 +138,7 @@ export function createForgetSender(
       end({ taken: false, reason: "expired" });
       return false;
     }
-    if (state.sending || state.forgetHeld || seams.now() < request.quietUntil) return false;
+    if (isHeld(request)) return false;
     const body = JSON.stringify({ v: 1, player: request.id });
     const url = forgetUrl(config.endpoint, config.project, sign(config.key, body));
     state.sending = true;

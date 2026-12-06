@@ -19,7 +19,7 @@ import { type Certificate, parseCertificate, rawSignature } from "./der";
  * and equal to the fingerprint on Apple's page.
  *
  * @example
- * await verifyApple(proof, appleRootSha256); // the default
+ * appleRootSha256.length; // 64 hex characters, the SHA-256 of Apple Root CA - G3
  */
 export const appleRootSha256 = "63343abfb89a6a03ebb57e9b3f5fa7be7c4f5c756f3017b3a8c488c3653e9179";
 
@@ -33,6 +33,12 @@ const hashes: Readonly<Record<string, "SHA-256" | "SHA-384" | "SHA-512">> = {
   "1.2.840.10045.4.3.3": "SHA-384",
   "1.2.840.10045.4.3.4": "SHA-512"
 };
+
+/** The curve of the leaf that signs a transaction: ES256 is ECDSA on P-256. */
+const leafCurve = "P-256";
+
+/** The bytes of an ES256 JWS signature: `r` and `s`, 32 bytes each. */
+const es256SignatureBytes = 64;
 
 const notGenuine: StoreCheck = { verdict: "invalid" };
 
@@ -138,11 +144,14 @@ function objectOf(bytes: Uint8Array | undefined): Record<string, unknown> | unde
  * @returns The store's verdict.
  */
 async function check(proof: string, rootSha256: string): Promise<StoreCheck> {
+  // Split the JWS into its three parts.
   const parts = proof.split(".");
   const [head, body, tail] = parts;
   if (parts.length !== 3 || head === undefined || body === undefined || tail === undefined) {
     return notGenuine;
   }
+
+  // Read the header and walk its certificate chain to the pinned root.
   const header = objectOf(fromBase64url(head));
   const chain = header?.x5c;
   if (header?.alg !== "ES256" || !Array.isArray(chain)) return notGenuine;
@@ -151,7 +160,11 @@ async function check(proof: string, rootSha256: string): Promise<StoreCheck> {
     rootSha256
   );
   const signature = fromBase64url(tail);
-  if (leaf?.curve.name !== "P-256" || signature?.length !== 64) return notGenuine;
+  if (leaf?.curve.name !== leafCurve || signature?.length !== es256SignatureBytes) {
+    return notGenuine;
+  }
+
+  // Verify the signature with the leaf's key, then read the payload it signs.
   const signed = await crypto.subtle.verify(
     { name: "ECDSA", hash: "SHA-256" },
     await keyOf(leaf),
@@ -159,6 +172,8 @@ async function check(proof: string, rootSha256: string): Promise<StoreCheck> {
     utf8(`${head}.${body}`)
   );
   const payload = signed ? objectOf(fromBase64url(body)) : undefined;
+
+  // Accept a payload that names a transaction and a purchase date.
   const purchase = payload?.transactionId;
   const purchasedAt = payload?.purchaseDate;
   if (typeof purchase !== "string" || purchase === "") return notGenuine;
