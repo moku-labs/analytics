@@ -34,6 +34,33 @@ import { mayCall, type ReadMethod } from "./roles";
 export const listPageRows = 100;
 
 /**
+ * Days back that `issues.get` reads: the last 90 days ending today, UTC (owner, 2026-12-07). The
+ * counts per day, the phones, the screens and the top screen of an issue are all taken over them.
+ *
+ * @example
+ * const from = addDays(today, 1 - issueDays); // 89 days before today, so 90 days with it
+ */
+export const issueDays = 90;
+
+/**
+ * Phones `issues.get` lists at most: the ones with the most packets, then by name (owner,
+ * 2026-12-07).
+ *
+ * @example
+ * "SELECT device … ORDER BY count DESC, device LIMIT " + issuePhones;
+ */
+export const issuePhones = 20;
+
+/**
+ * Screens `issues.get` lists at most: the ones with the most packets, then by name (owner,
+ * 2026-12-07).
+ *
+ * @example
+ * const listed = rows.slice(0, issueScreens);
+ */
+export const issueScreens = 20;
+
+/**
  * A read method as the API exposes it.
  *
  * @example

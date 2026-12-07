@@ -445,11 +445,12 @@ export type IssueRow = {
   status: IssueStatus;
   /**
    * The screen with the most packets of the issue, over the page's range and filters (over the
-   * whole life in `issues.get`); a tie goes to the screen seen last, then to the smaller name; an
-   * empty screen never wins; `null` when no packet named a screen.
+   * last 90 days ending today in `issues.get`, the same days as its `days`, `phones` and
+   * `screens`); a tie goes to the screen seen last, then to the smaller name; an empty screen
+   * never wins; `null` when no packet named a screen.
    */
   screen: string | null;
-  /** A count per day. */
+  /** A count per day: inside the page's range in `issues.list`, the last 90 days ending today in `issues.get`. */
   days: { day: string; count: number }[];
 };
 
@@ -480,9 +481,16 @@ export type IssueView = IssueRow & {
   file?: string;
   /** Source line after the map. */
   line?: number;
-  /** Sessions by phone model. */
+  /**
+   * Packets by phone model over the last 90 days ending today: the 20 with the most packets, a
+   * tie going to the smaller name.
+   */
   phones: { device: string; count: number }[];
-  /** Sessions by screen. */
+  /**
+   * Packets by screen over the last 90 days ending today: the 20 with the most packets, a tie
+   * going to the smaller name. `screen` is taken over the same days, so it is always among them
+   * unless it is `null`.
+   */
   screens: { screen: string; count: number }[];
   /**
    * One sample: the error record and the records before it in its packet. The record's
@@ -982,8 +990,10 @@ export type ReadIssuesApi = {
    * One issue with its phones, screens, source line and one sample with its trail. All roles.
    * `players` counts the players of the issue's last 13 months up to 1 000; at 1 000
    * `playersCapped` is `true` and the value means "at least". The sample carries no player id; its
-   * record carries the error's `a.context` as stored. `screen` is the screen with the most packets
-   * over the issue's whole life (a tie: the one seen last, then the smaller name).
+   * record carries the error's `a.context` as stored. The `days`, `phones`, `screens` and `screen`
+   * are over the last 90 days ending today (UTC), not the issue's whole life: at most 90 days, 20
+   * phones and 20 screens are returned. `screen` is the screen with the most packets over those
+   * days (a tie: the one seen last, then the smaller name).
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.

@@ -7,6 +7,9 @@ import { getIssue } from "../../read/issues";
 
 type ScreenRow = { screen: string; count: number; last: string };
 
+/** The server clock of the tests: 2026-12-07 UTC. */
+const now = Date.UTC(2026, 11, 7, 10);
+
 const issue = {
   issue: 41,
   type: "TypeError",
@@ -52,7 +55,7 @@ function fakeScope(screens: ScreenRow[], seen: string[] = []): ReadScope {
 
 /** The screen `issues.get` answers with, over these rows of its `screens` statement. */
 async function pick(...screens: ScreenRow[]) {
-  const answer = await getIssue("41", fakeScope(screens));
+  const answer = await getIssue("41", fakeScope(screens), now);
   if (!answer.ok) throw new Error("expected an issue");
   return answer.value.screen;
 }
@@ -64,7 +67,8 @@ describe("issues.get", () => {
     const seen: string[] = [];
     const answer = await getIssue(
       "41",
-      fakeScope([{ screen: "shop", count: 5, last: "2026-12-04" }], seen)
+      fakeScope([{ screen: "shop", count: 5, last: "2026-12-04" }], seen),
+      now
     );
     expect(seen.filter(sql => sql.includes("FROM issue_days"))).toHaveLength(3);
     expect(answer.ok && answer.value.screens).toEqual([{ screen: "shop", count: 5 }]);

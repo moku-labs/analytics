@@ -5,11 +5,20 @@
  * `issuePlayersCap` (spec 04); an issue whose life has a sampled day is `estimated`.
  */
 import { issuePlayersCap } from "../bounds";
+import { addDays, dayOf } from "../calendar";
 import { rowsOf, whereOf } from "../sql";
 import { readStored } from "../store";
 import { none } from "../suppress";
 import type { Done, ReadResult } from "../types";
-import { listPageRows, ok, type ReadScope, refused } from "./guard";
+import {
+  issueDays,
+  issuePhones,
+  issueScreens,
+  listPageRows,
+  ok,
+  type ReadScope,
+  refused
+} from "./guard";
 import type {
   IssuePage,
   IssueRow,
@@ -113,9 +122,10 @@ type ScreenCount = { screen: string; count: number; last: string };
 /**
  * The screen with the most packets, a tie to the one seen last, then to the smaller name; an
  * empty screen never wins. The rows come ordered by packets, then by name (the order of the SQL),
- * so a later row replaces the best only when it has the same packets and a later day.
+ * so a later row replaces the best only when it has the same packets and a later day. The rows
+ * hold the top screen even when the LIMIT of the listed ones cuts it (see `issueStatements`).
  *
- * @param screens - The screens of the issue's whole life, most packets first.
+ * @param screens - The screens of the issue's last `issueDays` days, most packets first.
  * @returns The screen, or `undefined` when the issue has none.
  */
 function topScreenOf(screens: readonly ScreenCount[]): string | undefined {
@@ -129,46 +139,70 @@ function topScreenOf(screens: readonly ScreenCount[]): string | undefined {
 
 /**
  * The statements of `issues.get`, in one `batch()`: the issue and whether a day of its life was
- * sampled, then its counts per day, per phone and per screen (with the last day of each screen).
- * The days of the issue are scanned three times, once for each count.
+ * sampled, then its counts per day, per phone and per screen (with the last day of each screen)
+ * over the last `issueDays` days ending `today`. The days of the issue are scanned three times,
+ * once for each count. The phones are the first `issuePhones` by packets, then name. The screens
+ * statement ranks each screen twice, by packets then name for the list and by packets, last day
+ * then name for the top screen, and returns the first `issueScreens` of the list and the top
+ * screen when the list cuts it (a tie on packets is decided by the last day, so the top screen can
+ * be past the cut): at most `issueScreens + 1` rows, listed rows first.
  *
  * @param database - The game database.
  * @param id - The row id of the issue.
+ * @param today - Today, UTC; the last of the days read.
  * @returns The statements: issue, days, phones, screens.
  */
-function issueStatements(database: D1Database, id: number): D1PreparedStatement[] {
-  const of = (sql: string) => database.prepare(sql).bind(id);
+function issueStatements(database: D1Database, id: number, today: string): D1PreparedStatement[] {
+  const from = addDays(today, 1 - issueDays);
+  const inWindow = (sql: string) => database.prepare(sql).bind(id, from, today);
+  const life = "FROM issue_days WHERE issue = ?1 AND day >= ?2 AND day <= ?3";
   return [
-    of(
-      `SELECT i.*, EXISTS (SELECT 1 FROM days d WHERE d.day >= i.first_day AND d.day <= i.last_day
+    database
+      .prepare(
+        `SELECT i.*, EXISTS (SELECT 1 FROM days d WHERE d.day >= i.first_day AND d.day <= i.last_day
          AND d.estimated = 1) AS estimated FROM issues i WHERE i.issue = ?`
+      )
+      .bind(id),
+    inWindow(`SELECT day, SUM(count) AS count ${life} GROUP BY day ORDER BY day`),
+    inWindow(
+      `SELECT device, SUM(count) AS count ${life} GROUP BY device ORDER BY count DESC, device LIMIT ${issuePhones}`
     ),
-    of("SELECT day, SUM(count) AS count FROM issue_days WHERE issue = ? GROUP BY day ORDER BY day"),
-    of(
-      "SELECT device, SUM(count) AS count FROM issue_days WHERE issue = ? GROUP BY device ORDER BY count DESC, device"
-    ),
-    of(
-      "SELECT screen, SUM(count) AS count, MAX(day) AS last FROM issue_days WHERE issue = ? GROUP BY screen ORDER BY count DESC, screen"
+    inWindow(
+      `SELECT screen, count, last FROM (
+         SELECT screen, SUM(count) AS count, MAX(day) AS last,
+           ROW_NUMBER() OVER (ORDER BY SUM(count) DESC, screen) AS listed,
+           ROW_NUMBER() OVER (PARTITION BY screen = '' ORDER BY SUM(count) DESC, MAX(day) DESC, screen) AS place
+         ${life} GROUP BY screen)
+       WHERE listed <= ${issueScreens} OR (screen <> '' AND place = 1) ORDER BY count DESC, screen`
     )
   ];
 }
 
 /**
  * `issues.get`: the issue, its count per day, its phones and screens (sessions each), and one
- * sample with its trail. `404` for an id that names no issue.
+ * sample with its trail. The days, phones, screens and the top screen are taken over the last
+ * `issueDays` days ending today; at most `issuePhones` phones and `issueScreens` screens are
+ * listed. `404` for an id that names no issue.
  *
  * @param issue - The issue id of the path.
  * @param scope - The game database.
+ * @param now - Server time, ms; its day is "today".
  * @returns The issue.
  */
-export async function getIssue(issue: string, scope: ReadScope): Promise<ReadResult<IssueView>> {
+export async function getIssue(
+  issue: string,
+  scope: ReadScope,
+  now: number
+): Promise<ReadResult<IssueView>> {
   // Refuse an id that is not a row id.
   const id = issueIdOf(issue);
   if (id === undefined) return refused(404, "not-found");
 
   // Read the issue with its counts, and refuse an id that names no issue.
   const { database } = scope;
-  const [found, days, phones, screens] = await database.batch(issueStatements(database, id));
+  const [found, days, phones, screens] = await database.batch(
+    issueStatements(database, id, dayOf(now))
+  );
   const [row] = rowsOf<StoredIssue>(found);
   if (!row) return refused(404, "not-found");
 
@@ -182,7 +216,7 @@ export async function getIssue(issue: string, scope: ReadScope): Promise<ReadRes
     ...(row.file === null ? {} : { file: row.file }),
     ...(row.line === null ? {} : { line: row.line }),
     phones: rowsOf<{ device: string; count: number }>(phones),
-    screens: counted.map(({ screen, count }) => ({ screen, count })),
+    screens: counted.slice(0, issueScreens).map(({ screen, count }) => ({ screen, count })),
     ...(sample ? { sample } : {})
   });
 }

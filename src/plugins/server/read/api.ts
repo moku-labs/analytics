@@ -76,7 +76,7 @@ export function createReadApi(ctx: ServerContext, modules: ReadModules): ReadApi
     issues: {
       list: guarded(ctx, modules, "issues.list", isIssuesQuery, listIssues),
       get: guarded(ctx, modules, "issues.get", isIssueInput, (input, scope) =>
-        getIssue(input.issue, scope)
+        getIssue(input.issue, scope, Date.now())
       ),
       setStatus: guarded(ctx, modules, "issues.setStatus", isIssueStatusInput, setIssueStatus)
     },
