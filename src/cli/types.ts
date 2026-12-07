@@ -201,6 +201,34 @@ export type DeleteProjectInput = {
 };
 
 /**
+ * The input of `setProjectApps`. `registry`, `shared` and `stage` say which entry of the registry
+ * and which shared database the app identifiers go to; they mean what they mean in `deleteProject`.
+ *
+ * @example
+ * const input: SetProjectAppsInput = {
+ *   name: "memory-missing", stage: "production", registry: "analytics.projects.json",
+ *   shared: "console", apps: ["studio.kitto.memorymissing", "studio.kitto.memorymissing.debug"]
+ * };
+ */
+export type SetProjectAppsInput = {
+  /** The project's slug. */
+  name: string;
+  /** The deploy stage. */
+  stage: string;
+  /**
+   * The new app identifiers, replacing the stored list: 1 to 4 distinct ids by `isAppId`, the
+   * release id first.
+   */
+  apps: string[];
+  /** Path of the registry file `analytics.projects.json`. */
+  registry: string;
+  /** The base name of the console's shared D1 database; a stage other than `production` adds `-<stage>`. */
+  shared: string;
+  /** `true`: the local D1 of `wrangler dev` only; no Cloudflare call. */
+  local?: boolean;
+};
+
+/**
  * The input of `registerSchema`. `registry`, `shared` and `stage` say which entry of the registry
  * and which shared database the schema goes to.
  *

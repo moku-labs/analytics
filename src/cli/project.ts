@@ -15,7 +15,8 @@ import type {
   ListProjectsInput,
   RegisterSchemaInput,
   Registry,
-  RegistryEntry
+  RegistryEntry,
+  SetProjectAppsInput
 } from "./types";
 
 /**
@@ -856,4 +857,50 @@ export async function registerSchema(
   if (failed !== undefined) return { ok: false, error: failed };
   io.print(`schema ${input.schema.version} stored for ${input.project}`);
   return { ok: true, value: { version: input.schema.version } };
+}
+
+/**
+ * Sets the app identifiers of an existing project: one `UPDATE projects SET apps = <json> WHERE
+ * project = <id>` on the stage's shared database, the id taken from the registry entry the name
+ * has for the stage. The project id, its keys and the registry file stay as they are (the registry
+ * holds no apps). Refuses, before anything runs, a stage that `stageProblem` refuses, a list that
+ * is not 1 to 4 valid distinct app ids (the rule of `createProject`) and a name the registry does
+ * not have for the stage. A statement that changes no row (no such row in the database) is not
+ * detected: Wrangler's output is not read. A running server keeps the old list for at most 60
+ * seconds. With `local: true` it runs on the local D1 of `wrangler dev`.
+ *
+ * @param input - The project, its stage and the new list of app ids.
+ * @param io - The command, file and print seam.
+ * @returns The project id and the stored list, or the reason nothing was stored.
+ * @example
+ * const result = await setProjectApps(
+ *   { name: "memory-missing", stage: "production", registry: "analytics.projects.json",
+ *     shared: "console", apps: ["studio.kitto.memorymissing", "studio.kitto.memorymissing.debug"] },
+ *   io
+ * );
+ * // { ok: true, value: { project: "mm7k2", apps: ["studio.kitto.memorymissing", …] } }
+ */
+export async function setProjectApps(
+  input: SetProjectAppsInput,
+  io: CliIo
+): Promise<CliResult<{ project: string; apps: string[] }>> {
+  // Refuse a bad stage and a bad list of apps before anything is read or run.
+  const refusal = stageProblem(input.stage) ?? appsRefusal(input.apps);
+  if (refusal !== undefined) return { ok: false, error: refusal };
+
+  // Find the project in the registry for the stage; its id is the row to change.
+  const place = input.local === true ? "local" : input.stage;
+  const registry = await readRegistry(io, input.registry);
+  if (typeof registry === "string") return { ok: false, error: registry };
+  const entry = registry.projects.find(
+    known => known.name === input.name && known.stages.includes(place)
+  );
+  if (!entry) return { ok: false, error: `${input.name} is not in ${place}` };
+
+  // One statement on the stage's shared database, then say so.
+  const sql = `UPDATE projects SET apps = ${sqlText(JSON.stringify(input.apps))} WHERE project = ${sqlText(entry.project)}`;
+  const failed = await runSteps([sharedStep(io, "set the apps", input, sql)]);
+  if (failed !== undefined) return { ok: false, error: failed };
+  io.print(`apps of ${input.name} in ${place}: ${input.apps.join(", ")}`);
+  return { ok: true, value: { project: entry.project, apps: [...input.apps] } };
 }

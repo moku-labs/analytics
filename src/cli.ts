@@ -6,7 +6,13 @@
 export { printFields } from "./cli/fields";
 export type { MigrationFolders } from "./cli/migrations";
 export { migrationsFolders } from "./cli/migrations";
-export { createProject, deleteProject, listProjects, registerSchema } from "./cli/project";
+export {
+  createProject,
+  deleteProject,
+  listProjects,
+  registerSchema,
+  setProjectApps
+} from "./cli/project";
 export { compileMap, uploadMaps } from "./cli/sourcemaps";
 export type {
   CliIo,
@@ -19,6 +25,7 @@ export type {
   RegisterSchemaInput,
   Registry,
   RegistryEntry,
+  SetProjectAppsInput,
   UploadIo,
   UploadMapsInput
 } from "./cli/types";

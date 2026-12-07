@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * @file The `moku-analytics` bin: `sourcemaps upload` and `fields` (contract 05, "Commands the
- * game's build runs"), and the admin's `project create | list | delete` and `schema register`.
+ * game's build runs"), and the admin's `project create | list | delete | apps` and `schema register`.
  * Argument parsing only: the work is done by the helpers of `./cli`. Output goes through the
  * branded console of `@moku-labs/common/cli` (MC1).
  */
@@ -9,7 +9,14 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { type BrandConsole, createBrandConsole } from "@moku-labs/common/cli";
-import { projectCreate, projectDelete, projectList, schemaRegister, usage } from "./cli/commands";
+import {
+  projectApps,
+  projectCreate,
+  projectDelete,
+  projectList,
+  schemaRegister,
+  usage
+} from "./cli/commands";
 import { printFields } from "./cli/fields";
 import { runCommand } from "./cli/shell";
 import { uploadMaps } from "./cli/sourcemaps";
@@ -216,6 +223,7 @@ const handlers = new Map<string, Handler>([
   ["project create", projectCreate],
   ["project list", projectList],
   ["project delete", projectDelete],
+  ["project apps", projectApps],
   ["schema register", schemaRegister]
 ]);
 
