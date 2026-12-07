@@ -62,7 +62,8 @@ type Context = {
   query: HealthQuery;
   today: string;
   days: Map<string, DayState>;
-  players: PlayerCell[];
+  /** The stored players cells, by `playerKey`; empty when the query reads none. */
+  players: Map<string, PlayerCell>;
 };
 
 /** The cells a row by time reads. */
@@ -216,6 +217,19 @@ function levelsOf(query: HealthQuery): { version: string; platform: string } | u
 }
 
 /**
+ * The key of a stored players cell in the index of an answer.
+ *
+ * @param day - The cell's day.
+ * @param k1 - The cell's first key.
+ * @param version - The cell's version level.
+ * @param platform - The cell's platform level.
+ * @returns The key.
+ */
+function playerKey(day: string, k1: string, version: string, platform: string): string {
+  return JSON.stringify([day, k1, version, platform]);
+}
+
+/**
  * The player value of a row by time: the `sessions.count` players of exactly one day, version
  * level and platform level.
  *
@@ -237,13 +251,7 @@ function timePlayers(
   const why = dayWhy(state, only, context.today);
   if (why) return { ...missing(why), scaled: false };
   const wanted = version ?? levels.version;
-  const stored = context.players.find(
-    cell =>
-      cell.day === only &&
-      cell.k1 === "sessions.count" &&
-      cell.version === wanted &&
-      cell.platform === levels.platform
-  );
+  const stored = context.players.get(playerKey(only, "sessions.count", wanted, levels.platform));
   if (!stored) return { ...missing("filter"), scaled: false };
   const scale = scaleOf(state);
   return { ...playersOf(Math.round(stored.players * scale), stored.behind), scaled: scale !== 1 };
@@ -408,12 +416,8 @@ function crashedOf(
   if (from !== to || !levels || dayWhy(state, from, context.today)) {
     return { crashedPlayers: none, scaled: false };
   }
-  const stored = context.players.find(
-    cell =>
-      cell.day === from &&
-      cell.k1 === `${metric}\u001F${key}` &&
-      cell.version === levels.version &&
-      cell.platform === levels.platform
+  const stored = context.players.get(
+    playerKey(from, `${metric}\u001F${key}`, levels.version, levels.platform)
   );
   const scale = scaleOf(state);
   return { crashedPlayers: Math.round((stored?.players ?? 0) * scale), scaled: scale !== 1 };
@@ -501,35 +505,53 @@ function kindRows(
 }
 
 /**
- * The summed cells of the range and the stored players the rows may read.
+ * The statement of the summed cells of the range.
  *
  * @param database - The game database.
  * @param query - The query.
- * @returns The statements: cells, then players.
+ * @returns The statement.
  */
-function healthStatements(database: D1Database, query: HealthQuery): D1PreparedStatement[] {
+function cellsStatement(database: D1Database, query: HealthQuery): D1PreparedStatement {
   const [by] = query.by;
   const byTime = by === "day" || by === "version";
   const metrics = byTime ? timeMetrics : [kinds[by].status, ...phoneMetrics];
-  const crash = byTime ? "sessions.count" : kinds[by].crash;
   const where = whereOf(query.filters, ["version", "platform"], 4);
   const group = byTime ? "day, version, metric, k1" : "metric, k1, k2";
-  return [
-    database
-      .prepare(
-        `SELECT ${byTime ? "day, version" : "'' AS day, '' AS version"}, metric, k1, ${byTime ? "''" : "k2"} AS k2,
+  return database
+    .prepare(
+      `SELECT ${byTime ? "day, version" : "'' AS day, '' AS version"}, metric, k1, ${byTime ? "''" : "k2"} AS k2,
            SUM(count) AS count, SUM(sum) AS sum, SUM(sessions) AS sessions
          FROM metrics WHERE day >= ?1 AND day <= ?2 AND metric IN (SELECT value FROM json_each(?3))${where.sql}
          GROUP BY ${group}`
-      )
-      .bind(query.range.from, query.range.to, JSON.stringify(metrics), ...where.values),
-    database
-      .prepare(
-        `SELECT day, metric || IIF(?3 = 'sessions.count', '', char(31) || k1) AS k1, version, platform, players, behind
+    )
+    .bind(query.range.from, query.range.to, JSON.stringify(metrics), ...where.values);
+}
+
+/**
+ * The statement of the stored players the rows may read, or `undefined` when no row can: a row
+ * reads one day, one version level and one platform level, so a list of versions or platforms,
+ * several days with no day in the group (by version), and several days by phone, memory or screen
+ * read none.
+ *
+ * @param database - The game database.
+ * @param query - The query.
+ * @returns The statement, or `undefined`.
+ */
+function playersStatement(
+  database: D1Database,
+  query: HealthQuery
+): D1PreparedStatement | undefined {
+  const [by] = query.by;
+  const byTime = by === "day" || by === "version";
+  const oneDay = query.range.from === query.range.to;
+  if (!levelsOf(query) || !(oneDay || (byTime && query.by.includes("day")))) return;
+  const crash = byTime ? "sessions.count" : kinds[by].crash;
+  return database
+    .prepare(
+      `SELECT day, metric || IIF(?3 = 'sessions.count', '', char(31) || k1) AS k1, version, platform, players, behind
          FROM metric_players WHERE day >= ?1 AND day <= ?2 AND metric = ?3 AND k2 = ''`
-      )
-      .bind(query.range.from, query.range.to, crash)
-  ];
+    )
+    .bind(query.range.from, query.range.to, crash);
 }
 
 /**
@@ -547,16 +569,24 @@ export async function queryHealth(
   query: HealthQuery,
   now: number
 ): Promise<HealthAnswer> {
-  const [cells, players, days, through] = await database.batch([
-    ...healthStatements(database, query),
-    ...dayStatements(database, query.range)
+  // One batch: the cells, the days, and the stored players when a row can read them.
+  const wanted = playersStatement(database, query);
+  const [cells, days, through, players] = await database.batch([
+    cellsStatement(database, query),
+    ...dayStatements(database, query.range),
+    ...(wanted ? [wanted] : [])
   ]);
   const known = daysOf(days, through);
   const context: Context = {
     query,
     today: dayOf(now),
     days: new Map(known.days.map(day => [day.day, day])),
-    players: rowsOf<PlayerCell>(players)
+    players: new Map(
+      rowsOf<PlayerCell>(players).map(cell => [
+        playerKey(cell.day, cell.k1, cell.version, cell.platform),
+        cell
+      ])
+    )
   };
   const [by] = query.by;
   const summed = rowsOf<Cell>(cells);

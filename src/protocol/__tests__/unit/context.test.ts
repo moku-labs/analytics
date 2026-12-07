@@ -1,7 +1,7 @@
 /* oxlint-disable unicorn/no-null -- a number that is not finite becomes `null`, and a context that is `null` is refused: both are values under test */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ContextInput, ErrorContext, TrimOptions } from "../../context";
-import { checkContext, trimContext, utf8Length } from "../../context";
+import { checkContext, trimContext, utf8Length, withoutPlayer } from "../../context";
 import { limits } from "../../limits";
 import { utf8 } from "../../sign";
 import { playerId } from "./fixtures";
@@ -44,6 +44,14 @@ function counted<T extends object>(value: T): { value: T; reads: { count: number
   };
   return { value: wrap(value) as T, reads };
 }
+
+/** A value parsed from JSON text, as a request body is: a `__proto__` key in it is an own key. */
+const parsed = (json: string): Record<string, unknown> =>
+  JSON.parse(json) as Record<string, unknown>;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("utf8Length", () => {
   // Catches a byte count that differs from what is sent: the queue cap and the packet cap would
@@ -266,5 +274,124 @@ describe("checkContext", () => {
       }
     };
     expect(checkContext(value, playerId)).toBeUndefined();
+  });
+
+  // Catches an own key `__proto__` of a request body that sets the prototype of the copy: the
+  // copy measures 2 bytes and its prototype holds a 47 000 character part that passes the byte
+  // bound and is stored.
+  it("drops a context whose own __proto__ key hides a part over the byte bound", () => {
+    const hidden = parsed(`{"__proto__":{"player":"${"x".repeat(47_000)}"}}`);
+    expect(Object.keys(hidden)).toEqual(["__proto__"]);
+    expect(checkContext(hidden, playerId)).toBeUndefined();
+    // A small one is no part: nothing is read through the prototype of the copy.
+    expect(checkContext(parsed('{"__proto__":{"player":{"gold":1}}}'), playerId)).toEqual({});
+  });
+
+  // Catches a nested own `__proto__` key that changes the prototype of a stored object: every
+  // lookup on it then finds fields nobody sent.
+  it("keeps a nested __proto__ key as data and leaves the prototype of the copy alone", () => {
+    const kept = checkContext(parsed('{"player":{"__proto__":{"admin":true},"gold":1}}'), playerId);
+    const player = kept?.player as Record<string, unknown>;
+    expect(Object.getPrototypeOf(player)).toBe(Object.prototype);
+    expect("admin" in player).toBe(false);
+    expect(JSON.stringify(player)).toBe('{"__proto__":{"admin":true},"gold":1}');
+  });
+});
+
+describe("withoutPlayer", () => {
+  // The privacy rule: catches an id left in a text after the first one, and an empty id that would
+  // put a marker between every character.
+  it("replaces every occurrence of the id by …, and an empty id replaces nothing", () => {
+    expect(withoutPlayer(`a ${playerId} b ${playerId}`, playerId)).toBe("a … b …");
+    expect(withoutPlayer("no id here", playerId)).toBe("no id here");
+    expect(withoutPlayer("abc", "")).toBe("abc");
+  });
+});
+
+describe("trimContext: a key named __proto__", () => {
+  // Catches an own `__proto__` key of a save (parsed from JSON) that sets the prototype of the
+  // trimmed copy: the key vanishes from the context and the object inherits what it held.
+  it("keeps it as data, in the walk and in the byte cut, and changes no prototype", () => {
+    const kept = trim({ player: parsed('{"__proto__":{"admin":true},"gold":1}') }).player as Record<
+      string,
+      unknown
+    >;
+    expect(Object.getPrototypeOf(kept)).toBe(Object.prototype);
+    expect("admin" in kept).toBe(false);
+    expect(Object.getOwnPropertyDescriptor(kept, "__proto__")?.value).toEqual({ admin: true });
+
+    const big = parsed(
+      `{"__proto__":{"a":"${"x".repeat(150)}","b":"${"y".repeat(150)}"},"gold":1}`
+    );
+    const cut = trim({ player: big }, { bytes: 200 });
+    const player = cut.player as Record<string, unknown>;
+    expect(cut.cut).toEqual(["player.__proto__"]);
+    expect(Object.getPrototypeOf(player)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(player, "__proto__")?.value).toEqual({ "…": 2 });
+    expect(player.gold).toBe(1);
+  });
+});
+
+describe("trimContext: the work is bounded by nodes", () => {
+  // Catches a walk that spends nothing on a removed entry: a 5 000 000 entry array of holes (each
+  // read as undefined and dropped) is read to its end at the moment of an error.
+  it("reads a sparse array of 5 000 000 holes in a flow payload within the node bound", () => {
+    const holes: unknown[] = [];
+    holes.length = 5_000_000;
+    const { value, reads } = counted(holes);
+    const flow = { path: "p", mode: "live", stack: [{ flow: "f", node: "n", input: value }] };
+    const context = trim({ flow });
+    expect(reads.count).toBeLessThanOrEqual(limits.context.nodes + limits.context.depth + 2);
+    const input = at(context.flow, ["stack"]) as { input: unknown[] }[];
+    expect(input[0]?.input).toEqual([{ "…": expect.any(Number) }]);
+    expect((input[0]?.input[0] as { "…": number })["…"]).toBeGreaterThan(4_990_000);
+  });
+
+  // Catches a typed array walked as an object: `Object.keys` of a 1 000 000 byte array makes a
+  // million strings, and a Map, a Set, a Date or a buffer is sent as `{}`, silently emptied.
+  it("turns a typed array, a buffer, a Map, a Set and a Date into a marker before any key is read", () => {
+    const keys = vi.spyOn(Object, "keys");
+    const blob = new Uint8Array(1_000_000);
+    const flow = { path: "p", mode: "live", stack: [{ flow: "f", node: "n", input: blob }] };
+    const context = trim({
+      flow,
+      player: {
+        buffer: new ArrayBuffer(8),
+        map: new Map([[1, 2]]),
+        set: new Set([1]),
+        date: new Date(0)
+      }
+    });
+    const widest = Math.max(
+      ...keys.mock.results.map(result => (result.type === "return" ? result.value.length : 0))
+    );
+    expect(widest).toBeLessThan(100);
+    expect(at(context.flow, ["stack"])).toEqual([{ flow: "f", node: "n", input: { "…": 1 } }]);
+    expect(context.player).toEqual({
+      buffer: { "…": 1 },
+      map: { "…": 1 },
+      set: { "…": 1 },
+      date: { "…": 1 }
+    });
+  });
+
+  // Catches keys that cost nothing: 10 000 never-sent keys are skipped without a count, so the
+  // walk is bounded by neither the budget nor the keys it keeps; and a rest that is counted key
+  // by key after the budget ran out. The calls of `toLowerCase`, one per key looked at, count it.
+  it("counts skipped keys against the budget and looks at no key after it ran out", () => {
+    const secrets = Object.fromEntries(Array.from({ length: 10_000 }, (_, i) => [`token${i}`, i]));
+    const lower = vi.spyOn(String.prototype, "toLowerCase");
+    const context = trim({ player: { ...secrets, gold: 1 } }, { nodes: 100 });
+    // The part, then 99 skipped keys; the 100th entry finds no budget: 10 001 keys, 99 gone.
+    expect(context.player).toEqual({ "…": 10_001 - 99 });
+    expect(lower.mock.calls.length).toBeLessThanOrEqual(100 + 2);
+
+    lower.mockClear();
+    const wide = Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [`k${i}`, i]));
+    const part = trim({ player: wide }, { nodes: 100 }).player as Record<string, unknown>;
+    // The part and 98 keys are read; the 100th entry finds no budget: 99 keys kept, the rest counted.
+    expect(Object.keys(part)).toHaveLength(100);
+    expect(part["…"]).toBe(20_000 - 99);
+    expect(lower.mock.calls.length).toBeLessThanOrEqual(100 + 2);
   });
 });

@@ -118,8 +118,7 @@ function dropOrdinary(packet: Packet, limit: number): number {
  * @param base - The losses to report before any cut.
  * @returns The body and the cuts, or `undefined` when even the last cut does not fit.
  * @example
- * const fitted = fitPacket(packet, transport.packetBytes, state.core.dropped - state.transport.reported);
- * if (fitted !== undefined) queue.push({ day, body: fitted.body, bytes: utf8Length(fitted.body) });
+ * fitPacket(packet, 48_000, 2); // { body: '{"packet":"p-1",…,"dropped":2}', cuts: 0 }: it fits, nothing is cut
  */
 export function fitPacket(packet: Packet, limit: number, base: number): Fitted | undefined {
   let cuts = 0;

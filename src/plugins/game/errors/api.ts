@@ -7,6 +7,7 @@
  */
 import { limits } from "../../../protocol";
 import type { ErrorContext } from "../../../protocol/context";
+import { withoutPlayer } from "../../../protocol/context";
 import type {
   ContextApi,
   ErrorName,
@@ -37,6 +38,9 @@ const writers: Readonly<Record<ErrorName, string>> = {
   "error.gpu-lost": "renderer"
 };
 
+/** The type, the message and the stack of an error, as the record carries them. */
+type ErrorParts = { type: string; message: string; stack: string };
+
 /** The page's event target: `addEventListener` on `globalThis`, where the page has one. */
 type Page = {
   addEventListener(type: string, listener: (event: Event) => void): void;
@@ -49,8 +53,10 @@ type Page = {
  *
  * @param error - The thrown value.
  * @returns Its parts.
+ * @example
+ * partsOf("boom"); // { type: "string", message: "boom", stack: "" }
  */
-export function partsOf(error: unknown): { type: string; message: string; stack: string } {
+export function partsOf(error: unknown): ErrorParts {
   if (isObject(error) || error instanceof Error) {
     const { name, message, stack } = error as {
       name?: unknown;
@@ -64,6 +70,23 @@ export function partsOf(error: unknown): { type: string; message: string; stack:
     };
   }
   return { type: typeof error, message: String(error), stack: "" };
+}
+
+/**
+ * The parts of an error without the player's id: every occurrence in the type, the message and the
+ * stack becomes `…`, so the id never reaches the buffer or the dedupe keys. An empty id changes
+ * nothing.
+ *
+ * @param parts - The parts.
+ * @param player - The player id.
+ * @returns The parts without the id.
+ */
+function withoutId(parts: ErrorParts, player: string): ErrorParts {
+  return {
+    type: withoutPlayer(parts.type, player),
+    message: withoutPlayer(parts.message, player),
+    stack: withoutPlayer(parts.stack, player)
+  };
 }
 
 /**
@@ -105,8 +128,9 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
   const record: ErrorsApi["record"] = (name, error, handled, flowEvent) => {
     if (!state.core.on) return;
 
-    // A repeat of an error seen this session only counts.
-    const { type, message, stack } = partsOf(error);
+    // A repeat of an error seen this session only counts; its text never holds the player's id.
+    const player = state.sessions.session?.player ?? state.identity.player ?? "";
+    const { type, message, stack } = withoutId(partsOf(error), player);
     const key = `${type}|${message}|${stack.split("\n", 1)[0] ?? ""}`;
     const seen = state.errors.errors.get(key);
     if (seen !== undefined) {
@@ -120,11 +144,18 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
       return;
     }
 
-    // Record it with the screen and the game state at this moment.
+    // Record it with the screen and, when the record will be taken, the game state at this moment.
     state.errors.errors.set(key, 1);
     const screen = state.core.screen === "" ? {} : { screen: state.core.screen };
-    const fields = { type, message, stack, handled, ...contextOf(flowEvent), ...screen };
-    records.add(name, "error", writers[name], fields);
+    const context = records.accepts(name) ? contextOf(flowEvent) : {};
+    records.add(name, "error", writers[name], {
+      type,
+      message,
+      stack,
+      handled,
+      ...context,
+      ...screen
+    });
 
     // Mark the session and send the packet at once when the network is open.
     state.errors.lastError = type;
@@ -136,18 +167,25 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
     typeof value === "object" && value !== null && state.guard.own.has(value);
 
   const listen: ErrorsApi["listen"] = () => {
+    // A server render or a worker has no page: nothing to listen to.
     const page = pageOf();
     if (page === undefined) return noop;
+
+    // An error event carries the thrown value, or only a message (a cross-origin script).
     const onError = guard.wrap("errors", (event: Event) => {
       const thrown: unknown = Reflect.get(event, "error");
       if (isOwn(thrown)) return;
       const message: unknown = Reflect.get(event, "message");
       record("error.exception", thrown ?? { name: "Error", message }, false);
     });
+
+    // A rejection carries its reason.
     const onRejection = guard.wrap("errors", (event: Event) => {
       const reason: unknown = Reflect.get(event, "reason");
       if (!isOwn(reason)) record("error.rejection", reason, false);
     });
+
+    // Both are added, and the remover takes both off.
     page.addEventListener("error", onError);
     page.addEventListener("unhandledrejection", onRejection);
     return () => {

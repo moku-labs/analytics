@@ -219,6 +219,16 @@ export function createRecordsApi(scope: Scope): RecordsApi {
     add(name, "info", "game", { ...input.fields });
   };
 
+  const accepts: RecordsApi["accepts"] = name => {
+    const session = state.sessions.session;
+    return (
+      state.core.on &&
+      session?.kept === true &&
+      Object.hasOwn(config.schema.fields, name) &&
+      allowed(state, name)
+    );
+  };
+
   const addFirst: RecordsApi["addFirst"] = (name, sev, by, fields) => {
     // A record that made room for itself, or was dropped, leaves the length as it was: it stays.
     const before = state.records.buffer.length;
@@ -244,5 +254,5 @@ export function createRecordsApi(scope: Scope): RecordsApi {
     state.records.buffer = [];
   };
 
-  return { add, addFirst, track, fieldsOf, take, clear };
+  return { add, accepts, addFirst, track, fieldsOf, take, clear };
 }

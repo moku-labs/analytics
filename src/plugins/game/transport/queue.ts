@@ -10,6 +10,17 @@ import { isObject, readKey, writeKey } from "../store";
 import type { QueuedPacket, Scope, TransportSettings } from "../types";
 
 /**
+ * Whether a stored entry is a packet: an object with the day and the body as text. Its `bytes` are
+ * read apart, because an older install did not store them.
+ *
+ * @param entry - The stored entry.
+ * @returns Whether it holds a day and a body.
+ */
+function isStoredPacket(entry: unknown): entry is { day: string; body: string; bytes?: unknown } {
+  return isObject(entry) && typeof entry.day === "string" && typeof entry.body === "string";
+}
+
+/**
  * Reads the stored queue; an unreadable value is an empty queue, an unreadable entry is left out.
  * An entry without a valid byte count (an older install) is measured once here.
  *
@@ -21,9 +32,7 @@ export function readQueue(scope: Scope): QueuedPacket[] {
   if (!Array.isArray(stored)) return [];
   const queue: QueuedPacket[] = [];
   for (const entry of stored) {
-    if (!isObject(entry) || typeof entry.day !== "string" || typeof entry.body !== "string") {
-      continue;
-    }
+    if (!isStoredPacket(entry)) continue;
     const stated = entry.bytes;
     const isCounted = typeof stated === "number" && Number.isInteger(stated) && stated >= 0;
     const bytes = isCounted ? stated : utf8Length(entry.body);
@@ -62,8 +71,10 @@ export function trimQueue(
   transport: TransportSettings,
   today: string
 ): { queue: QueuedPacket[]; dropped: number } {
-  // Too old: drop the packets older than the days the queue keeps.
-  const kept = queue.filter(entry => !(daysBetween(entry.day, today) > transport.queueDays));
+  // Too old: drop the packets older than the days the queue keeps (a day that cannot be read stays).
+  const isTooOld = (entry: QueuedPacket): boolean =>
+    daysBetween(entry.day, today) > transport.queueDays;
+  const kept = queue.filter(entry => !isTooOld(entry));
 
   // Too many: drop the oldest past the packet limit.
   const overCount = Math.max(0, kept.length - transport.queuePackets);

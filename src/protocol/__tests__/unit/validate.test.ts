@@ -121,6 +121,25 @@ describe("checkPacket: each of the nine steps", () => {
     expect(dropped.droppedFields).toBe(1);
   });
 
+  // The privacy rule on the server: catches the player id reaching `issues.message` through the
+  // text of an error (a forged or an older build), every occurrence and also one the cut at 300
+  // characters would leave as a prefix.
+  it("8: every occurrence of the player id in an error's type, message and stack becomes …", () => {
+    const error = record("error.exception", {
+      type: `Err${playerId}`,
+      message: `a ${playerId} b ${playerId}`,
+      stack: `Error: x\n  at ${playerId} (a.js:1:1)\n  at ${playerId}`
+    });
+    const edge = record("error.flow", { message: `${"m".repeat(295)}${playerId}` });
+    const a = okOf(checkPacket(packetOf([error, edge]), schema, defaultSwitches)).packet.records;
+    expect(a[0]?.a).toEqual({
+      type: "Err…",
+      message: "a … b …",
+      stack: "Error: x\n  at … (a.js:1:1)\n  at …"
+    });
+    expect(a[1]?.a.message).toBe(`${"m".repeat(295)}…`);
+  });
+
   // Catches an older build's error trail stored as a field, or ending the pass of a whole packet
   // when unknown fields quarantine.
   it("8: the trail of an older build is dropped and counted, whatever the switches say", () => {

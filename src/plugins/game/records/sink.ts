@@ -20,13 +20,16 @@ import type { Scope } from "../types";
  */
 export function createLogSink(scope: Scope, kit: Kit): LogSink {
   const { state, config } = scope;
+
+  // The schema is frozen config: its names are looked up as a set built once.
+  const names: ReadonlySet<string> = new Set(config.schema.names);
   const write = kit.guard.wrap("log", (entry: Parameters<LogSink["write"]>[0]) => {
     // Never the plugin's own entries.
     if (!state.core.on || entry.event.startsWith("analytics:")) return;
 
     // An entry the schema does not know becomes `log.unknown`, with its level and no fields.
     const name = `log.${entry.event}`;
-    if (!config.schema.names.includes(name) || name === "log.unknown") {
+    if (!names.has(name) || name === "log.unknown") {
       kit.records.add("log.unknown", entry.level, "log", {});
       return;
     }

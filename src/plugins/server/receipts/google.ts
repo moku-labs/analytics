@@ -61,15 +61,34 @@ function namesProduct(item: unknown, product: string): boolean {
 function verdictOf(body: object | undefined, token: string, product: string): StoreCheck {
   if (!body) return unverified;
   const { purchaseStateContext, purchaseCompletionTime, productLineItem } = body as PurchaseV2;
+
+  // Read the state: a cancelled purchase is not genuine, a state other than purchased is unknown.
   const state = purchaseStateContext?.purchaseState;
   if (state === "CANCELLED") return notGenuine;
   if (state !== "PURCHASED") return unverified;
+
+  // A purchase of another product is not genuine.
   const items = Array.isArray(productLineItem) ? productLineItem : [];
   if (!items.some(item => namesProduct(item, product))) return notGenuine;
+
+  // The completion time is the purchase date; one that cannot be read cannot be checked.
   const purchasedAt =
     typeof purchaseCompletionTime === "string" ? Date.parse(purchaseCompletionTime) : Number.NaN;
   if (!Number.isFinite(purchasedAt)) return unverified;
   return { verdict: "valid", purchase: token, purchasedAt };
+}
+
+/** The statuses about the caller (`401`, `403`) or the rate (`429`), not about the token. */
+const callerStatuses: ReadonlySet<number> = new Set([401, 403, 429]);
+
+/**
+ * Whether a status is a client error: a `4xx`.
+ *
+ * @param status - The HTTP status.
+ * @returns Whether it is in `400` to `499`.
+ */
+function isClientError(status: number): boolean {
+  return status >= 400 && status < 500;
 }
 
 /**
@@ -80,7 +99,7 @@ function verdictOf(body: object | undefined, token: string, product: string): St
  * @returns Whether to ask the next app.
  */
 function isUnknownHere(status: number): boolean {
-  return status >= 400 && status < 500 && status !== 401 && status !== 403 && status !== 429;
+  return isClientError(status) && !callerStatuses.has(status);
 }
 
 /**

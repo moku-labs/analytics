@@ -103,6 +103,31 @@ describe("errors: what a thrown value becomes", () => {
   });
 });
 
+describe("errors: the player id", () => {
+  // The privacy rule: catches the player id reaching the server in the text of an error (a message
+  // that names the save, a stack with a path) when the context already leaves it out.
+  it("every occurrence of the id in the type, the message and the stack is replaced by …", () => {
+    const { kit, state } = started();
+    const player = state.sessions.session?.player ?? "";
+    expect(player).not.toBe("");
+    const error = Object.assign(new Error(`save of ${player} failed for ${player}`), {
+      name: `Err${player}`,
+      stack: `Error: x\n  at ${player} (a.js:1:1)\n  at ${player}`
+    });
+    kit.errors.record("error.flow", error, true);
+    kit.errors.record("error.flow", error, true);
+    expect(errorsIn(state.records.buffer)).toMatchObject([
+      {
+        type: "Err…",
+        message: "save of … failed for …",
+        stack: "Error: x\n  at … (a.js:1:1)\n  at …"
+      }
+    ]);
+    expect([...state.errors.errors.keys()].join("")).not.toContain(player);
+    expect([...state.errors.errors.values()]).toEqual([2]);
+  });
+});
+
 describe("errors: the page listeners", () => {
   // Catches a script error with no error object (a cross-origin "Script error.") dropped, and a
   // rejection of a plugin failure counted as the game's: both come through the page's events.

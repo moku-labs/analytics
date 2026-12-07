@@ -88,13 +88,16 @@ describe("receipts: Google through the plugin's own store calls", () => {
   });
 
   // Catches the 30-day rule skipped for Google: an old purchase would be recorded.
-  it("a Google purchase 31 days old is unverified and stores nothing", async () => {
+  it("a Google purchase 31 days old is unverified and stores no receipt", async () => {
     const fetch = fakeGoogle(purchased("2026-11-04T12:00:00Z"));
     const test = await bench({ secrets: { ANALYTICS_GOOGLE_SERVICE_ACCOUNT: account }, fetch });
     at(now);
     expect(await check(test, "old-token")).toEqual({ verdict: "unverified" });
     expect(await rows(test.game, "SELECT * FROM receipts")).toEqual([]);
-    expect(await rows(test.game, "SELECT * FROM counters")).toEqual([]);
+    // The check is counted, like any unverified one.
+    expect(await rows(test.game, "SELECT name, value FROM counters")).toEqual([
+      { name: "receipts.unverified", value: 1 }
+    ]);
   });
 
   // Catches a hand-written row of many ids asking Google once per id: the row is read to 4.

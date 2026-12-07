@@ -483,6 +483,38 @@ describe("context", () => {
     expect(log.trace).not.toHaveBeenCalled();
   });
 
+  // Hard rule 3: catches a context built (the flow, the ui tree, the whole save, the log) for an
+  // error that the records door then refuses: a session left out by sampling, or the error family
+  // switched off by the server.
+  it("a session that is not kept, or control.off: [error], reads nothing from the engine", () => {
+    const refusals: [string, (state: ReturnType<typeof withHost>["state"]) => void][] = [
+      [
+        "not kept",
+        state => {
+          if (state.sessions.session !== undefined) state.sessions.session.kept = false;
+        }
+      ],
+      [
+        "off",
+        state => {
+          state.transport.control.off = ["error"];
+        }
+      ]
+    ];
+    for (const [label, refuse] of refusals) {
+      const engine = engineOf();
+      const { kit, state, has, require, log } = withHost(engine);
+      refuse(state);
+      kit.errors.record("error.exception", new TypeError("x"), false);
+      expect(state.records.buffer.filter(entry => entry.name.startsWith("error."))).toEqual([]);
+      expect(has, label).not.toHaveBeenCalled();
+      expect(require, label).not.toHaveBeenCalled();
+      expect(log.trace, label).not.toHaveBeenCalled();
+      expect(engine.flow.state, label).not.toHaveBeenCalled();
+      expect(state.errors.contextOff, label).toBe(false);
+    }
+  });
+
   // Bug: a bound of the config does not take effect, so a game cannot make its context smaller.
   it("each bound of the config changes its part", () => {
     const deep = {

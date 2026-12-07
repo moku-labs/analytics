@@ -45,6 +45,11 @@ function playersCell(day: string, k1: string, patch: Partial<PlayerCell> = {}): 
   return { day, k1, version: "*", platform: "*", players: 0, behind: 0, ...patch };
 }
 
+/** One stored `sessions.count` players cell, with as many players as there are behind it. */
+function storedCount(day: string, version: string, platform: string, players: number): PlayerCell {
+  return playersCell(day, "sessions.count", { version, platform, players, behind: players });
+}
+
 /** One `days` row. */
 function dayRow(day: string, patch: Partial<DayRow> = {}): DayRow {
   return {
@@ -58,21 +63,38 @@ function dayRow(day: string, patch: Partial<DayRow> = {}): DayRow {
   };
 }
 
-/** A database that answers the one batch of `queryHealth` with these rows. */
-function fakeDatabase(rows: {
-  cells?: Cell[];
-  players?: PlayerCell[];
-  days?: DayRow[];
-  through?: string | null;
-}): D1Database {
-  const statement = { bind: () => statement };
-  const results = [
-    { results: rows.cells ?? [] },
-    { results: rows.players ?? [] },
-    { results: rows.days ?? [] },
-    { results: [{ through: rows.through ?? null }] }
+/** A statement that remembers its SQL. */
+function prepare(sql: string) {
+  const statement = { sql, bind: () => statement };
+  return statement;
+}
+
+/**
+ * A database that answers the one batch of `queryHealth` with these rows: each statement of the
+ * batch gets the rows of the table it reads, and its SQL is pushed onto `seen`.
+ */
+function fakeDatabase(
+  rows: {
+    cells?: Cell[];
+    players?: PlayerCell[];
+    days?: DayRow[];
+    through?: string | null;
+  },
+  seen: string[] = []
+): D1Database {
+  const answers: [string, unknown[]][] = [
+    ["FROM metrics ", rows.cells ?? []],
+    ["FROM metric_players ", rows.players ?? []],
+    ["FROM days WHERE day >=", rows.days ?? []],
+    ["MAX(day) AS through", [{ through: rows.through ?? null }]]
   ];
-  return { prepare: () => statement, batch: async () => results } as unknown as D1Database;
+  const batch = async (statements: { sql: string }[]) => {
+    seen.push(...statements.map(statement => statement.sql));
+    return statements.map(({ sql }) => ({
+      results: answers.find(([part]) => sql.includes(part))?.[1] ?? []
+    }));
+  };
+  return { prepare, batch } as unknown as D1Database;
 }
 
 /** A status cell: `count` sessions that ended this way. */
@@ -383,5 +405,89 @@ describe("sessions.health by phone, memory and screen", () => {
       now
     );
     expect(listed.rows.map(row => row.crashedPlayers)).toEqual([null, null]);
+  });
+});
+
+describe("sessions.health reads the stored players only where a row can use them", () => {
+  const day = "2026-12-04";
+  const one = { from: day, to: day };
+  const wide = { from: "2026-12-03", to: day };
+
+  /** Whether the batch of a query holds the `metric_players` statement. */
+  async function asksPlayers(query: Omit<HealthQuery, "project">): Promise<boolean> {
+    const seen: string[] = [];
+    await queryHealth(
+      fakeDatabase({ days: [dayRow(day)] }, seen),
+      { project: "mm7k2", ...query },
+      now
+    );
+    return seen.some(sql => sql.includes("metric_players"));
+  }
+
+  // Catches a statement that scans `metric_players` for a query whose rows are then thrown away:
+  // a range of several days with no day in the group, by phone or screen over several days, and a
+  // list of versions or platforms (no stored row has such a level). Each costs rows read for nothing.
+  it("leaves the statement out when its rows could never be read", async () => {
+    expect(await asksPlayers({ range: wide, by: ["version"] })).toBe(false);
+    expect(
+      await asksPlayers({ range: one, by: ["day"], filters: { version: ["1.0.3", "1.0.4"] } })
+    ).toBe(false);
+    expect(await asksPlayers({ range: wide, by: ["device"] })).toBe(false);
+    expect(await asksPlayers({ range: wide, by: ["screen"] })).toBe(false);
+    expect(
+      await asksPlayers({ range: one, by: ["ramGb"], filters: { platform: ["ios", "web"] } })
+    ).toBe(false);
+  });
+
+  // Catches the opposite mistake: a statement left out of a query that does read it, so every
+  // player value turns into "filter".
+  it("keeps the statement for one day, several days by day, and a single level", async () => {
+    expect(await asksPlayers({ range: one, by: ["version"] })).toBe(true);
+    expect(await asksPlayers({ range: wide, by: ["day"] })).toBe(true);
+    expect(await asksPlayers({ range: wide, by: ["day", "version"] })).toBe(true);
+    expect(await asksPlayers({ range: wide, by: ["day"], filters: { platform: ["ios"] } })).toBe(
+      true
+    );
+    expect(await asksPlayers({ range: one, by: ["device"] })).toBe(true);
+    expect(await asksPlayers({ range: one, by: ["screen"], filters: { version: "1.0.3" } })).toBe(
+      true
+    );
+  });
+
+  // Catches an index of the stored players that drops a part of the key (the day, the version level
+  // or the platform level), so a row would read another cell's players. Two days, two versions and
+  // a platform cell next to the "*" one, each with its own value.
+  it("by day and version, each row reads the cell of its own day, version and platform level", async () => {
+    const days = ["2026-12-02", "2026-12-03"];
+    const cells = days.flatMap(each => [
+      cell(each, "sessions.status", "ok", { count: 6, sessions: 6, version: "1.0.3" }),
+      cell(each, "sessions.status", "ok", { count: 7, sessions: 7, version: "1.0.4" })
+    ]);
+    const players = [
+      storedCount("2026-12-02", "1.0.3", "ios", 11),
+      storedCount("2026-12-02", "1.0.3", "*", 12),
+      storedCount("2026-12-02", "1.0.4", "ios", 13),
+      storedCount("2026-12-03", "1.0.3", "ios", 21),
+      storedCount("2026-12-03", "1.0.4", "ios", 23),
+      storedCount("2026-12-03", "1.0.4", "*", 24)
+    ];
+    const database = fakeDatabase({ cells, players, days: days.map(each => dayRow(each)) });
+    const range = { from: days[0] as string, to: days[1] as string };
+    const answer = await queryHealth(
+      database,
+      { project: "mm7k2", range, by: ["day", "version"], filters: { platform: "ios" } },
+      now
+    );
+    expect(answer.rows.map(row => [row.day, row.version, row.players])).toEqual([
+      ["2026-12-02", "1.0.3", 11],
+      ["2026-12-02", "1.0.4", 13],
+      ["2026-12-03", "1.0.3", 21],
+      ["2026-12-03", "1.0.4", 23]
+    ]);
+    const all = await queryHealth(database, { project: "mm7k2", range, by: ["day"] }, now);
+    expect(all.rows.map(row => [row.day, row.players])).toEqual([
+      ["2026-12-02", null],
+      ["2026-12-03", null]
+    ]);
   });
 });

@@ -40,6 +40,12 @@ export type RecordsApi = {
    */
   add(name: string, sev: Severity, by: string, fields: { [field: string]: FieldValue }): void;
   /**
+   * Whether `add` would take a record of this name now, a full buffer apart: the collector is on,
+   * the session is kept by sampling, the name is in `schema.names` and `control` lets it through.
+   * Asks, changes nothing and counts nothing: a caller asks it before it builds an expensive field.
+   */
+  accepts(name: string): boolean;
+  /**
    * `add`, and the record goes to the front of the buffer when it was taken without making room: a
    * `session.start` written late still comes first in its packet.
    */

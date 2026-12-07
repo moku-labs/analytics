@@ -308,6 +308,18 @@ const flowFrames = 5;
 /** The never-sent names in lower case. */
 const neverSentLower = neverSent.map(name => name.toLowerCase());
 
+/** The code points below this take one byte in UTF-8. */
+const oneByteBelow = 0x80;
+
+/** The code points below this take two bytes in UTF-8. */
+const twoBytesBelow = 0x8_00;
+
+/** The last code point of the basic plane; a code point above it is a surrogate pair, 4 bytes. */
+const lastBasicPoint = 0xff_ff;
+
+/** The parts from the last: the order in which the byte budget cuts them. */
+const partsLastFirst: readonly ContextPart[] = contextParts.toReversed();
+
 /** No exclude path below this point. */
 const noTails: readonly (readonly string[])[] = Object.freeze([]);
 
@@ -319,8 +331,9 @@ type Holder = { out: Container; cut: number };
 
 /**
  * An object or an array being walked: its source, its keys, the next entry, what it builds, its
- * depth and the exclude paths below it. Entries are read one at a time, so a container larger than
- * the node budget is never read whole.
+ * depth and the exclude paths below it. Values are read one at a time and every step spends the
+ * node budget, so a container larger than the budget is never read whole: only the list of keys of
+ * one plain object is taken at once.
  */
 type Cursor = {
   source: object;
@@ -348,13 +361,37 @@ export function utf8Length(text: string): number {
   let bytes = 0;
   for (let index = 0; index < text.length; index += 1) {
     const point = text.codePointAt(index) ?? 0;
-    if (point > 0xff_ff) {
+    if (point > lastBasicPoint) {
       bytes += 4;
       index += 1;
-    } else if (point < 0x80) bytes += 1;
-    else bytes += point < 0x8_00 ? 2 : 3;
+    } else if (point < oneByteBelow) bytes += 1;
+    else bytes += point < twoBytesBelow ? 2 : 3;
   }
   return bytes;
+}
+
+/**
+ * Whether a text holds the player's id. An empty id is held by no text.
+ *
+ * @param text - The text.
+ * @param player - The player id.
+ * @returns Whether the text contains it.
+ */
+function holdsPlayer(text: string, player: string): boolean {
+  return player !== "" && text.includes(player);
+}
+
+/**
+ * A text with every occurrence of the player's id replaced by `…`. An empty id replaces nothing.
+ *
+ * @param text - The text.
+ * @param player - The player id.
+ * @returns The text without the id.
+ * @example
+ * withoutPlayer("save of Qm3x0c1bq7yJfT2aV9dKzA failed", "Qm3x0c1bq7yJfT2aV9dKzA"); // "save of … failed"
+ */
+export function withoutPlayer(text: string, player: string): string {
+  return player === "" ? text : text.replaceAll(player, cutKey);
 }
 
 /**
@@ -368,13 +405,24 @@ function bytesOf(value: ContextValue | ErrorContext): number {
 }
 
 /**
+ * Whether a value is a plain object of a game: its own keys are its content. A typed array, a
+ * buffer, a `Map`, a `Set` or a `Date` is not, and no key of it is ever listed.
+ *
+ * @param value - The value.
+ * @returns Whether it is one.
+ */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && Object.prototype.toString.call(value) === "[object Object]";
+}
+
+/**
  * Whether a value is a marker: an object whose one key is `"…"`, holding a number.
  *
  * @param value - The value.
  * @returns Whether it is one.
  */
 function isMarker(value: unknown): value is ContextMarker {
-  if (!isRecord(value)) return false;
+  if (!isPlainObject(value)) return false;
   const keys = Object.keys(value);
   return keys.length === 1 && keys[0] === cutKey && typeof value[cutKey] === "number";
 }
@@ -388,7 +436,7 @@ function isMarker(value: unknown): value is ContextMarker {
 function markerOf(value: unknown): ContextMarker {
   if (isMarker(value)) return { [cutKey]: value[cutKey] };
   if (Array.isArray(value) || typeof value === "string") return { [cutKey]: value.length };
-  return { [cutKey]: isRecord(value) ? Object.keys(value).length : 1 };
+  return { [cutKey]: isPlainObject(value) ? Object.keys(value).length : 1 };
 }
 
 /**
@@ -413,7 +461,7 @@ function cutText(text: string, max: number): string {
   if (text.length <= max) return text;
   if (max <= 1) return cutKey;
   let end = max - 1;
-  if ((text.codePointAt(end - 1) ?? 0) > 0xff_ff) end -= 1;
+  if ((text.codePointAt(end - 1) ?? 0) > lastBasicPoint) end -= 1;
   return `${text.slice(0, end)}${cutKey}`;
 }
 
@@ -431,16 +479,35 @@ function weightOf(value: unknown, key: string): number {
 }
 
 /**
- * Puts a value into a container being built.
+ * Sets a key of an object being built. The key `__proto__` is defined as an own key: assigned, it
+ * would set the prototype of the copy, hide what it holds from every count and make the copy
+ * inherit fields nobody sent.
  *
- * @param holder - The container.
+ * @param out - The object.
+ * @param key - The key.
+ * @param value - The value.
+ */
+function setKey(out: { [key: string]: ContextValue }, key: string, value: ContextValue): void {
+  if (key === "__proto__") {
+    Object.defineProperty(out, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true
+    });
+  } else out[key] = value;
+}
+
+/**
+ * Puts a value into a container being built: pushed to an array, set by key in an object.
+ *
+ * @param into - The container.
  * @param key - The key in an object, already cut.
  * @param value - The value.
  */
-function put(holder: Holder, key: string, value: ContextValue): void {
-  const { out } = holder;
-  if (Array.isArray(out)) out.push(value);
-  else out[key] = value;
+function placeValue(into: Container, key: string, value: ContextValue): void {
+  if (Array.isArray(into)) into.push(value);
+  else setKey(into, key, value);
 }
 
 /**
@@ -472,7 +539,7 @@ function isRemoved(value: unknown, player: string): boolean {
   if (type === "undefined" || type === "function" || type === "symbol" || type === "bigint") {
     return true;
   }
-  return type === "string" && player !== "" && (value as string).includes(player);
+  return typeof value === "string" && holdsPlayer(value, player);
 }
 
 /**
@@ -484,7 +551,7 @@ function isRemoved(value: unknown, player: string): boolean {
  * @returns Whether its entry is kept.
  */
 function isWalked(key: string, player: string, tails: readonly (readonly string[])[]): boolean {
-  if (isNeverSent(key) || (player !== "" && key.includes(player))) return false;
+  if (isNeverSent(key) || holdsPlayer(key, player)) return false;
   return !tails.some(tail => tail.length === 1 && tail[0] === key);
 }
 
@@ -504,8 +571,10 @@ function tailsBelow(
 }
 
 /**
- * The next entry of a container being walked, skipping the keys that are not walked. An array's
- * elements keep the exclude paths of the array.
+ * The next entry of a container being walked: one step, whatever the entry. A key that is not
+ * walked (a never-sent name, the player id, an excluded path) is a step with no value, which is
+ * never read, so the caller counts it and drops it. An array's elements keep the exclude paths of
+ * the array.
  *
  * @param cursor - The container.
  * @param player - The player id.
@@ -513,6 +582,8 @@ function tailsBelow(
  */
 function nextEntry(cursor: Cursor, player: string): Entry | undefined {
   const { source, keys, tails } = cursor;
+
+  // An array: the element at the index, which a hole reads as `undefined`.
   if (keys === undefined) {
     const items = source as readonly unknown[];
     if (cursor.index >= items.length) return undefined;
@@ -520,18 +591,19 @@ function nextEntry(cursor: Cursor, player: string): Entry | undefined {
     cursor.index += 1;
     return { value, key: "", tails };
   }
-  while (cursor.index < keys.length) {
-    const key = keys[cursor.index] ?? "";
-    cursor.index += 1;
-    if (!isWalked(key, player, tails)) continue;
-    return { value: Reflect.get(source, key), key, tails: tailsBelow(tails, key) };
-  }
-  return undefined;
+
+  // An object: the key at the index; its value is read only when the key is walked.
+  if (cursor.index >= keys.length) return undefined;
+  const key = keys[cursor.index] ?? "";
+  cursor.index += 1;
+  if (!isWalked(key, player, tails)) return { value: undefined, key, tails };
+  return { value: Reflect.get(source, key), key, tails: tailsBelow(tails, key) };
 }
 
 /**
- * The weight of the entries of a container not read yet, without reading their values: one each,
- * the last counted by its own weight (a marker's count or a `"…"` key's number).
+ * The weight of the entries of a container not read yet, in no more than one read and one key
+ * test, whatever their number: one each, the last counted by its own weight (a marker's count or a
+ * `"…"` key's number) unless its key is not walked, which is never read.
  *
  * @param cursor - The container.
  * @param player - The player id.
@@ -539,20 +611,20 @@ function nextEntry(cursor: Cursor, player: string): Entry | undefined {
  */
 function restOf(cursor: Cursor, player: string): number {
   const { source, keys, index, tails } = cursor;
+
+  // An array: the elements left, the last by its weight.
   if (keys === undefined) {
     const items = source as readonly unknown[];
     if (index >= items.length) return 0;
     return items.length - index - 1 + weightOf(items.at(-1), "");
   }
-  let count = 0;
-  let last: string | undefined;
-  for (let at = index; at < keys.length; at += 1) {
-    const key = keys[at] ?? "";
-    if (!isWalked(key, player, tails)) continue;
-    count += 1;
-    last = key;
-  }
-  return last === undefined ? 0 : count - 1 + weightOf(Reflect.get(source, last), last);
+
+  // An object: the keys left, whether walked or not, the last by its weight.
+  const left = keys.length - index;
+  if (left <= 0) return 0;
+  const last = keys.at(-1) ?? "";
+  const lastWeight = isWalked(last, player, tails) ? weightOf(Reflect.get(source, last), last) : 1;
+  return left - 1 + lastWeight;
 }
 
 /**
@@ -579,33 +651,44 @@ function exhaust(walk: Walk): void {
 function visit(walk: Walk, entry: Entry, holder: Holder, depth: number, holders: Holder[]): void {
   const { value, key } = entry;
   const { options } = walk;
-  if (isRemoved(value, options.player)) return;
+
+  // Every step spends the budget, a removed or skipped entry too; with none left it is only counted.
   if (walk.seen >= options.nodes) {
     holder.cut += weightOf(value, key);
     exhaust(walk);
     return;
   }
   walk.seen += 1;
+  if (isRemoved(value, options.player)) return;
+
+  // A primitive is kept as JSON keeps it, its text cut.
   const name = cutText(key, options.text);
   if (typeof value !== "object" || value === null) {
     const kept = primitiveOf(value as string | number | boolean | null);
-    put(holder, name, typeof kept === "string" ? cutText(kept, options.text) : kept);
+    placeValue(holder.out, name, typeof kept === "string" ? cutText(kept, options.text) : kept);
     return;
   }
-  if (isMarker(value) || depth > options.depth) {
-    put(holder, name, markerOf(value));
+
+  // What is no plain object or array (a buffer, a Map), a marker met again and what is too deep
+  // become a marker, with none of their keys listed.
+  const isContainer = Array.isArray(value) || isPlainObject(value);
+  if (!isContainer || isMarker(value) || depth > options.depth) {
+    placeValue(holder.out, name, markerOf(value));
     return;
   }
+
+  // A container is built empty and opened for the walk.
   const opened: Holder = { out: Array.isArray(value) ? [] : {}, cut: 0 };
   holders.push(opened);
-  put(holder, name, opened.out);
+  placeValue(holder.out, name, opened.out);
   const keys = Array.isArray(value) ? undefined : Object.keys(value);
   walk.cursors.push({ source: value, keys, index: 0, holder: opened, depth, tails: entry.tails });
 }
 
 /**
  * Walks one part within the shared node budget and the rules, one entry at a time and without
- * recursion: the work is bounded by `nodes`, whatever the size of the part.
+ * recursion: every step, removed and skipped entries included, spends the budget, so the work is
+ * bounded by `nodes` whatever the size of the part (the keys of one plain object are listed once).
  *
  * @param walk - The trim.
  * @param value - The part as read.
@@ -617,19 +700,26 @@ function walkPart(
   value: unknown,
   tails: readonly (readonly string[])[]
 ): ContextValue | undefined {
+  // The part goes into a root holder under one key; the walk opens its containers from there.
   const root: Holder = { out: {}, cut: 0 };
   const holders: Holder[] = [];
   visit(walk, { value, key: "part", tails }, root, 1, holders);
+
+  // Walk the innermost open container, one entry at a time, until none is open.
   for (let cursor = walk.cursors.at(-1); cursor !== undefined; cursor = walk.cursors.at(-1)) {
     const entry = nextEntry(cursor, walk.options.player);
     if (entry === undefined) walk.cursors.pop();
     else visit(walk, entry, cursor.holder, cursor.depth + 1, holders);
   }
+
+  // A container that lost entries to the budget ends with a marker counting them.
   for (const holder of holders) {
     if (holder.cut === 0) continue;
     if (Array.isArray(holder.out)) holder.out.push({ [cutKey]: holder.cut });
     else holder.out[cutKey] = holder.cut;
   }
+
+  // The part, or a marker when only the budget saw it, or nothing.
   const out = root.out as { [key: string]: ContextValue };
   if (Object.hasOwn(out, "part")) return out.part;
   return root.cut > 0 ? { [cutKey]: root.cut } : undefined;
@@ -654,9 +744,12 @@ function isObjectValue(value: ContextValue | undefined): value is { [key: string
  * @returns The part within its bytes as far as these two cuts go.
  */
 function boundFlow(flow: ContextValue, flowBytes: number): ContextValue {
+  // A flow with no stack, or one that fits, is left as it is.
   if (!isObjectValue(flow) || !Array.isArray(flow.stack) || bytesOf(flow) <= flowBytes) {
     return flow;
   }
+
+  // First cut: the frame inputs become markers, outermost first, until it fits.
   const frames = [...flow.stack];
   const bounded = { ...flow, stack: frames };
   for (const [index, frame] of frames.entries()) {
@@ -664,6 +757,8 @@ function boundFlow(flow: ContextValue, flowBytes: number): ContextValue {
     if (!isObjectValue(frame) || !Object.hasOwn(frame, "input") || isMarker(frame.input)) continue;
     frames[index] = { ...frame, input: markerOf(frame.input) };
   }
+
+  // Second cut: still over, the stack keeps its top frames after one marker counting the rest.
   const real = frames.filter(frame => !isMarker(frame));
   if (bytesOf(bounded) <= flowBytes || real.length <= flowFrames) return bounded;
   let dropped = 0;
@@ -691,13 +786,18 @@ function cutBranches(
   part: ContextPart,
   budget: { bytes: number; size: number }
 ): number {
+  // Only an object or an array that is not already a marker has branches.
   const value = draft[part];
   if ((!Array.isArray(value) && !isObjectValue(value)) || isMarker(value)) return budget.size;
   const container = value;
+
+  // The branches that are not markers yet, the largest first.
   const branches = Object.entries(container)
     .filter(([, child]) => !isMarker(child))
     .map(([key, child]) => ({ key, child, bytes: bytesOf(child) }))
     .toSorted((first, second) => second.bytes - first.bytes);
+
+  // Replace them by markers while over, each listed in `cut`, when the marker is smaller.
   let size = budget.size;
   for (const { key, child, bytes } of branches) {
     if (size <= budget.bytes) break;
@@ -706,7 +806,7 @@ function cutBranches(
     const gain = bytes - bytesOf(replacement) - bytesOf(name) - 1;
     if (gain <= 0) continue;
     if (Array.isArray(container)) container[Number(key)] = replacement;
-    else container[key] = replacement;
+    else setKey(container, key, replacement);
     draft.cut = [...(draft.cut ?? []), name];
     size -= gain;
   }
@@ -722,14 +822,17 @@ function cutBranches(
  * @returns The context within its bytes.
  */
 function fitBytes(draft: Draft, bytes: number): ErrorContext {
+  // First ladder: branches of each part from the last, while the size still shrinks.
   let size = bytesOf(draft);
-  for (const part of [...contextParts].toReversed()) {
+  for (const part of partsLastFirst) {
     for (let before = Number.POSITIVE_INFINITY; size > bytes && size < before; ) {
       before = size;
       size = cutBranches(draft, part, { bytes, size });
     }
   }
-  for (const part of [...contextParts].toReversed()) {
+
+  // Second ladder: whole parts from the last, each listed in `cut`.
+  for (const part of partsLastFirst) {
     const value = draft[part];
     if (size <= bytes) break;
     if (value === undefined || isMarker(value)) continue;
@@ -737,6 +840,8 @@ function fitBytes(draft: Draft, bytes: number): ErrorContext {
     draft.cut = [...(draft.cut ?? []), part];
     size = bytesOf(draft);
   }
+
+  // What does not fit after both is removed.
   return size <= bytes ? draft : { cut: ["removed"] };
 }
 
@@ -778,11 +883,15 @@ function stringsOf(value: unknown): string[] {
 export function trimContext(input: ContextInput, options: TrimOptions): ErrorContext {
   const walk: Walk = { options, seen: 0, cursors: [], done: false };
   const draft: Draft = {};
+
+  // Walk the parts in order within one budget; a part left out whole is never read.
   for (const part of contextParts) {
     const value = input[part];
     if (isRemoved(value, options.player)) continue;
     const tails = options.exclude.filter(path => path[0] === part).map(path => path.slice(1));
     if (tails.some(tail => tail.length === 0)) continue;
+
+    // After the budget ran out a part is only a marker counting what it holds.
     if (walk.done) {
       draft[part] = { [cutKey]: weightOf(value, "") };
       continue;
@@ -791,10 +900,14 @@ export function trimContext(input: ContextInput, options: TrimOptions): ErrorCon
     if (trimmed === undefined) continue;
     draft[part] = part === "flow" ? boundFlow(trimmed, options.flowBytes) : trimmed;
   }
+
+  // The two lists pass unchanged.
   const missing = stringsOf(input.missing);
   const cut = stringsOf(input.cut);
   if (missing.length > 0) draft.missing = missing;
   if (cut.length > 0) draft.cut = cut;
+
+  // Then the whole context is brought under its bytes.
   return fitBytes(draft, options.bytes);
 }
 
@@ -845,18 +958,6 @@ function pushChildren(
 }
 
 /**
- * Puts a copied value into its container: pushed to an array, set by key in an object.
- *
- * @param into - The container.
- * @param key - The key in an object.
- * @param kept - The value.
- */
-function placeValue(into: Container, key: string, kept: ContextValue): void {
-  if (Array.isArray(into)) into.push(kept);
-  else into[key] = kept;
-}
-
-/**
  * The entries of a received container that are walked: every element of an array, and the keys of
  * an object that hold no never-sent name and no player id.
  *
@@ -867,7 +968,7 @@ function placeValue(into: Container, key: string, kept: ContextValue): void {
 function childrenOf(raw: object, player: string): [unknown, string][] {
   if (Array.isArray(raw)) return (raw as unknown[]).map(item => [item, ""]);
   return Object.keys(raw)
-    .filter(name => !isNeverSent(name) && !(player !== "" && name.includes(player)))
+    .filter(name => !isNeverSent(name) && !holdsPlayer(name, player))
     .map(name => [Reflect.get(raw, name), name]);
 }
 
@@ -883,8 +984,11 @@ function childrenOf(raw: object, player: string): [unknown, string][] {
  * @param player - The packet's player id.
  * @returns The context to store, or `undefined` to drop it.
  * @example
- * const kept = checkContext(record.a.context, packet.player.id);
- * if (kept === undefined) droppedFields += 1;
+ * checkContext(
+ *   { player: { gold: 1, purchaseToken: "t-1" }, missing: ["screen"], extra: 1 },
+ *   "Qm3x0c1bq7yJfT2aV9dKzA"
+ * );
+ * // { player: { gold: 1 }, missing: ["screen"] }: the token and the unknown key are gone
  */
 export function checkContext(value: unknown, player: string): ErrorContext | undefined {
   return safely(
@@ -903,15 +1007,21 @@ export function checkContext(value: unknown, player: string): ErrorContext | und
  */
 function readContext(value: unknown, player: string): ErrorContext | undefined {
   if (!isRecord(value)) return undefined;
+
+  // The copy holds everything that is returned, own keys only; its bytes are the bound.
   const copy = cleanCopy(value, typeof player === "string" ? player : "");
   if (!isObjectValue(copy) || bytesOf(copy) > limits.context.maxBytes) return undefined;
+
+  // Only the known parts and the two lists, each read as an own key of the copy.
   const context: ErrorContext = {};
   for (const part of contextParts) {
-    const kept = copy[part];
+    const kept = Object.hasOwn(copy, part) ? copy[part] : undefined;
     if (kept !== undefined) context[part] = kept;
   }
   for (const list of ["missing", "cut"] as const) {
-    if (Array.isArray(copy[list])) context[list] = stringsOf(copy[list]);
+    if (Object.hasOwn(copy, list) && Array.isArray(copy[list])) {
+      context[list] = stringsOf(copy[list]);
+    }
   }
   return context;
 }

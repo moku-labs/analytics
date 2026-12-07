@@ -18,14 +18,50 @@ import {
 } from "@moku-labs/game";
 import type { FieldValue } from "../../../protocol";
 import { limits } from "../../../protocol";
-import type { ContextPart } from "../../../protocol/context";
+import type {
+  ContextLog,
+  ContextMarker,
+  ContextPerf,
+  ContextRate,
+  ContextScreen,
+  ContextScreenNode
+} from "../../../protocol/context";
 import { trimContext } from "../../../protocol/context";
 import type { ContextApi, RecordsApi } from "../modules";
 import { isObject } from "../store";
 import type { GameContext, Scope } from "../types";
 
+/** A frame of the flow stack as read: the top frame also has its input, any value of the game. */
+type FlowFrame = { flow: string; node: string; input?: unknown };
+
+/** The `flow` part as read, before the trim: the inputs are whatever the game holds. */
+type FlowPart = {
+  path: string;
+  mode: string;
+  stack: FlowFrame[];
+  waiting: { fx?: string; gate?: string[] };
+  failed?: string;
+  rolledBackTo?: string | undefined;
+  retry?: boolean | undefined;
+};
+
+/** One entry of the `inputs` part as read: the payload is whatever the game answered. */
+type InputLine = { path: string; outcome: string; payload: unknown; next: string };
+
+/** The readings of the renderer, in the `perf` part. */
+type Readings = Pick<ContextPerf, "fps" | "frameMs" | "drawn" | "textureMb" | "views">;
+
 /** The parts as read, before the trim, and what could not be read. */
-type Draft = { [Part in ContextPart]?: unknown } & { missing: string[] };
+type Draft = {
+  flow?: FlowPart;
+  inputs?: InputLine[];
+  perf?: ContextPerf;
+  screen?: ContextScreen;
+  logs?: ContextLog[];
+  player?: unknown;
+  session?: unknown;
+  missing: string[];
+};
 
 /** The flow event of an `error.flow`. */
 type FlowEvent = Parameters<ContextApi["build"]>[0];
@@ -36,14 +72,6 @@ type UiOutline = {
   readonly type: string;
   readonly state: Readonly<Record<string, boolean>>;
   readonly children: readonly UiOutline[];
-};
-
-/** One node of the screen outline. */
-type OutlineNode = {
-  key?: string;
-  type: string;
-  state?: string[];
-  children?: (OutlineNode | { "…": number })[];
 };
 
 /**
@@ -63,20 +91,26 @@ const share = (part: number, whole: number): number => Math.round((part / whole)
  * @param event - The `flow:error` event, for an `error.flow`.
  * @returns The part.
  */
-function flowOf(host: GameContext, event: FlowEvent): Record<string, unknown> {
+function flowOf(host: GameContext, event: FlowEvent): FlowPart {
   const flow = host.require(flowPlugin).state();
+
+  // The stack, outermost first; only the top frame carries its input.
   const top = flow.stack.length - 1;
-  const stack = flow.stack.map((frame, index) =>
+  const stack: FlowFrame[] = flow.stack.map((frame, index) =>
     index === top
       ? { flow: frame.flow, node: frame.node, input: frame.input }
       : { flow: frame.flow, node: frame.node }
   );
+
+  // What the graph waits for: an effect, the answers of a gate, or nothing.
   const { fx, gate } = flow.pending;
-  const waiting = {
+  const waiting: FlowPart["waiting"] = {
     ...(fx === undefined ? {} : { fx }),
     ...(gate === undefined ? {} : { gate: [...gate] })
   };
-  const part: Record<string, unknown> = { path: flow.path, mode: flow.mode, stack, waiting };
+
+  // An `error.flow` adds the node that failed, where the graph went back to and the retry.
+  const part: FlowPart = { path: flow.path, mode: flow.mode, stack, waiting };
   if (event === undefined) return part;
   return { ...part, failed: event.path, rolledBackTo: event.rolledBackTo, retry: event.retry };
 }
@@ -88,7 +122,7 @@ function flowOf(host: GameContext, event: FlowEvent): Record<string, unknown> {
  * @param count - The entries to keep.
  * @returns The part.
  */
-function inputsOf(host: GameContext, count: number): Record<string, unknown>[] {
+function inputsOf(host: GameContext, count: number): InputLine[] {
   return host
     .require(flowPlugin)
     .history()
@@ -111,21 +145,27 @@ function inputsOf(host: GameContext, count: number): Record<string, unknown>[] {
  * @param nodes - The nodes to keep.
  * @returns The outline.
  */
-function outlineOf(root: UiOutline, depth: number, nodes: number): OutlineNode {
+function outlineOf(root: UiOutline, depth: number, nodes: number): ContextScreenNode {
   let left = nodes;
-  const nodeOf = (node: UiOutline, level: number): OutlineNode => {
+  const nodeOf = (node: UiOutline, level: number): ContextScreenNode => {
     left -= 1;
-    const out: OutlineNode = { type: node.type };
+
+    // The tag, the key when it has one, and the names of the state flags that are true.
+    const out: ContextScreenNode = { type: node.type };
     if (typeof node.key === "string") out.key = node.key;
     const flags = Object.keys(node.state).filter(flag => node.state[flag] === true);
     if (flags.length > 0) out.state = flags;
+
+    // A leaf is done; at the depth bound one marker counts the children.
     const children = node.children;
     if (children.length === 0) return out;
     if (level >= depth) {
       out.children = [{ "…": children.length }];
       return out;
     }
-    const kept: (OutlineNode | { "…": number })[] = [];
+
+    // The children in order, until the nodes run out: then one marker counts the rest.
+    const kept: (ContextScreenNode | ContextMarker)[] = [];
     for (const [index, child] of children.entries()) {
       if (left <= 0) {
         kept.push({ "…": children.length - index });
@@ -170,6 +210,34 @@ function isOwnLine(entry: LogEntry): boolean {
 }
 
 /**
+ * Whether a value is a plain field of a log entry's data: text, a number, a boolean or `null`.
+ *
+ * @param value - The value.
+ * @returns Whether it is one.
+ */
+function isField(value: unknown): value is string | number | boolean | null {
+  return (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  );
+}
+
+/**
+ * The plain fields of a log entry's data: a nested object or a list is left out, as no field of
+ * `schema.log` holds one. The records module then keeps the fields the schema allows.
+ *
+ * @param data - The data of the entry.
+ * @returns Its plain fields.
+ */
+function fieldsIn(data: Record<string, unknown>): { [field: string]: FieldValue } {
+  return Object.fromEntries(
+    Object.entries(data).filter((entry): entry is [string, FieldValue] => isField(entry[1]))
+  );
+}
+
+/**
  * Builds the context module.
  *
  * @param scope - The module scope.
@@ -180,41 +248,53 @@ export function createContextApi(scope: Scope, records: RecordsApi): ContextApi 
   const { state, config, seams } = scope;
   const bounds = scope.context;
 
-  const perfOf = (host: GameContext, draft: Draft): Record<string, unknown> => {
-    const perf: Record<string, unknown> = {};
+  const perfOf = (host: GameContext, draft: Draft): ContextPerf => {
+    // The renderer's readings, when it is in the app.
+    const found: { readings: Readings; rate?: ContextRate } = { readings: {} };
     take(draft, "perf.renderer", host.has(rendererPlugin.name), () => {
       const { fps, frameMs, drawn, textureMb, views } = host.require(rendererPlugin).stats();
-      Object.assign(perf, { fps, frameMs, drawn, textureMb, views });
+      found.readings = { fps, frameMs, drawn, textureMb, views };
     });
+
+    // The share of slow frames since the last summary.
     const { frames, slow } = state.perf.perf;
     // oxlint-disable-next-line unicorn/no-null -- `slowShare` is null without a frame
-    perf.slowShare = frames > 0 ? share(slow, frames) : null;
+    const slowShare = frames > 0 ? share(slow, frames) : null;
+
+    // The loop's rate, when the time plugin is in the app.
     take(draft, "perf.time", host.has(timePlugin.name), () => {
       const { fps, mode, reason, displayHz, thermal } = host.require(timePlugin).rate();
-      perf.rate = { fps, mode, reason, displayHz, thermal };
+      found.rate = { fps, mode, reason, displayHz, thermal };
     });
+
     // The memory of the `from` block once a packet was made this start, else the device's word.
     const from = state.transport.from;
-    perf.ramGb = from === undefined ? seams.device().ramGb : from.ramGb;
-    return perf;
+    const ramGb = from === undefined ? seams.device().ramGb : from.ramGb;
+    const rate = found.rate === undefined ? {} : { rate: found.rate };
+    return { ...found.readings, slowShare, ...rate, ramGb };
   };
 
-  const screenOf = (host: GameContext, draft: Draft): Record<string, unknown> | undefined => {
+  const screenOf = (host: GameContext, draft: Draft): ContextScreen | undefined => {
+    // The scene needs the scenes plugin, the tree the ui plugin and a depth above 0.
     const hasScenes = host.has(scenesPlugin.name);
     const hasUiPlugin = host.has(uiPlugin.name);
-    const hasUi = hasUiPlugin && bounds.uiDepth > 0;
-    if (!hasScenes && !hasUi) {
+    const isUiOn = hasUiPlugin && bounds.uiDepth > 0;
+    if (!hasScenes && !isUiOn) {
       // `uiDepth: 0` leaves the tree out: only an absent plugin is missing.
       draft.missing.push(hasUiPlugin ? "screen.scenes" : "screen");
       return undefined;
     }
-    const screen: Record<string, unknown> = {};
+
+    // The current scene, when there is one.
+    const screen: ContextScreen = {};
     take(draft, "screen.scenes", hasScenes, () => {
       const scene = host.require(scenesPlugin).current();
       if (scene !== undefined) screen.scene = scene;
     });
+
+    // The ui tree as an outline, to the depth and the nodes of the bounds.
     if (bounds.uiDepth > 0) {
-      take(draft, "screen.ui", hasUi, () => {
+      take(draft, "screen.ui", isUiOn, () => {
         const tree: UiOutline = host.require(uiPlugin).tree();
         screen.tree = outlineOf(tree, bounds.uiDepth, bounds.nodes);
       });
@@ -222,29 +302,35 @@ export function createContextApi(scope: Scope, records: RecordsApi): ContextApi 
     return screen;
   };
 
-  const logOf = (entry: LogEntry, startedAt: number): Record<string, unknown> => {
-    const line: Record<string, unknown> = {
+  const logOf = (entry: LogEntry, startedAt: number): ContextLog => {
+    // The level, the event and the seconds from the session start, negative before it.
+    const line: ContextLog = {
       level: entry.level,
       event: entry.event,
       t: Math.round(entry.ts - startedAt) / 1000
     };
+
+    // The data only when the schema lists the event, with the fields it allows.
     const name = `log.${entry.event}`;
     if (name === "log.unknown" || !isObject(entry.data)) return line;
-    const data = records.fieldsOf(name, entry.data as { [field: string]: FieldValue });
+    const data = records.fieldsOf(name, fieldsIn(entry.data));
     if (data !== undefined && Object.keys(data).length > 0) line.data = data;
     return line;
   };
 
-  const logsOf = (host: GameContext): Record<string, unknown>[] => {
+  const logsOf = (host: GameContext): ContextLog[] => {
     const startedAt = state.sessions.session?.startedAt ?? seams.now();
     const lines = host.log.trace().filter(entry => !isOwnLine(entry));
     return lines.slice(-bounds.logs).map(entry => logOf(entry, startedAt));
   };
 
   const build: ContextApi["build"] = flowEvent => {
+    // No context without consent to it or a host to read from: nothing is read.
     const host = scope.host;
     // oxlint-disable-next-line unicorn/no-useless-undefined -- no context is built without consent or a host
     if (!bounds.enabled || host === undefined) return undefined;
+
+    // The flow and its journal, when the flow plugin is in the app.
     const draft: Draft = { missing: [] };
     const hasFlow = host.has(flowPlugin.name);
     take(draft, "flow", hasFlow, () => {
@@ -255,6 +341,8 @@ export function createContextApi(scope: Scope, records: RecordsApi): ContextApi 
         draft.inputs = inputsOf(host, bounds.inputs);
       });
     }
+
+    // The readings, the screen and the last log lines.
     take(draft, "perf", true, () => {
       draft.perf = perfOf(host, draft);
     });
@@ -267,12 +355,16 @@ export function createContextApi(scope: Scope, records: RecordsApi): ContextApi 
         draft.logs = logsOf(host);
       });
     }
+
+    // The save's two documents; no model means neither.
     take(draft, "player", host.has(modelPlugin.name), () => {
       const snapshot = host.require(modelPlugin).store.snapshot();
       draft.player = snapshot.player;
       draft.session = snapshot.session;
     });
     if (draft.missing.includes("player")) draft.missing.push("session");
+
+    // Trim it all with the bounds, the player id and the schema's exclude paths.
     return trimContext(draft, {
       bytes: bounds.bytes,
       nodes: bounds.nodes,

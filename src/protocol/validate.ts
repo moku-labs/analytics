@@ -2,7 +2,7 @@
  * @file The envelope check and the one-pass check of a packet against a schema (spec 01 "the one
  * pass", spec 04 "Protocol").
  */
-import { checkContext } from "./context";
+import { checkContext, withoutPlayer } from "./context";
 import { factsOf } from "./facts";
 import { limits } from "./limits";
 import {
@@ -58,6 +58,9 @@ const severities: ReadonlySet<unknown> = new Set(["debug", "info", "warn", "erro
 const positions: ReadonlySet<unknown> = new Set(["accept", "drop-field", "quarantine"]);
 const refused: CheckResult = Object.freeze({ verdict: "refuse", reason: "not-a-packet" });
 const dropped = Object.freeze({ drop: true as const });
+
+/** The fields of an error record that hold text from the game's code. */
+const errorTexts: ReadonlySet<string> = new Set(["type", "message", "stack"]);
 
 /**
  * The default schema switches of contract 01: quarantine an unknown name, drop an unknown field,
@@ -277,6 +280,22 @@ function isRecordShape(value: unknown): value is PacketRecord {
 }
 
 /**
+ * A field as it is checked. The type, the message and the stack of an error never hold the
+ * player's id, whatever the phone sent: every occurrence becomes `…`, before the cut to the field's
+ * characters, so that the cut cannot leave a prefix of the id. Any other field is as sent.
+ *
+ * @param name - The record name.
+ * @param field - The field.
+ * @param value - The value as sent.
+ * @param player - The packet's player id.
+ * @returns The value to check.
+ */
+function sentValue(name: string, field: string, value: unknown, player: string): unknown {
+  const isErrorText = name.startsWith("error.") && errorTexts.has(field);
+  return isErrorText && typeof value === "string" ? withoutPlayer(value, player) : value;
+}
+
+/**
  * The check of one record (steps 4 to 8). The `trail` of an error record of an older build is
  * dropped and counted, whatever the switches say.
  *
@@ -301,7 +320,9 @@ function checkRecord(raw: unknown, pass: Pass): Outcome<PacketRecord> {
       pass.droppedFields += 1;
       continue;
     }
-    const outcome = checkField(name, field, value, kinds, pass);
+
+    const sent = sentValue(name, field, value, pass.player);
+    const outcome = checkField(name, field, sent, kinds, pass);
     if ("quarantine" in outcome) return outcome;
     if ("keep" in outcome) a.push([field, outcome.keep]);
     else pass.droppedFields += 1;

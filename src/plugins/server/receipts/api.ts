@@ -227,7 +227,8 @@ async function askStore(
 }
 
 /**
- * The steps of a decision, which may throw: the budget, the store, the window, the write.
+ * The steps of a decision, which may throw: the budget, the store, the window, the write or the
+ * count.
  *
  * @param parts - The dependencies.
  * @param env - The request's bindings.
@@ -247,26 +248,27 @@ async function settle(
   // Past the day's budget nothing is asked.
   if ((await usedToday(database, env, today)) >= passed.row.limits.receipts) return "unverified";
 
-  // Ask the store; an answer that is not valid is counted and told as it is.
+  // Ask the store; a purchase inside the window is recorded once.
   const checked = await askStore(parts, passed.receipt, passed.row.apps);
-  if (checked.verdict !== "valid") {
-    await countCheck(database, env, today, checked.verdict).catch(() => {
-      warnOnce(ctx, "analytics:receipt-failed");
-    });
-    return checked.verdict;
+  if (checked.verdict === "valid" && isWithinWindow(checked.purchasedAt, now)) {
+    const { store, product } = passed.receipt;
+    const day = dayOf(checked.purchasedAt);
+    return record(database, env, today, { purchase: checked.purchase, store, product, day });
   }
 
-  // A purchase past the window writes nothing; a recent one is recorded once.
-  if (!isWithinWindow(checked.purchasedAt, now)) return "unverified";
-  const { store, product } = passed.receipt;
-  const day = dayOf(checked.purchasedAt);
-  return record(database, env, today, { purchase: checked.purchase, store, product, day });
+  // Any other check is counted, so it moves the day's budget: a valid proof of a purchase past the
+  // window is told `unverified` and writes no receipt.
+  const verdict = checked.verdict === "valid" ? "unverified" : checked.verdict;
+  await countCheck(database, env, today, verdict).catch(() => {
+    warnOnce(ctx, "analytics:receipt-failed");
+  });
+  return verdict;
 }
 
 /**
  * The verdict of a passed request: the day's budget, the store, the 30-day rule, then the write.
  * Past the budget nothing is asked and nothing is written; a purchase date more than 30 days back
- * is `unverified` and writes nothing. A database that refuses a write is `unverified` too (a
+ * is `unverified`, counted like any unverified check, and writes no receipt. A database that refuses a write is `unverified` too (a
  * counter that cannot be written does not change the verdict of an `invalid` or `unverified`).
  *
  * @param parts - The dependencies.

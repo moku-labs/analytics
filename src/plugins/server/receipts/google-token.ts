@@ -153,8 +153,6 @@ async function assertionOf(key: CryptoKey, email: string, now: number): Promise<
  * @param url - The URL.
  * @param init - The request, without its signal.
  * @returns The answer, or `undefined` when no time is left.
- * @example
- * const response = await callWithin(seams, tokenUrl, { method: "POST", body }); // undefined past the deadline
  */
 export async function callWithin(
   seams: GoogleSeams,
@@ -172,7 +170,8 @@ export async function callWithin(
  * @param response - The answer.
  * @returns The object, or `undefined` for a body that is not a JSON object.
  * @example
- * const body = await objectOfBody(response); // undefined for "<html>"
+ * await objectOfBody(new Response('{"purchaseStateContext":{"purchaseState":"PURCHASED"}}')); // { purchaseStateContext: { purchaseState: "PURCHASED" } }
+ * await objectOfBody(new Response("<html>")); // undefined
  */
 export async function objectOfBody(response: Response): Promise<object | undefined> {
   try {
@@ -192,8 +191,6 @@ export async function objectOfBody(response: Response): Promise<object | undefin
  * @param account - The text of `ANALYTICS_GOOGLE_SERVICE_ACCOUNT`.
  * @param seams - The check's seams.
  * @returns The token, or `undefined` when none could be had.
- * @example
- * const token = await accessToken(account, seams); // "ya29.…", one token call an hour per isolate
  */
 export async function accessToken(
   account: string,

@@ -466,9 +466,12 @@ function removeStep(
  * @returns The steps before the registry and after it.
  */
 function remoteSteps(io: CliIo, input: CreateProjectInput, made: Made): [Step[], Step[]] {
+  // The names of the game's database and the shared one on this stage.
   const { stage } = input;
   const database = stageName(made.entry.d1.name, stage);
   const shared = stageName(input.shared, stage);
+
+  // After the registry: the projects row.
   const after = [
     wrangler(io, "insert the projects row", [
       "d1",
@@ -479,11 +482,15 @@ function remoteSteps(io: CliIo, input: CreateProjectInput, made: Made): [Step[],
       projectRowSql(input, made)
     ])
   ];
+
+  // After the registry, for a new pair: the private time key as the Worker secret.
   if (made.privateTimeKey !== undefined) {
     const name = input.worker === undefined ? [] : ["--name", stageName(input.worker, stage)];
     const args = ["secret", "put", "ANALYTICS_TIME_KEY", ...name];
     after.push(wrangler(io, "store the time key", args, made.privateTimeKey));
   }
+
+  // Before the registry: the database, in the EU.
   const create = ["d1", "create", database, "--jurisdiction=eu"];
   return [[wrangler(io, "create the database", create)], after];
 }

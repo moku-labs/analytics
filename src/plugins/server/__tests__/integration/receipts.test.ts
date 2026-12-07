@@ -175,7 +175,7 @@ describe("receipts", () => {
 
   // Catches a window that reads the purchase date from the body, one off by a day on either side,
   // and a stale proof that still writes a row or a counter. The store is asked first (H).
-  it("receipts: a purchase 31 days old is unverified and stores nothing, one 30 days old is checked", async () => {
+  it("receipts: a purchase 31 days old is unverified and stores no receipt, one 30 days old is checked", async () => {
     const test = await bench();
     at(now);
     store.apple.mockResolvedValue({
@@ -189,10 +189,13 @@ describe("receipts", () => {
       answer = await check(test, { ...apple(), purchasedAt: day(now) });
     });
     expect(answer?.body).toEqual({ verdict: "unverified" });
-    expect(written).toBe(0);
+    // The check is counted as an unverified one: one counter row, and no receipt row.
+    expect(written).toBe(1);
     expect(store.apple).toHaveBeenCalledTimes(1);
     expect(await rows(test.game, "SELECT * FROM receipts")).toEqual([]);
-    expect(await rows(test.game, "SELECT * FROM counters")).toEqual([]);
+    expect(await rows(test.game, "SELECT name, value FROM counters")).toEqual([
+      { name: "receipts.unverified", value: 1 }
+    ]);
 
     store.apple.mockResolvedValue({
       verdict: "valid",
@@ -201,6 +204,27 @@ describe("receipts", () => {
     });
     expect(await answerOf(test, apple())).toEqual({ verdict: "valid" });
     expect(await rows(test.game, "SELECT day FROM receipts")).toEqual([{ day: "2026-11-05" }]);
+  });
+
+  // Catches a valid proof of a stale purchase that is answered without being counted: every replay
+  // would cost a store call and never move the day's receipt budget.
+  it("receipts: replays of a valid proof past the 30 days close the day's budget like any other check", async () => {
+    const test = await bench({ limits: { receipts: 2 } });
+    at(now);
+    store.apple.mockResolvedValue({
+      verdict: "valid",
+      purchase: "old",
+      purchasedAt: day("2026-11-04T12:00:00Z")
+    });
+    for (let index = 0; index < 3; index += 1) {
+      expect(await answerOf(test, apple())).toEqual({ verdict: "unverified" });
+    }
+    // The third replay met the closed budget: it asked no store.
+    expect(store.apple).toHaveBeenCalledTimes(2);
+    expect(await rows(test.game, "SELECT name, value FROM counters")).toEqual([
+      { name: "receipts.unverified", value: 2 }
+    ]);
+    expect(await rows(test.game, "SELECT * FROM receipts")).toEqual([]);
   });
 
   // Catches a delete that is not by purchase day, one a day early or late, and rows past the

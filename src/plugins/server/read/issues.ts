@@ -101,22 +101,38 @@ async function sampleOf(
   return { record, trail: stored.records.slice(0, row.sample_index) };
 }
 
+/** A row of the `screens` statement of `issues.get`: the packets of a screen and its last day. */
+type ScreenCount = { screen: string; count: number; last: string };
+
 /**
- * `issues.get`: the issue, its count per day, its phones and screens (sessions each), and one
- * sample with its trail. `404` for an id that names no issue.
+ * The screen with the most packets, a tie to the one seen last, then to the smaller name; an
+ * empty screen never wins. The rows come ordered by packets, then by name (the order of the SQL),
+ * so a later row replaces the best only when it has the same packets and a later day.
  *
- * @param issue - The issue id of the path.
- * @param scope - The game database.
- * @returns The issue.
- * @example
- * await getIssue("41", scope); // { ok: true, value: { id: "41", players: 1000, playersCapped: true, … } }
+ * @param screens - The screens of the issue's whole life, most packets first.
+ * @returns The screen, or `undefined` when the issue has none.
  */
-export async function getIssue(issue: string, scope: ReadScope): Promise<ReadResult<IssueView>> {
-  const id = issueIdOf(issue);
-  if (id === undefined) return refused(404, "not-found");
-  const { database } = scope;
+function topScreenOf(screens: readonly ScreenCount[]): string | undefined {
+  let best: ScreenCount | undefined;
+  for (const row of screens) {
+    if (row.screen === "") continue;
+    if (!best || (row.count === best.count && row.last > best.last)) best = row;
+  }
+  return best?.screen;
+}
+
+/**
+ * The statements of `issues.get`, in one `batch()`: the issue and whether a day of its life was
+ * sampled, then its counts per day, per phone and per screen (with the last day of each screen).
+ * The days of the issue are scanned three times, once for each count.
+ *
+ * @param database - The game database.
+ * @param id - The row id of the issue.
+ * @returns The statements: issue, days, phones, screens.
+ */
+function issueStatements(database: D1Database, id: number): D1PreparedStatement[] {
   const of = (sql: string) => database.prepare(sql).bind(id);
-  const [found, days, phones, screens, top] = await database.batch([
+  return [
     of(
       `SELECT i.*, EXISTS (SELECT 1 FROM days d WHERE d.day >= i.first_day AND d.day <= i.last_day
          AND d.estimated = 1) AS estimated FROM issues i WHERE i.issue = ?`
@@ -126,24 +142,41 @@ export async function getIssue(issue: string, scope: ReadScope): Promise<ReadRes
       "SELECT device, SUM(count) AS count FROM issue_days WHERE issue = ? GROUP BY device ORDER BY count DESC, device"
     ),
     of(
-      "SELECT screen, SUM(count) AS count FROM issue_days WHERE issue = ? GROUP BY screen ORDER BY count DESC, screen"
-    ),
-    of(
-      `SELECT screen FROM issue_days WHERE issue = ? AND screen <> '' GROUP BY screen
-         ORDER BY SUM(count) DESC, MAX(day) DESC, screen LIMIT 1`
+      "SELECT screen, SUM(count) AS count, MAX(day) AS last FROM issue_days WHERE issue = ? GROUP BY screen ORDER BY count DESC, screen"
     )
-  ]);
+  ];
+}
+
+/**
+ * `issues.get`: the issue, its count per day, its phones and screens (sessions each), and one
+ * sample with its trail. `404` for an id that names no issue.
+ *
+ * @param issue - The issue id of the path.
+ * @param scope - The game database.
+ * @returns The issue.
+ */
+export async function getIssue(issue: string, scope: ReadScope): Promise<ReadResult<IssueView>> {
+  // Refuse an id that is not a row id.
+  const id = issueIdOf(issue);
+  if (id === undefined) return refused(404, "not-found");
+
+  // Read the issue with its counts, and refuse an id that names no issue.
+  const { database } = scope;
+  const [found, days, phones, screens] = await database.batch(issueStatements(database, id));
   const [row] = rowsOf<StoredIssue>(found);
   if (!row) return refused(404, "not-found");
+
+  // Read the sample, then assemble the view; its top screen comes from the screens already read.
   const sample = await sampleOf(database, row);
-  const [best] = rowsOf<{ screen: string }>(top);
+  const counted = rowsOf<ScreenCount>(screens);
+  const top = topScreenOf(counted);
   return ok({
-    ...issueRowOf(row, rowsOf<{ day: string; count: number }>(days), best?.screen ?? none),
+    ...issueRowOf(row, rowsOf<{ day: string; count: number }>(days), top ?? none),
     estimated: row.estimated === 1,
     ...(row.file === null ? {} : { file: row.file }),
     ...(row.line === null ? {} : { line: row.line }),
     phones: rowsOf<{ device: string; count: number }>(phones),
-    screens: rowsOf<{ screen: string; count: number }>(screens),
+    screens: counted.map(({ screen, count }) => ({ screen, count })),
     ...(sample ? { sample } : {})
   });
 }
@@ -244,9 +277,12 @@ async function readDays(
   screens: Map<number, string>;
   estimated: boolean;
 }> {
+  // Bind the page's ids and the filters the issue_days rows are read with.
   const { range, filters } = input;
   const ids = JSON.stringify(page.map(row => row.issue));
   const daysWhere = whereOf(filters, ["version", "platform"], 4);
+
+  // Read the counts, the screen of each issue and the estimate flag in one batch.
   const [days, screens, sampled] = await database.batch([
     database
       .prepare(
@@ -270,6 +306,8 @@ async function readDays(
       )
       .bind(range.from, range.to)
   ]);
+
+  // Take the estimate flag, and index the counts and the screens by issue.
   const [flag] = rowsOf<{ estimated: number }>(sampled);
   return {
     counts: Map.groupBy(rowsOf<IssueDayCount>(days), row => row.issue),
@@ -292,8 +330,6 @@ async function readDays(
  * @param input - The query.
  * @param scope - The game database.
  * @returns The page.
- * @example
- * await listIssues({ project: "mm7k2", range, sort: "sessions" }, scope); // { ok: true, value: { estimated: false, rows: [ … ], more: true, cursor: "61:41" } }
  */
 export async function listIssues(
   input: IssuesQuery,
@@ -351,8 +387,6 @@ export async function listIssues(
  * @param input - The issue and the status.
  * @param scope - The game database.
  * @returns `{ done: true }`.
- * @example
- * await setIssueStatus({ project: "mm7k2", issue: "41", status: "fixed" }, scope); // { ok: true, value: { done: true } }
  */
 export async function setIssueStatus(
   input: IssueStatusInput,

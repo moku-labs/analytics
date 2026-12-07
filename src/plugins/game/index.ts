@@ -30,7 +30,8 @@ const defaultConfig: Config = {
   schema: emptySchema,
   transport: defaultTransport,
   sessions: { backgroundSeconds: defaultBackgroundSeconds },
-  seams: realSeams
+  seams: realSeams,
+  context: {}
 };
 
 /**
