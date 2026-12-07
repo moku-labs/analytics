@@ -99,6 +99,17 @@ function flagsOf(argv: readonly string[]): Map<string, string> {
 }
 
 /**
+ * Whether the command line asks for help: `help` as the first word, or `--help` or `-h` anywhere
+ * (`moku-analytics project --help` prints the general usage too).
+ *
+ * @param argv - The arguments.
+ * @returns True for a help request.
+ */
+function isHelp(argv: readonly string[]): boolean {
+  return argv[0] === "help" || argv.includes("--help") || argv.includes("-h");
+}
+
+/**
  * The bin's file, network, command and environment access on Node or Bun.
  *
  * @param launcher - The program every command runs through; `bunx`, so the console repository's
@@ -224,6 +235,12 @@ export async function main(
   ui: BrandConsole = createBrandConsole(),
   io: BinIo = nodeIo()
 ): Promise<number> {
+  // A help request prints the usage on standard output and runs nothing.
+  if (isHelp(argv)) {
+    ui.line(usage);
+    return 0;
+  }
+
   // Find the command by its two words, or by its first when it has no subcommand (`fields`).
   const [command = "", sub = ""] = argv;
   const handler = handlers.get(`${command} ${sub}`) ?? handlers.get(command);
