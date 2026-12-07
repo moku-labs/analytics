@@ -28,10 +28,10 @@ A game pulls no server code and a server pulls no engine.
 | `@moku-labs/analytics` | `defineSchema`, the packet and record types, and the pure checks. Runtime-free | game and server |
 | `@moku-labs/analytics/game` | `analyticsPlugin`, `trackOf`, `chaos` | the game |
 | `@moku-labs/analytics/server` | `analyticsPlugin`, `gameEndpoints`, `readEndpoints`, `scheduledEndpoints`, `crons` | the console worker |
-| `@moku-labs/analytics/cli` | node-only helpers: `createProject`, `listProjects`, `deleteProject`, `registerSchema`, `compileMap`, `uploadMaps`, `printFields` | scripts and the game's build |
-| bin `moku-analytics` | `fields`, `sourcemaps upload`, `project create`, `project list`, `project delete`, `schema register` | a terminal |
+| `@moku-labs/analytics/cli` | node-only helpers: `createProject`, `listProjects`, `deleteProject`, `registerSchema`, `compileMap`, `uploadMaps`, `printFields`, `migrationsFolders` (the absolute `shared` and `game` migration folders of the installed package) | scripts and the game's build |
+| bin `moku-analytics` | `--help`, `fields`, `sourcemaps upload`, `project create`, `project list`, `project delete`, `schema register` | a terminal |
 
-Run `moku-analytics` with no command to print its usage.
+Run `moku-analytics --help` (or `-h`, or `help`) to print its usage and exit 0; an unknown command prints it and exits 1.
 
 ## Game side
 

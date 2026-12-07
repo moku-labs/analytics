@@ -4,6 +4,8 @@
  * declaration in `src/cli/`.
  */
 export { printFields } from "./cli/fields";
+export type { MigrationFolders } from "./cli/migrations";
+export { migrationsFolders } from "./cli/migrations";
 export { createProject, deleteProject, listProjects, registerSchema } from "./cli/project";
 export { compileMap, uploadMaps } from "./cli/sourcemaps";
 export type {

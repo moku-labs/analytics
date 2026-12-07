@@ -53,6 +53,7 @@ export const defaultStage = "production";
  */
 export const usage = [
   "usage:",
+  "  moku-analytics --help | -h | help: print this text",
   "  moku-analytics fields --schema <file>",
   "  moku-analytics sourcemaps upload --project <id> --build <n> --platform <android|ios|web> --dir <maps> [--endpoint <url>]",
   "  moku-analytics project create --name <slug> --budget <packets a day> --plan <free|paid> --audit-days <n> --shared <database> --apps <id>[,<id>…] [--stage <stage>] [--registry <file>] [--worker <name>] [--migrations <folder>] [--local]",
