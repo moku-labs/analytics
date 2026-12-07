@@ -10,20 +10,33 @@ import type { Bench } from "./harness";
 /** The rows of one recorded fixture, per table. */
 type Fixture = Record<string, Record<string, string | number | null>[]>;
 
-/** Inserts one recorded fixture into the game database. */
+/**
+ * Inserts one recorded fixture into the game database. Every `prepare` and `bind` on a miniflare
+ * binding is a call into the worker (about 2.5 ms each), so the rows of a table with the same
+ * columns travel as one JSON array of one statement, not as one statement per row.
+ */
 export async function load(game: D1Database, name: "day" | "players" | "funnel"): Promise<void> {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const file = path.join(here, "..", "fixtures", "rollup", `${name}.json`);
   const fixture: Fixture = JSON.parse(readFileSync(file, "utf8"));
-  const statements: D1PreparedStatement[] = [];
+  const groups = new Map<string, { sql: string; rows: Fixture[string] }>();
   for (const [table, list] of Object.entries(fixture)) {
     for (const row of list) {
       const keys = Object.keys(row);
-      const marks = keys.map(() => "?").join(", ");
-      const sql = `INSERT INTO ${table} (${keys.join(", ")}) VALUES (${marks})`;
-      statements.push(game.prepare(sql).bind(...Object.values(row)));
+      const id = `${table}(${keys.join(", ")})`;
+      const group = groups.get(id);
+      if (group) {
+        group.rows.push(row);
+        continue;
+      }
+      const values = keys.map(key => `json_extract(value, '$.${key}')`).join(", ");
+      const sql = `INSERT INTO ${table} (${keys.join(", ")}) SELECT ${values} FROM json_each(?)`;
+      groups.set(id, { sql, rows: [row] });
     }
   }
+  const statements = [...groups.values()].map(({ sql, rows }) =>
+    game.prepare(sql).bind(JSON.stringify(rows))
+  );
   if (statements.length > 0) await game.batch(statements);
 }
 
