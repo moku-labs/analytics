@@ -38,7 +38,7 @@ unmapped, by type and message.
 
 Set it through `pluginConfigs: { analytics: { ... } }`. What a person changes without a deploy
 (control, budget, retention, keys, schemas) lives in the shared `projects` row, not here; so do
-the app identifiers a receipt check accepts (`apps`, set when the game is created).
+the app identifiers a receipt check accepts (`apps`, set when the game is created, changed later with `moku-analytics project apps`).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|

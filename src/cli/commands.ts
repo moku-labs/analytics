@@ -6,7 +6,13 @@
  */
 import type { BrandConsole } from "@moku-labs/common/cli";
 import type { Schema } from "../protocol";
-import { createProject, deleteProject, listProjects, registerSchema } from "./project";
+import {
+  createProject,
+  deleteProject,
+  listProjects,
+  registerSchema,
+  setProjectApps
+} from "./project";
 import type { CliIo, CliResult, CreateProjectInput } from "./types";
 
 /**
@@ -60,6 +66,7 @@ export const usage = [
   "    --apps: 1 to 4 bundle ids and package names the receipt checks accept; the release id goes first",
   "  moku-analytics project list [--registry <file>] [--local]",
   "  moku-analytics project delete --name <slug> --confirm <slug> --shared <database> [--stage <stage>] [--registry <file>] [--local]",
+  "  moku-analytics project apps --name <slug> --apps <id>[,<id>…] --shared <database> [--stage <stage>] [--registry <file>] [--local]",
   "  moku-analytics schema register --project <id> --schema <module> --shared <database> [--stage <stage>] [--registry <file>] [--local]",
   "    --stage: 1 to 32 characters of a-z 0-9 and -; production when not given"
 ].join("\n");
@@ -101,7 +108,7 @@ function whole(text: string | undefined): number | undefined {
 
 /**
  * The app ids of `--apps <id>[,<id>…]`, each trimmed, in the order given. Which ids are valid,
- * and how many, `createProject` decides.
+ * and how many, `createProject` and `setProjectApps` decide.
  *
  * @param text - The flag's value.
  * @returns The ids, or `undefined` when the flag is missing or blank.
@@ -223,6 +230,41 @@ export async function projectDelete(
     local: flags.has("local")
   };
   return exitOf(await deleteProject(input, cliIo(ui, io)), ui);
+}
+
+/**
+ * `project apps`: replaces the app identifiers of an existing project of one stage (see
+ * `setProjectApps`). Which ids are valid, and how many, `setProjectApps` decides.
+ *
+ * @param flags - The flags.
+ * @param ui - The branded console.
+ * @param io - The seam.
+ * @returns The exit code.
+ * @example
+ * await projectApps(new Map([["name", "space-cat"], ["apps", "studio.kitto.spacecat,studio.kitto.spacecat.debug"], ["shared", "console"]]), ui, io);
+ */
+export async function projectApps(flags: Flags, ui: BrandConsole, io: CommandIo): Promise<number> {
+  // The name, the shared database and the apps are required: without one, print the usage.
+  const name = flags.get("name");
+  const shared = flags.get("shared");
+  const apps = appsOfFlag(flags.get("apps"));
+  if (!(name && shared && apps)) {
+    ui.error(usage);
+    return 1;
+  }
+
+  // The stage and the registry take their defaults; `--local` runs on the local database.
+  const input = {
+    name,
+    shared,
+    apps,
+    stage: flags.get("stage") ?? defaultStage,
+    registry: flags.get("registry") ?? defaultRegistry,
+    local: flags.has("local")
+  };
+
+  // Set the apps and turn the result into an exit code.
+  return exitOf(await setProjectApps(input, cliIo(ui, io)), ui);
 }
 
 /**
