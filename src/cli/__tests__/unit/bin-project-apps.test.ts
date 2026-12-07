@@ -94,7 +94,7 @@ describe("bin: project apps", () => {
     expect(staged.ran[0]?.slice(0, 4)).toEqual(["d1", "execute", "console-staging", "--remote"]);
 
     const local = setup();
-    expect(await main([...line, "--local"], local.ui, local.io)).toBe(0);
+    expect(await main([...line, "--stage", "staging", "--local"], local.ui, local.io)).toBe(0);
     expect(local.ran[0]?.slice(0, 4)).toEqual(["d1", "execute", "console", "--local"]);
 
     const other = setup();

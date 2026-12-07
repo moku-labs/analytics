@@ -108,7 +108,7 @@ function whole(text: string | undefined): number | undefined {
 
 /**
  * The app ids of `--apps <id>[,<id>…]`, each trimmed, in the order given. Which ids are valid,
- * and how many, `createProject` decides.
+ * and how many, `createProject` and `setProjectApps` decide.
  *
  * @param text - The flag's value.
  * @returns The ids, or `undefined` when the flag is missing or blank.
@@ -244,6 +244,7 @@ export async function projectDelete(
  * await projectApps(new Map([["name", "space-cat"], ["apps", "studio.kitto.spacecat,studio.kitto.spacecat.debug"], ["shared", "console"]]), ui, io);
  */
 export async function projectApps(flags: Flags, ui: BrandConsole, io: CommandIo): Promise<number> {
+  // The name, the shared database and the apps are required: without one, print the usage.
   const name = flags.get("name");
   const shared = flags.get("shared");
   const apps = appsOfFlag(flags.get("apps"));
@@ -251,6 +252,8 @@ export async function projectApps(flags: Flags, ui: BrandConsole, io: CommandIo)
     ui.error(usage);
     return 1;
   }
+
+  // The stage and the registry take their defaults; `--local` runs on the local database.
   const input = {
     name,
     shared,
@@ -259,6 +262,8 @@ export async function projectApps(flags: Flags, ui: BrandConsole, io: CommandIo)
     registry: flags.get("registry") ?? defaultRegistry,
     local: flags.has("local")
   };
+
+  // Set the apps and turn the result into an exit code.
   return exitOf(await setProjectApps(input, cliIo(ui, io)), ui);
 }
 

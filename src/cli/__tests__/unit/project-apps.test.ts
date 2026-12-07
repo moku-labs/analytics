@@ -94,7 +94,7 @@ describe("setProjectApps: the statement", () => {
   // added to the local database, and the registry lookup using the stage instead of `local`.
   it("with local it runs on the local D1 of the shared database, found by the local stage", async () => {
     const { io, calls } = setup();
-    const result = await setProjectApps({ ...input, stage: "production", local: true }, io);
+    const result = await setProjectApps({ ...input, stage: "staging", local: true }, io);
     expect(result.ok).toBe(true);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.slice(0, 4)).toEqual(["d1", "execute", "console", "--local"]);
@@ -134,11 +134,20 @@ describe("setProjectApps: refusals run nothing", () => {
   });
 
   // Catches a registry that is not JSON read as an empty one: the person must see the file is bad.
-  it("a registry that is not a registry is refused, and nothing runs", async () => {
+  it("a registry file that is not JSON is refused, and nothing runs", async () => {
     const { io, calls } = setup();
     io.read = async () => "not json";
     const result = await setProjectApps(input, io);
     expect(result).toEqual({ ok: false, error: `${path} is not JSON` });
+    expect(calls).toEqual([]);
+  });
+
+  // Catches a JSON file of the wrong shape taken for a registry (or an empty one): nothing runs.
+  it("a registry file of the wrong shape is refused, and nothing runs", async () => {
+    const { io, calls } = setup();
+    io.read = async () => '{"projects": 1}';
+    const result = await setProjectApps(input, io);
+    expect(result).toEqual({ ok: false, error: `${path} is not a registry` });
     expect(calls).toEqual([]);
   });
 });

@@ -1,6 +1,6 @@
 /**
- * @file The project commands: create, list, delete and register a schema (contract 05; build
- * stage 2). Each takes its inputs as an object and an `io` seam; a failure is a returned
+ * @file The project commands: create, list, delete, set the apps of and register a schema (contract
+ * 05; build stage 2). Each takes its inputs as an object and an `io` seam; a failure is a returned
  * `{ ok: false, error }`.
  */
 import { defaultSwitches, type Schema, schemaData, schemaProblems } from "../protocol";
@@ -606,8 +606,8 @@ function printValues(io: CliIo, made: Made, local: boolean): void {
 
 /**
  * Creates a game project: refuses, before any read or command, a stage that `stageProblem` refuses
- * (also with `local`) and an `apps` list that is not 1 to 4 valid distinct app ids; refuses a name the registry has for the stage and a database past the
- * account's limit, creates the D1 database in the EU, writes the registry entry and the `projects`
+ * (also with `local`) and an `apps` list that is not 1 to 4 valid distinct app ids; refuses a name
+ * the registry has for the stage and a database past the account's limit, creates the D1 database in the EU, writes the registry entry and the `projects`
  * row, makes the time key pair when the deployment has none, and prints the project id, the
  * project key, the time key and, once, the build key. Deploys nothing. With `local: true` it makes
  * no Cloudflare call: it applies both migration folders and inserts the rows through
