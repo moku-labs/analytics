@@ -12,7 +12,7 @@
         "@moku-labs/ci": "1.5.12",
         "@moku-labs/common": "0.3.12",
         "@moku-labs/core": "1.7.6",
-        "@moku-labs/game": "0.15.241",
+        "@moku-labs/game": "0.15.256",
         "@moku-labs/worker": "0.20.11",
         "@types/bun": "1.4.2",
         "@vitest/coverage-istanbul": "4.0.18",
@@ -27,6 +27,15 @@
         "typescript": "7.0.2",
         "vitest": "4.0.18",
       },
+      "peerDependencies": {
+        "@moku-labs/common": ">=0.3.11",
+        "@moku-labs/game": ">=0.15.0",
+        "@moku-labs/worker": ">=0.20.11",
+      },
+      "optionalPeers": [
+        "@moku-labs/game",
+        "@moku-labs/worker",
+      ],
     },
   },
   "packages": {
@@ -274,7 +283,7 @@
 
     "@moku-labs/core": ["@moku-labs/core@1.7.6", "", {}, "sha512-CdCxX/9zwJ9Czv45I/CmDuV8sV1r9uiOSfUzckD3MZC8eumO1QcT4PY4yiSXd0zspsTgdsntFxfDHkUUYVp5Iw=="],
 
-    "@moku-labs/game": ["@moku-labs/game@0.15.241", "", { "dependencies": { "immer": "11.1.18", "maxrects-packer": "2.7.3", "yoga-layout": "3.2.1" }, "peerDependencies": { "@moku-labs/common": "^0.3.12", "@moku-labs/core": "^1.7.1", "@moku-labs/native": "^0.3.20", "@moku-labs/system": "^0.3.1", "pixi.js": "^8.22.0", "playwright-core": ">=1.50.0", "sharp": "^0.34.0", "typescript": ">=5.5" }, "optionalPeers": ["@moku-labs/native", "@moku-labs/system", "playwright-core", "sharp", "typescript"], "bin": { "moku-game": "bin/moku-game.mjs", "moku-game-index": "bin/moku-game-index.mjs", "moku-game-assets": "bin/moku-game-assets.mjs" } }, "sha512-dJ8HWyTg9iCSXWXQiZa7frUoZkux5CAJz3uxCwHRDJ5i/41SVcxfMnCw/a0nEFKmQmxsoF2Zeqk9ayvlRkRCWw=="],
+    "@moku-labs/game": ["@moku-labs/game@0.15.256", "", { "dependencies": { "immer": "11.1.18", "maxrects-packer": "2.7.3", "yoga-layout": "3.2.1" }, "peerDependencies": { "@moku-labs/common": "^0.3.12", "@moku-labs/core": "^1.7.1", "@moku-labs/native": "^0.3.23", "@moku-labs/system": "^0.3.9", "pixi.js": "^8.22.0", "playwright-core": ">=1.50.0", "sharp": "^0.34.0", "typescript": ">=5.5" }, "optionalPeers": ["@moku-labs/native", "@moku-labs/system", "playwright-core", "sharp", "typescript"], "bin": { "moku-game": "bin/moku-game.mjs", "moku-game-index": "bin/moku-game-index.mjs", "moku-game-assets": "bin/moku-game-assets.mjs" } }, "sha512-sy/ajGKJFX31SJ7J08FzkJN/wErybmS1xlJoXlXwZy9cndZ3RjGaHY6vyGffSONsw+8NsZAh+Kwu3F00cbO0dQ=="],
 
     "@moku-labs/worker": ["@moku-labs/worker@0.20.11", "", { "peerDependencies": { "@moku-labs/common": "^0.3.11", "@moku-labs/core": "^1.7.1", "wrangler": ">=3" }, "optionalPeers": ["wrangler"] }, "sha512-MwV1GS5UXdmxr0kte/K7/SLzuoHGQRvRLMse8PhWMeDLzxRdFPDfkWb/8wCdsI0n/vQAjKIDpPRQP3PQ48V52Q=="],
 
