@@ -57,9 +57,13 @@ function statementsOf(file: string): string[] {
     .filter((statement: string) => statement.length > 0);
 }
 
-/** Applies one migration file to a database. */
+/**
+ * Applies one migration file to a database. Every `prepare` on a miniflare binding is a call into
+ * the worker (about 2.5 ms), so the statements go through one `exec` call, one statement per line.
+ */
 export async function migrate(database: D1Database, file: string): Promise<void> {
-  await database.batch(statementsOf(file).map(statement => database.prepare(statement)));
+  const lines = statementsOf(file).map(statement => statement.replaceAll(/\s+/g, " "));
+  await database.exec(lines.join(";\n"));
 }
 
 /** What the counting wrapper saw. */
@@ -176,8 +180,8 @@ async function emptied(database: D1Database): Promise<void> {
     )
     .all<{ name: string }>();
   if (tables.results.length === 0) return;
-  await database.batch(
-    tables.results.map(({ name }) => database.prepare(`DROP TABLE IF EXISTS "${name}"`))
+  await database.exec(
+    tables.results.map(({ name }) => `DROP TABLE IF EXISTS "${name}"`).join(";\n")
   );
 }
 
