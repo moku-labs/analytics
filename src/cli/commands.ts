@@ -59,7 +59,8 @@ export const usage = [
   "    --apps: 1 to 4 bundle ids and package names the receipt checks accept; the release id goes first",
   "  moku-analytics project list [--registry <file>] [--local]",
   "  moku-analytics project delete --name <slug> --confirm <slug> --shared <database> [--stage <stage>] [--registry <file>] [--local]",
-  "  moku-analytics schema register --project <id> --schema <module> --shared <database> [--stage <stage>] [--registry <file>] [--local]"
+  "  moku-analytics schema register --project <id> --schema <module> --shared <database> [--stage <stage>] [--registry <file>] [--local]",
+  "    --stage: 1 to 32 characters of a-z 0-9 and -; production when not given"
 ].join("\n");
 
 /**

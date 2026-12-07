@@ -201,6 +201,23 @@ function registryOf(parsed: unknown): Registry | undefined {
   return { projects, timeKeys };
 }
 
+/** The form of a stage name: 1 to 32 characters of lowercase Latin letters, digits and hyphen. */
+const stagePattern = /^[a-z0-9-]{1,32}$/;
+
+/**
+ * Why a stage name is refused: it is not 1 to 32 characters of a-z, 0-9 and `-`. The stage goes
+ * into database and Worker names, so a command checks it before it reads a file or runs Wrangler.
+ *
+ * @param stage - The stage as given.
+ * @returns The reason, or `undefined` for a good stage.
+ * @example
+ * stageProblem("Prod"); // '"Prod" is not a stage name (1 to 32 characters of a-z 0-9 -)'
+ */
+export function stageProblem(stage: string): string | undefined {
+  if (stagePattern.test(stage)) return undefined;
+  return `${JSON.stringify(stage)} is not a stage name (1 to 32 characters of a-z 0-9 -)`;
+}
+
 /**
  * Why a list of app identifiers cannot be a project's: not 1 to `appsMax` of them, one that is not
  * an identifier, or a repeat.
@@ -587,8 +604,8 @@ function printValues(io: CliIo, made: Made, local: boolean): void {
 }
 
 /**
- * Creates a game project: refuses, before any read or command, an `apps` list that is not 1 to 4
- * valid distinct app ids; refuses a name the registry has for the stage and a database past the
+ * Creates a game project: refuses, before any read or command, a stage that `stageProblem` refuses
+ * (also with `local`) and an `apps` list that is not 1 to 4 valid distinct app ids; refuses a name the registry has for the stage and a database past the
  * account's limit, creates the D1 database in the EU, writes the registry entry and the `projects`
  * row, makes the time key pair when the deployment has none, and prints the project id, the
  * project key, the time key and, once, the build key. Deploys nothing. With `local: true` it makes
@@ -603,8 +620,8 @@ export async function createProject(
   input: CreateProjectInput,
   io: CliIo
 ): Promise<CliResult<CreatedProject>> {
-  // Refuse a bad list of apps before anything is read or run.
-  const refusal = appsRefusal(input.apps);
+  // Refuse a bad stage and a bad list of apps before anything is read or run.
+  const refusal = stageProblem(input.stage) ?? appsRefusal(input.apps);
   if (refusal !== undefined) return { ok: false, error: refusal };
 
   // Where the project goes, and the registry it is added to.
@@ -753,7 +770,7 @@ function deleteSteps(
  * stage. A failed step stops the rest and says what was done; a repeat finishes what a failed run
  * left (a database already deleted is not a failure). With `local: true` it makes no Cloudflare
  * call: the rows of the local D1 only. Source maps in the bucket and the Worker secrets are not
- * touched.
+ * touched. A stage that `stageProblem` refuses is refused first, also with `local`.
  *
  * @param input - The project to delete and its confirmation.
  * @param io - The command, file and print seam.
@@ -763,7 +780,9 @@ export async function deleteProject(
   input: DeleteProjectInput,
   io: CliIo
 ): Promise<CliResult<{ name: string; stage: string }>> {
-  // Refuse without the name confirmed, before anything is read.
+  // Refuse a bad stage, and then no name confirmed, before anything is read.
+  const problem = stageProblem(input.stage);
+  if (problem !== undefined) return { ok: false, error: problem };
   if (input.confirm !== input.name) {
     return { ok: false, error: `confirm must equal "${input.name}"; nothing was deleted` };
   }
@@ -800,8 +819,8 @@ function schemaRowSql(project: string, schema: Schema): string {
 
 /**
  * Stores a schema version for a project: one `INSERT … ON CONFLICT` of the `schemas` row from
- * `schemaData`, on the stage's shared database. Refuses a project the registry does not have for
- * the stage and a schema with problems, which it lists.
+ * `schemaData`, on the stage's shared database. Refuses a stage that `stageProblem` refuses, a
+ * project the registry does not have for the stage and a schema with problems, which it lists.
  *
  * @param input - The project and the schema.
  * @param io - The command, file and print seam.
@@ -811,7 +830,9 @@ export async function registerSchema(
   input: RegisterSchemaInput,
   io: CliIo
 ): Promise<CliResult<{ version: string }>> {
-  // Refuse a project the registry does not have for the stage.
+  // Refuse a bad stage before anything is read, then a project the registry lacks for the stage.
+  const problem = stageProblem(input.stage);
+  if (problem !== undefined) return { ok: false, error: problem };
   const place = input.local === true ? "local" : input.stage;
   const registry = await readRegistry(io, input.registry);
   if (typeof registry === "string") return { ok: false, error: registry };

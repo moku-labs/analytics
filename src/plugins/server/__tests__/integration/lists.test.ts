@@ -2,7 +2,7 @@
 // keeps. Both are called through the read routes and the fake guard of `harness.ts`.
 import { describe, expect, it } from "vitest";
 import { tracked } from "./calls-bench";
-import { bench, project } from "./harness";
+import { at, bench, project } from "./harness";
 import { bodyOf, reader, readHttp, statusOf } from "./read-bench";
 
 const game = `/v1/read/projects/${project}`;
@@ -241,10 +241,11 @@ describe("issues.list", { timeout: 30_000 }, () => {
     expect(screensOf(narrowed.body)["8"]).toBe("shop");
   });
 
-  // Catches `issues.get` taking its screen over a range (it has none: the whole life of the issue)
+  // Catches `issues.get` taking its screen over a range (it has none: the 90 days ending today)
   // or by another rule than the list, and a list that adds a D1 call for each row instead of
   // reading the screens in the batch it already runs.
-  it("issues.get gives the screen over the whole life by the same rule, and a page of eight rows makes the calls of a page of one", async () => {
+  it("issues.get gives the screen over the last 90 days by the same rule, and a page of eight rows makes the calls of a page of one", async () => {
+    at("2026-12-07T10:00:00Z");
     const test = await bench();
     await test.game.batch(screenStatements(test, screenCells));
     const life = async (issue: number) => {

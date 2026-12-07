@@ -107,14 +107,10 @@ describe("project:create refusals and failures", () => {
     expect(calls).toEqual([]);
   });
 
-  // Catches a stage named like a member every object has (`constructor`, `toString`, `__proto__`)
-  // read as a stage with a time key: no key pair was made, no secret stored, and the run said ok.
-  it.each([
-    "constructor",
-    "toString",
-    "valueOf",
-    "__proto__"
-  ])("makes and stores a time key pair for a stage named %s", async stage => {
+  // Catches a stage named like a member every object has (`constructor`; the others that were
+  // tried here have a capital or `_` and are refused by `stageProblem`, see `stage.test.ts`) read
+  // as a stage with a time key: no key pair was made, no secret stored, and the run said ok.
+  it.each(["constructor"])("makes and stores a time key pair for a stage named %s", async stage => {
     const { io, calls, written } = fakeIo();
     const made = await createProject({ ...input, stage }, io);
     expect(made.ok).toBe(true);
