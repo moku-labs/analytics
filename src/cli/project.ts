@@ -251,7 +251,14 @@ async function readRegistry(io: CliIo, path: string): Promise<Registry | string>
  * @returns The reason, or `undefined` when there is room.
  */
 async function databaseRoom(io: CliIo): Promise<string | undefined> {
-  const listed = await io.run("wrangler", ["d1", "list", "--json"]);
+  // A command that cannot start (Wrangler is not on the path) is a failure to report, not a throw.
+  let listed: { code: number; stdout: string };
+  try {
+    listed = await io.run("wrangler", ["d1", "list", "--json"]);
+  } catch (error) {
+    const reason = error instanceof Error && error.message !== "" ? error.message : "threw";
+    return `wrangler d1 list failed (${reason})`;
+  }
   if (listed.code !== 0) return "wrangler d1 list failed";
 
   // A notice line before the JSON is a failure to report, not a throw.
@@ -316,7 +323,8 @@ async function makeValues(
   const entry = registry.projects.find(known => known.name === input.name);
   const buildKey = randomText(keyChars);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(buildKey));
-  const known = registry.timeKeys[place];
+  // The stage's own key only: a stage named `constructor` has none, whatever objects inherit.
+  const known = Object.hasOwn(registry.timeKeys, place) ? registry.timeKeys[place] : undefined;
   const pair = known ? { timeKey: known, privateTimeKey: undefined } : await timePair();
   return {
     entry: entry ?? newEntry(input.name, registry),

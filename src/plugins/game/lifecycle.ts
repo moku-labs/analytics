@@ -7,6 +7,7 @@
  * end of the session, packs, clears the session note, makes one last send nobody waits for and runs every
  * disposer. Every hook body runs through `guard`.
  */
+import { holdsPlayer } from "../../protocol/context";
 import { registerTrack } from "./effect";
 import { createDeviceLostHandler, createFlowErrorHandler } from "./errors/handlers";
 import { dispose } from "./fuse";
@@ -15,6 +16,20 @@ import { applyConsent, consentOf, createPlayerReader, readConsent } from "./reco
 import { createWatcher, isSaveUnchanged } from "./records/handlers";
 import { createLogSink } from "./records/sink";
 import type { GameContext, GameHooks, GameTeardownContext } from "./types";
+
+/**
+ * The screen that every record carries for a flow path: the path, or `""` when it holds the
+ * player's analytics id (a path such as `profile/<id>`), so that no record, no perf count and no
+ * error links the player to a screen. An empty id holds nothing.
+ *
+ * @param state - The plugin state.
+ * @param path - The flow path the player is on.
+ * @returns The path, or `""`.
+ */
+function screenOf(state: GameContext["state"], path: string): string {
+  const player = state.sessions.session?.player ?? state.identity.player ?? "";
+  return holdsPlayer(path, player) ? "" : path;
+}
 
 /**
  * Builds the hooks on the host's events: `model:committed` (the session, the baselines, consent),
@@ -58,13 +73,15 @@ export function createHooks(ctx: GameContext): GameHooks {
       }
 
       // The screen the player is on, for the records and the errors.
-      state.core.screen = event.next;
-      kit.perf.screen(event.next);
+      const screen = screenOf(state, event.next);
+      state.core.screen = screen;
+      kit.perf.screen(screen);
     }),
     "flow:rest": wrap("rest", event => {
       if (!state.core.started) return;
-      state.core.screen = event.path;
-      kit.perf.screen(event.path);
+      const screen = screenOf(state, event.path);
+      state.core.screen = screen;
+      kit.perf.screen(screen);
       kit.sessions.rest();
       kit.transport.rest();
       kit.clock.ask();

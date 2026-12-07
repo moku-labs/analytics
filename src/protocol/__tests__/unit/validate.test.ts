@@ -142,7 +142,7 @@ describe("checkPacket: each of the nine steps", () => {
 
   // The privacy rule on the server: catches the player id reaching `issue_days.screen` and
   // `issues.get` through the screen of an error record (a forged or an older build). The field is
-  // dropped and counted, not rewritten to `…`; a clean screen stays; so does a non-error record's.
+  // dropped and counted, not rewritten to `…`; a clean screen stays.
   it("8: the screen of an error record that holds the player id is dropped and counted", () => {
     const leaking = record("error.exception", { type: "TypeError", screen: `board/${playerId}` });
     const clean = record("error.flow", { type: "RangeError", screen: "board" });
@@ -150,6 +150,26 @@ describe("checkPacket: each of the nine steps", () => {
     expect(result.packet.records[0]?.a).toEqual({ type: "TypeError" });
     expect(result.packet.records[1]?.a).toEqual({ type: "RangeError", screen: "board" });
     expect(result.droppedFields).toBe(1);
+  });
+
+  // The privacy rule on the server: catches a flow path with the player id (`profile/<id>`) that
+  // travels on `session.end` and `perf.slow-screen`, where the error-only check let it through into
+  // `sessions.byScreen`, `sessions.crashScreen` and, through `issues.get`, a trail. The field is
+  // dropped and counted for every record; the packet stays ok; the cells keep an empty screen.
+  it("8: a screen that holds the player id is dropped from every record, not only errors", () => {
+    const leak = `profile/${playerId}`;
+    const end = record("session.end", { status: "crashed", screen: leak });
+    const slow = record("perf.slow-screen", { screen: leak, slowShare: 0.2 });
+    const clean = record("perf.slow-screen", { screen: "board", slowShare: 0.3 });
+    const error = record("error.exception", { type: "TypeError" });
+    const result = okOf(checkPacket(packetOf([end, slow, clean, error]), schema, defaultSwitches));
+    expect(result.packet.records[0]?.a).toEqual({ status: "crashed" });
+    expect(result.packet.records[1]?.a).toEqual({ slowShare: 0.2 });
+    expect(result.packet.records[2]?.a).toEqual({ screen: "board", slowShare: 0.3 });
+    expect(result.droppedFields).toBe(2);
+    expect(result.facts).toContainEqual(["sessions.byScreen", "crashed", "", 1, 0]);
+    expect(result.facts).toContainEqual(["sessions.crashScreen", "", "", 1, 0]);
+    expect(result.facts).toContainEqual(["perf.slowScreen", "", "", 1, 0.2]);
   });
 
   // Catches an older build's error trail stored as a field, or ending the pass of a whole packet

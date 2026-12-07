@@ -88,7 +88,10 @@ export type IdentityApi = {
 export type PerfApi = {
   /** Registers the frame callback on `time.onFrame` and returns its remover. */
   listen(): () => void;
-  /** The current flow node changed: the per-screen entry is looked up once here, not per frame. */
+  /**
+   * The current flow node changed: the per-screen entry is looked up once here, not per frame. An
+   * empty node is no screen: its frames count only in the totals.
+   */
   screen(node: string): void;
   /** Counts one frame of `delta` milliseconds; never throws, allocates nothing. */
   frame(time: { readonly delta: number }): void;

@@ -90,6 +90,44 @@ describe("project:create refusals and failures", () => {
     expect(calls.some(({ args }) => args[1] === "create")).toBe(false);
   });
 
+  // Catches `createProject` rejecting, not returning `{ ok: false }`, when the command itself cannot
+  // start (wrangler is not on the path): the `d1 list` call ran outside any try.
+  it("refuses, and does not reject, when wrangler cannot be run for the database count", async () => {
+    const { io, calls } = fakeIo();
+    const missing: CliIo = {
+      ...io,
+      run: async () => {
+        throw new Error("spawn wrangler ENOENT");
+      }
+    };
+    expect(await createProject(input, missing)).toEqual({
+      ok: false,
+      error: "wrangler d1 list failed (spawn wrangler ENOENT)"
+    });
+    expect(calls).toEqual([]);
+  });
+
+  // Catches a stage named like a member every object has (`constructor`, `toString`, `__proto__`)
+  // read as a stage with a time key: no key pair was made, no secret stored, and the run said ok.
+  it.each([
+    "constructor",
+    "toString",
+    "valueOf",
+    "__proto__"
+  ])("makes and stores a time key pair for a stage named %s", async stage => {
+    const { io, calls, written } = fakeIo();
+    const made = await createProject({ ...input, stage }, io);
+    expect(made.ok).toBe(true);
+    expect(calls.some(({ args }) => args[0] === "secret" && args[1] === "put")).toBe(true);
+    const stored = JSON.parse(written.get(input.registry) ?? "") as {
+      timeKeys: Record<string, string>;
+    };
+    expect(Object.hasOwn(stored.timeKeys, stage)).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(stored.timeKeys, stage)?.value).toBe(
+      made.ok ? made.value.timeKey : ""
+    );
+  });
+
   // Catches a failure that is not named (the person cannot tell what was already made): each step
   // says what it was, its exit code, and what was done before it, or "nothing".
   it("a failed step stops the run and says what failed and what was done", async () => {

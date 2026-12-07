@@ -72,6 +72,11 @@ export function createPerfApi(scope: Scope, records: RecordsApi): PerfApi {
   };
 
   const screen: PerfApi["screen"] = node => {
+    // No screen (a path left out for the player's privacy): its frames count only in the totals.
+    if (node === "") {
+      state.perf.perf.current = undefined;
+      return;
+    }
     const screens = state.perf.perf.screens;
     const found = screens.get(node);
     if (found !== undefined) {

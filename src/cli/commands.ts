@@ -262,8 +262,15 @@ export async function schemaRegister(
     return 1;
   }
 
-  // Import the module and take its default export as the schema.
-  const loaded = await io.load(file);
+  // Import the module and take its default export as the schema; a module that cannot be
+  // imported is a failure to print, not a throw.
+  let loaded: unknown;
+  try {
+    loaded = await io.load(file);
+  } catch (error) {
+    ui.error(`moku-analytics: ${error instanceof Error ? error.message : "failed"}`);
+    return 1;
+  }
   if (!hasDefault(loaded)) {
     ui.error(`moku-analytics: ${file} has no default export that is a schema`);
     return 1;

@@ -133,6 +133,7 @@ async function check(
     if (response.status === 200) {
       return verdictOf(await objectOfBody(response), proof, expected.product);
     }
+    // A refused token is dropped, so the next check asks for a new one.
     if (response.status === 401) seams.cache.set(undefined);
     if (!isUnknownHere(response.status)) return unverified;
   }

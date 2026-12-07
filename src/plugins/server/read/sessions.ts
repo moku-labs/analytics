@@ -41,6 +41,13 @@ type PlayerCell = {
   behind: number;
 };
 
+/**
+ * The separator inside a composed key: between a row's day and version, and between a crash cell's
+ * metric and its group value. It equals `char(31)` in the players SQL of `playersStatement`, which
+ * writes the same key.
+ */
+const keySeparator = "\u001F";
+
 /** Anything ordered by a text key. */
 type Keyed = { key: string };
 
@@ -301,14 +308,22 @@ function timePlayers(
 ): PlayersValue & { scaled: boolean } {
   const { query } = context;
   const levels = levelsOf(query);
+  const unscaled = { scaled: false };
+
+  // The one day the row covers: its own, or the range's when the range is one day. With no day or
+  // no single version and platform level, the row has no cell to read.
   const only = day ?? (query.range.from === query.range.to ? query.range.from : undefined);
-  if (!levels || only === undefined) return { ...missing("filter"), scaled: false };
+  if (!levels || only === undefined) return { ...missing("filter"), ...unscaled };
+
+  // A day that cannot be counted gives no value, with the reason.
   const state = context.days.get(only);
   const why = dayWhy(state, only, context.today);
-  if (why) return { ...missing(why), scaled: false };
+  if (why) return { ...missing(why), ...unscaled };
+
+  // The stored cell of the day and levels, scaled up for a part day.
   const wanted = version ?? levels.version;
   const stored = context.players.get(playerKey(only, "sessions.count", wanted, levels.platform));
-  if (!stored) return { ...missing("filter"), scaled: false };
+  if (!stored) return { ...missing("filter"), ...unscaled };
   const scale = scaleOf(state);
   return { ...playersOf(Math.round(stored.players * scale), stored.behind), scaled: scale !== 1 };
 }
@@ -362,7 +377,7 @@ function sumByTime(context: Context, cells: readonly Cell[]): Health[] {
     const key = [
       by.includes("day") ? cell.day : "",
       by.includes("version") ? cell.version : ""
-    ].join("\u001F");
+    ].join(keySeparator);
     const health = rows.get(key) ?? emptyHealth(key);
     addTimeCell(health, cell, context.days.get(cell.day)?.dist === "full");
     rows.set(key, health);
@@ -380,7 +395,7 @@ function sumByTime(context: Context, cells: readonly Cell[]): Health[] {
  */
 function timeRowOf(context: Context, health: Health): { row: HealthRow; scaled: boolean } {
   // Take the group values back out of the row's key.
-  const [day = "", version = ""] = health.key.split("\u001F");
+  const [day = "", version = ""] = health.key.split(keySeparator);
   const groups: Partial<HealthRow> = {};
   if (context.query.by.includes("day")) groups.day = day;
   if (context.query.by.includes("version")) groups.version = version;
@@ -492,11 +507,11 @@ function crashedOf(
   const { from, to } = context.query.range;
   const levels = levelsOf(context.query);
   const state = context.days.get(from);
-  if (from !== to || !levels || dayWhy(state, from, context.today)) {
-    return { crashedPlayers: none, scaled: false };
-  }
+  const isUncounted = from !== to || !levels || dayWhy(state, from, context.today);
+  if (isUncounted) return { crashedPlayers: none, scaled: false };
+
   const stored = context.players.get(
-    playerKey(from, `${metric}\u001F${key}`, levels.version, levels.platform)
+    playerKey(from, `${metric}${keySeparator}${key}`, levels.version, levels.platform)
   );
   const scale = scaleOf(state);
   return { crashedPlayers: Math.round((stored?.players ?? 0) * scale), scaled: scale !== 1 };
@@ -599,6 +614,7 @@ function cellsStatement(database: D1Database, query: HealthQuery): D1PreparedSta
   const dayColumns = byTime ? "day, version" : "'' AS day, '' AS version";
   const groupKey = byTime ? "''" : "k2";
   const group = byTime ? "day, version, metric, k1" : "metric, k1, k2";
+  // ?1 to ?3 are the range and the metrics, so the filters start at ?4.
   const where = whereOf(query.filters, ["version", "platform"], 4);
   return database
     .prepare(

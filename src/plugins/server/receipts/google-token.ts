@@ -249,6 +249,7 @@ export async function accessToken(
   // Exchange a signed JWT for a token.
   const now = seams.now();
   const exchanged = await exchange(seams, key, parsed.email, now);
+  // A failed exchange keeps nothing, not even the key: the cache was emptied above.
   if (!exchanged) return undefined;
 
   // Keep it until the margin before it expires; an answer without a life is used once.

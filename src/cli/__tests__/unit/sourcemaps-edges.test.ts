@@ -172,4 +172,27 @@ describe("uploadMaps", () => {
       value: { files: 0, bytes: 0 }
     });
   });
+
+  // Catches `uploadMaps` rejecting when the folder cannot be listed (the list call ran outside any
+  // try), and nothing being said about which folder.
+  it("returns a failure naming the folder when the list throws", async () => {
+    const { io, puts } = seam({ "a.js.map": goodMap });
+    io.list = async () => {
+      throw new Error("ENOENT");
+    };
+    expect(await uploadMaps(input, io)).toEqual({ ok: false, error: "dist: ENOENT" });
+    expect(puts).toEqual([]);
+  });
+
+  // Catches `uploadMaps` rejecting when the network fails on a PUT (the put call ran outside any
+  // try), the later maps still being sent, and a failure with no file name.
+  it("returns a failure naming the file when a put throws, and sends no more", async () => {
+    const { io, puts, printed } = seam({ "a.js.map": goodMap, "b.js.map": goodMap });
+    io.put = async () => {
+      throw new Error("fetch failed");
+    };
+    expect(await uploadMaps(input, io)).toEqual({ ok: false, error: "a.js: fetch failed" });
+    expect(puts).toEqual([]);
+    expect(printed).toEqual([]);
+  });
 });

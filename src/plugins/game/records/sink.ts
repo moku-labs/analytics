@@ -8,7 +8,7 @@
 import type { LogSink } from "@moku-labs/common/browser";
 import type { FieldValue } from "../../../protocol";
 import type { Kit } from "../kit";
-import { ownLogPrefix } from "../prefix";
+import { ownLogPrefix, unknownLogName } from "../prefix";
 import { isObject } from "../store";
 import type { Scope } from "../types";
 
@@ -30,8 +30,8 @@ export function createLogSink(scope: Scope, kit: Kit): LogSink {
 
     // An entry the schema does not know becomes `log.unknown`, with its level and no fields.
     const name = `log.${entry.event}`;
-    if (!names.has(name) || name === "log.unknown") {
-      kit.records.add("log.unknown", entry.level, "log", {});
+    if (!names.has(name) || name === unknownLogName) {
+      kit.records.add(unknownLogName, entry.level, "log", {});
       return;
     }
 

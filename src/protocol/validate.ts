@@ -307,23 +307,26 @@ function sentValue(name: string, field: string, value: unknown, player: string):
 }
 
 /**
- * Whether a field of an error record is dropped before it is checked: the `trail` of an older
- * build, and a `screen` that holds the player's id (it would reach `issue_days.screen` and
- * `issues.get`; a replacement by `…` is no identifier and would quarantine the packet).
+ * Whether a field is dropped before it is checked: the `trail` of an error record of an older
+ * build, and, on every record, a `screen` that holds the player's id (it would reach
+ * `sessions.byScreen`, `issue_days.screen` and `issues.get`; a replacement by `…` is no
+ * identifier and would quarantine the packet).
  *
+ * @param name - The record name.
  * @param field - The field.
  * @param value - The value as sent.
  * @param player - The packet's player id.
  * @returns Whether to drop and count it, whatever the switches say.
  */
-function isDroppedErrorField(field: string, value: unknown, player: string): boolean {
-  if (field === "trail") return true;
+function isDroppedField(name: string, field: string, value: unknown, player: string): boolean {
+  if (field === "trail") return name.startsWith("error.");
   return field === "screen" && typeof value === "string" && holdsPlayer(value, player);
 }
 
 /**
- * The check of one record (steps 4 to 8). The `trail` of an error record of an older build and a
- * `screen` that holds the player's id are dropped and counted, whatever the switches say.
+ * The check of one record (steps 4 to 8). The `trail` of an error record of an older build and, on
+ * any record, a `screen` that holds the player's id are dropped and counted, whatever the
+ * switches say.
  *
  * @param raw - The record.
  * @param pass - The pass.
@@ -345,9 +348,8 @@ function checkRecord(raw: unknown, pass: Pass): Outcome<PacketRecord> {
 
   // Each field is dropped, quarantined or kept cleaned; a quarantine ends the pass.
   const a: [string, FieldValue][] = [];
-  const isError = name.startsWith("error.");
   for (const [field, value] of Object.entries(raw.a)) {
-    if (isError && isDroppedErrorField(field, value, pass.player)) {
+    if (isDroppedField(name, field, value, pass.player)) {
       pass.droppedFields += 1;
       continue;
     }

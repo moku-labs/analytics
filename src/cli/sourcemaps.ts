@@ -213,6 +213,17 @@ function minifiedName(path: string): string {
 }
 
 /**
+ * The message of a thrown value, or a fallback when it is not an Error.
+ *
+ * @param error - What was thrown.
+ * @param fallback - The words for a throw that is not an Error.
+ * @returns The reason.
+ */
+function reasonOf(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+/**
  * Compiles every `*.map` under `dir` and `PUT`s each to the source-map endpoint with the build key
  * in the `authorization` header. Prints one line per file, never the key. Stops at the first map
  * that does not compile or is refused.
@@ -232,17 +243,22 @@ export async function uploadMaps(
   let files = 0;
   let bytes = 0;
 
-  for (const path of await io.list(input.dir)) {
+  // The maps of the folder; a folder that cannot be listed is a failure to return, not a throw.
+  let paths: string[];
+  try {
+    paths = await io.list(input.dir);
+  } catch (error) {
+    return { ok: false, error: `${input.dir}: ${reasonOf(error, "unreadable")}` };
+  }
+
+  for (const path of paths) {
     // Compile the map; a map that does not compile stops the run.
     const file = minifiedName(path);
     let body: Uint8Array;
     try {
       body = compileMap(await io.read(path));
     } catch (error) {
-      return {
-        ok: false,
-        error: `${file}: ${error instanceof Error ? error.message : "unreadable"}`
-      };
+      return { ok: false, error: `${file}: ${reasonOf(error, "unreadable")}` };
     }
 
     // Address the PUT. The server reads the size from `content-length` before it reads the body
@@ -254,8 +270,13 @@ export async function uploadMaps(
       "content-length": String(body.byteLength)
     };
 
-    // Send it; a refusal stops the run.
-    const answer = await io.put(url, body, headers);
+    // Send it; a network failure or a refusal stops the run.
+    let answer: { status: number };
+    try {
+      answer = await io.put(url, body, headers);
+    } catch (error) {
+      return { ok: false, error: `${file}: ${reasonOf(error, "unreachable")}` };
+    }
     if (answer.status !== 200) {
       return { ok: false, error: `${file}: the server answered ${answer.status}` };
     }

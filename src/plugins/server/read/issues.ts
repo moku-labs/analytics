@@ -286,6 +286,7 @@ async function readDays(
   // Bind the page's ids and the filters the issue_days rows are read with.
   const { range, filters } = input;
   const ids = JSON.stringify(page.map(row => row.issue));
+  // ?1 to ?3 are the ids and the range, so the filters start at ?4.
   const daysWhere = whereOf(filters, ["version", "platform"], 4);
 
   // Read the counts, the screen of each issue and the estimate flag in one batch.
@@ -348,7 +349,8 @@ export async function listIssues(
   const after = input.cursor === undefined ? undefined : afterOf(sort, input.cursor);
   if (input.cursor !== undefined && !after) return refused(400, "bad-input");
 
-  // Build the filter SQL; each clause binds its values after the ones before it.
+  // Build the filter SQL; each clause binds its values after the ones before it. ?1 and ?2 are
+  // the range, so the filters start at ?3.
   const where = whereOf(filters, ["version", "platform"], 3);
   const values: (string | number)[] = [range.from, range.to, ...where.values];
   const status = statusClause(input.status, values);
@@ -399,8 +401,13 @@ export async function setIssueStatus(
   input: IssueStatusInput,
   scope: ReadScope
 ): Promise<ReadResult<Done>> {
+  // An id that is not an issue's is no issue.
   const id = issueIdOf(input.issue);
   if (id === undefined) return refused(404, "not-found");
+
+  // One batch: the check and the write. `found` comes from the `SELECT 1` because the `UPDATE`
+  // changes no row when the status is already the one asked for, which says nothing about the
+  // issue; the `UPDATE` writes only on a change.
   const { database } = scope;
   const [found] = await database.batch([
     database.prepare("SELECT 1 AS found FROM issues WHERE issue = ?").bind(id),
@@ -408,5 +415,7 @@ export async function setIssueStatus(
       .prepare("UPDATE issues SET status = ?2 WHERE issue = ?1 AND status <> ?2")
       .bind(id, input.status)
   ]);
+
+  // The issue exists when the check found it; otherwise it is a 404.
   return rowsOf(found).length > 0 ? ok({ done: true }) : refused(404, "not-found");
 }

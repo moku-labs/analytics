@@ -29,7 +29,7 @@ import type {
 import { trimContext } from "../../../protocol/context";
 import { secondMs } from "../calendar";
 import type { ContextApi, RecordsApi } from "../modules";
-import { ownLogPrefix } from "../prefix";
+import { ownLogPrefix, unknownLogName } from "../prefix";
 import { isObject } from "../store";
 import type { GameContext, Scope } from "../types";
 
@@ -314,7 +314,7 @@ export function createContextApi(scope: Scope, records: RecordsApi): ContextApi 
 
     // The data only when the schema lists the event, with the fields it allows.
     const name = `log.${entry.event}`;
-    if (name === "log.unknown" || !isObject(entry.data)) return line;
+    if (name === unknownLogName || !isObject(entry.data)) return line;
     const data = records.fieldsOf(name, fieldsIn(entry.data));
     if (data !== undefined && Object.keys(data).length > 0) line.data = data;
     return line;
