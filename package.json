@@ -1,6 +1,6 @@
 {
   "name": "@moku-labs/analytics",
-  "version": "0.0.0",
+  "version": "0.0.2",
   "description": "Moku Analytics: telemetry, errors, sessions, logs, a server clock and purchase-receipt checks for games on @moku-labs/game, with a Cloudflare server plugin for @moku-labs/worker.",
   "keywords": [
     "moku",
