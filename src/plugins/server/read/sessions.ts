@@ -17,7 +17,7 @@ import { isSmall, missing, none, type PlayersValue, playersOf, suppress } from "
 import { ignoredOf } from "./cells";
 import { type DayState, dayStatements, daysOf, dayWhy, detailOf, sampled, scaleOf } from "./days";
 import { addBucket, emptyBuckets, percentile } from "./dist";
-import type { HealthAnswer, HealthQuery, HealthRow, StatusCounts } from "./types";
+import type { HealthAnswer, HealthBy, HealthQuery, HealthRow, StatusCounts } from "./types";
 
 /** One summed cell: its day and version (by time), its metric and keys. */
 type Cell = {
@@ -40,6 +40,9 @@ type PlayerCell = {
   players: number;
   behind: number;
 };
+
+/** Anything ordered by a text key. */
+type Keyed = { key: string };
 
 /** A count and a sum, for a mean. */
 type Mean = { count: number; sum: number };
@@ -86,6 +89,48 @@ const kinds = Object.freeze({
 
 /** The cells read by phone: load time and the frame cells, keyed by model and memory. */
 const phoneMetrics = ["sessions.loadDevice", "perf.fps", "perf.slowShare", "perf.textureMb"];
+
+/** The percentile of the median. */
+const medianPercent = 50;
+
+/** The percentile of the slow end of the load time. */
+const slowPercent = 90;
+
+/** Buckets per doubling of the `dist.load` and `dist.length` metrics. */
+const bucketsPerDoubling = 2;
+
+/**
+ * Whether a group is a time group, `day` or `version`: its rows are read from the metric cells by
+ * time, any other group is read by phone or screen.
+ *
+ * @param by - The group.
+ * @returns True for `day` and `version`.
+ */
+function isByTime(by: HealthBy): by is "day" | "version" {
+  return by === "day" || by === "version";
+}
+
+/**
+ * Whether a metric is one of the means of a row by time: a `sessions.*` cell other than the
+ * status counts.
+ *
+ * @param metric - The cell's metric.
+ * @returns True for `sessions.count`, `sessions.fps` and the like.
+ */
+function isMeanMetric(metric: string): boolean {
+  return metric.startsWith("sessions.") && metric !== "sessions.status";
+}
+
+/**
+ * Orders two summed rows by their group value.
+ *
+ * @param a - The first row.
+ * @param b - The second row.
+ * @returns Negative when `a` comes first.
+ */
+function byKey(a: Keyed, b: Keyed): number {
+  return a.key < b.key ? -1 : 1;
+}
 
 /**
  * A row being summed, empty.
@@ -185,21 +230,32 @@ function counted(counts: readonly number[]): boolean {
  * @returns The values.
  */
 function timeValues(health: Health): Partial<HealthRow> {
+  // How the sessions ended, and the share that did not end in a crash.
   const values: Partial<HealthRow> = {
     status: health.status,
     crashFree: crashFreeOf(health.status)
   };
+
+  // The means of the cells that had a count.
   const means = { firstScreenMs: "sessions.count", fps: "sessions.fps" };
   for (const [name, metric] of Object.entries(means)) {
     const mean = meanOf(health, metric);
     if (mean !== undefined) values[name as keyof typeof means] = mean;
   }
+
+  // The players with a crash, known only when a day counted the active players.
   const active = health.active;
   values.crashedPlayers = active === undefined ? none : health.crashed;
   values.crashFreePlayers = active ? 1 - health.crashed / active : none;
-  values.firstScreenP50 = counted(health.load) ? percentile(health.load, 50, 2) : none;
-  values.firstScreenP90 = counted(health.load) ? percentile(health.load, 90, 2) : none;
-  values.lengthP50 = counted(health.length) ? percentile(health.length, 50, 2) : none;
+
+  // The percentiles of the load time and the session length, from the buckets that hold a count.
+  const loadPercentile = (percent: number) =>
+    counted(health.load) ? percentile(health.load, percent, bucketsPerDoubling) : none;
+  values.firstScreenP50 = loadPercentile(medianPercent);
+  values.firstScreenP90 = loadPercentile(slowPercent);
+  values.lengthP50 = counted(health.length)
+    ? percentile(health.length, medianPercent, bucketsPerDoubling)
+    : none;
   return values;
 }
 
@@ -265,13 +321,30 @@ function timePlayers(
  * @param full - Whether the cell's day has its dist counted in full.
  */
 function addTimeCell(health: Health, cell: Cell, full: boolean): void {
-  if (cell.metric === "sessions.status") addStatus(health, cell.k1, cell);
-  if (cell.metric === "players.crashed") health.crashed += cell.count;
-  if (cell.metric === "players.active") health.active = (health.active ?? 0) + cell.count;
-  if (cell.metric === "dist.load" && full) addBucket(health.load, Number(cell.k1), cell.count);
-  if (cell.metric === "dist.length" && full) addBucket(health.length, Number(cell.k1), cell.count);
-  if (cell.metric.startsWith("sessions.") && cell.metric !== "sessions.status") {
-    addMean(health, cell.metric, cell);
+  switch (cell.metric) {
+    case "sessions.status": {
+      addStatus(health, cell.k1, cell);
+      break;
+    }
+    case "players.crashed": {
+      health.crashed += cell.count;
+      break;
+    }
+    case "players.active": {
+      health.active = (health.active ?? 0) + cell.count;
+      break;
+    }
+    case "dist.load": {
+      if (full) addBucket(health.load, Number(cell.k1), cell.count);
+      break;
+    }
+    case "dist.length": {
+      if (full) addBucket(health.length, Number(cell.k1), cell.count);
+      break;
+    }
+    default: {
+      if (isMeanMetric(cell.metric)) addMean(health, cell.metric, cell);
+    }
   }
 }
 
@@ -294,7 +367,7 @@ function sumByTime(context: Context, cells: readonly Cell[]): Health[] {
     addTimeCell(health, cell, context.days.get(cell.day)?.dist === "full");
     rows.set(key, health);
   }
-  return [...rows.values()].toSorted((a, b) => (a.key < b.key ? -1 : 1));
+  return [...rows.values()].toSorted(byKey);
 }
 
 /**
@@ -361,24 +434,29 @@ function sumByKind(by: keyof typeof kinds, cells: readonly Cell[]): Health[] {
   const rows = new Map<string, Health>();
   const at = (key: string) => rows.get(key) ?? emptyHealth(key);
   for (const cell of cells) {
+    // A status cell of the group: the group value is in `k2`, the status in `k1`.
     if (cell.metric === kind.status) {
       const health = at(cell.k2);
       addStatus(health, cell.k1, cell);
       rows.set(cell.k2, health);
       continue;
     }
+
+    // Any other cell is a mean, keyed by the key the group reads; a screen has no means.
     if (!kind.key) continue;
     const key = kind.key === "k1" ? cell.k1 : cell.k2;
     const health = at(key);
     addMean(health, cell.metric, cell);
+
+    // A load time also tells the memory size of the phone, to find its usual one.
     if (cell.metric === "sessions.loadDevice") {
       health.rams.set(cell.k2, (health.rams.get(cell.k2) ?? 0) + cell.count);
     }
     rows.set(key, health);
   }
-  return [...rows.values()]
-    .filter(health => health.ended > 0)
-    .toSorted((a, b) => (a.key < b.key ? -1 : 1));
+
+  // A row that no session ended in is no row.
+  return [...rows.values()].filter(health => health.ended > 0).toSorted(byKey);
 }
 
 /**
@@ -390,8 +468,9 @@ function sumByKind(by: keyof typeof kinds, cells: readonly Cell[]): Health[] {
 function commonRam(rams: ReadonlyMap<string, number>): string {
   let best = "";
   let most = 0;
-  for (const [ram, count] of [...rams].toSorted(([a], [b]) => (a < b ? -1 : 1))) {
-    if (count > most) [best, most] = [ram, count];
+  const sizes = [...rams].map(([key, count]) => ({ key, count })).toSorted(byKey);
+  for (const { key, count } of sizes) {
+    if (count > most) [best, most] = [key, count];
   }
   return best;
 }
@@ -513,18 +592,37 @@ function kindRows(
  */
 function cellsStatement(database: D1Database, query: HealthQuery): D1PreparedStatement {
   const [by] = query.by;
-  const byTime = by === "day" || by === "version";
+  const byTime = isByTime(by);
+
+  // By time the rows carry the day and the version; by phone or screen the group is in `k2`.
   const metrics = byTime ? timeMetrics : [kinds[by].status, ...phoneMetrics];
-  const where = whereOf(query.filters, ["version", "platform"], 4);
+  const dayColumns = byTime ? "day, version" : "'' AS day, '' AS version";
+  const groupKey = byTime ? "''" : "k2";
   const group = byTime ? "day, version, metric, k1" : "metric, k1, k2";
+  const where = whereOf(query.filters, ["version", "platform"], 4);
   return database
     .prepare(
-      `SELECT ${byTime ? "day, version" : "'' AS day, '' AS version"}, metric, k1, ${byTime ? "''" : "k2"} AS k2,
+      `SELECT ${dayColumns}, metric, k1, ${groupKey} AS k2,
            SUM(count) AS count, SUM(sum) AS sum, SUM(sessions) AS sessions
          FROM metrics WHERE day >= ?1 AND day <= ?2 AND metric IN (SELECT value FROM json_each(?3))${where.sql}
          GROUP BY ${group}`
     )
     .bind(query.range.from, query.range.to, JSON.stringify(metrics), ...where.values);
+}
+
+/**
+ * Whether any row of the query can read a stored players cell: the filters name at most one
+ * version and one platform, and the rows hold one day, either because the range is one day or
+ * because the group has the day.
+ *
+ * @param query - The query.
+ * @returns True when the players cells are worth reading.
+ */
+function canReadPlayers(query: HealthQuery): boolean {
+  const [by] = query.by;
+  const oneDay = query.range.from === query.range.to;
+  const rowsHoldOneDay = isByTime(by) && query.by.includes("day");
+  return levelsOf(query) !== undefined && (oneDay || rowsHoldOneDay);
 }
 
 /**
@@ -541,11 +639,9 @@ function playersStatement(
   database: D1Database,
   query: HealthQuery
 ): D1PreparedStatement | undefined {
+  if (!canReadPlayers(query)) return;
   const [by] = query.by;
-  const byTime = by === "day" || by === "version";
-  const oneDay = query.range.from === query.range.to;
-  if (!levelsOf(query) || !(oneDay || (byTime && query.by.includes("day")))) return;
-  const crash = byTime ? "sessions.count" : kinds[by].crash;
+  const crash = isByTime(by) ? "sessions.count" : kinds[by].crash;
   return database
     .prepare(
       `SELECT day, metric || IIF(?3 = 'sessions.count', '', char(31) || k1) AS k1, version, platform, players, behind
@@ -561,8 +657,6 @@ function playersStatement(
  * @param query - The query, checked by `isHealthQuery`.
  * @param now - Server time, ms; its day is "today".
  * @returns The answer.
- * @example
- * await queryHealth(database, { project: "mm7k2", range, by: ["day", "version"] }, Date.now());
  */
 export async function queryHealth(
   database: D1Database,
@@ -576,6 +670,8 @@ export async function queryHealth(
     ...dayStatements(database, query.range),
     ...(wanted ? [wanted] : [])
   ]);
+
+  // Index the days and the players cells, with today's day from the server time.
   const known = daysOf(days, through);
   const context: Context = {
     query,
@@ -588,10 +684,11 @@ export async function queryHealth(
       ])
     )
   };
+
+  // Sum the cells into rows by time, or by phone, memory or screen, and answer.
   const [by] = query.by;
   const summed = rowsOf<Cell>(cells);
-  const built =
-    by === "day" || by === "version" ? timeRows(context, summed) : kindRows(context, summed);
+  const built = isByTime(by) ? timeRows(context, summed) : kindRows(context, summed);
   return {
     estimated: sampled(known.days) || built.scaled,
     detail: detailOf(known.days, known.through),

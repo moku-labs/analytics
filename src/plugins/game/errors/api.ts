@@ -7,7 +7,7 @@
  */
 import { limits } from "../../../protocol";
 import type { ErrorContext } from "../../../protocol/context";
-import { withoutPlayer } from "../../../protocol/context";
+import { holdsPlayer, withoutPlayer } from "../../../protocol/context";
 import type {
   ContextApi,
   ErrorName,
@@ -145,15 +145,17 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
     }
 
     // Record it with the screen and, when the record will be taken, the game state at this moment.
+    // A screen that holds the player's id is left out: it would link the error to the player.
     state.errors.errors.set(key, 1);
-    const screen = state.core.screen === "" ? {} : { screen: state.core.screen };
-    const context = records.accepts(name) ? contextOf(flowEvent) : {};
+    const hasScreen = state.core.screen !== "" && !holdsPlayer(state.core.screen, player);
+    const screen = hasScreen ? { screen: state.core.screen } : {};
+    const contextPart = records.accepts(name) ? contextOf(flowEvent) : {};
     records.add(name, "error", writers[name], {
       type,
       message,
       stack,
       handled,
-      ...context,
+      ...contextPart,
       ...screen
     });
 

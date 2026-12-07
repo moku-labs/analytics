@@ -140,6 +140,18 @@ describe("checkPacket: each of the nine steps", () => {
     expect(a[1]?.a.message).toBe(`${"m".repeat(295)}…`);
   });
 
+  // The privacy rule on the server: catches the player id reaching `issue_days.screen` and
+  // `issues.get` through the screen of an error record (a forged or an older build). The field is
+  // dropped and counted, not rewritten to `…`; a clean screen stays; so does a non-error record's.
+  it("8: the screen of an error record that holds the player id is dropped and counted", () => {
+    const leaking = record("error.exception", { type: "TypeError", screen: `board/${playerId}` });
+    const clean = record("error.flow", { type: "RangeError", screen: "board" });
+    const result = okOf(checkPacket(packetOf([leaking, clean]), schema, defaultSwitches));
+    expect(result.packet.records[0]?.a).toEqual({ type: "TypeError" });
+    expect(result.packet.records[1]?.a).toEqual({ type: "RangeError", screen: "board" });
+    expect(result.droppedFields).toBe(1);
+  });
+
   // Catches an older build's error trail stored as a field, or ending the pass of a whole packet
   // when unknown fields quarantine.
   it("8: the trail of an older build is dropped and counted, whatever the switches say", () => {

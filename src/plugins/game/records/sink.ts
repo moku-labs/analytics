@@ -8,6 +8,7 @@
 import type { LogSink } from "@moku-labs/common/browser";
 import type { FieldValue } from "../../../protocol";
 import type { Kit } from "../kit";
+import { ownLogPrefix } from "../prefix";
 import { isObject } from "../store";
 import type { Scope } from "../types";
 
@@ -25,7 +26,7 @@ export function createLogSink(scope: Scope, kit: Kit): LogSink {
   const names: ReadonlySet<string> = new Set(config.schema.names);
   const write = kit.guard.wrap("log", (entry: Parameters<LogSink["write"]>[0]) => {
     // Never the plugin's own entries.
-    if (!state.core.on || entry.event.startsWith("analytics:")) return;
+    if (!state.core.on || entry.event.startsWith(ownLogPrefix)) return;
 
     // An entry the schema does not know becomes `log.unknown`, with its level and no fields.
     const name = `log.${entry.event}`;

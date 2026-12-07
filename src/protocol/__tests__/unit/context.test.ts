@@ -1,7 +1,7 @@
 /* oxlint-disable unicorn/no-null -- a number that is not finite becomes `null`, and a context that is `null` is refused: both are values under test */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ContextInput, ErrorContext, TrimOptions } from "../../context";
-import { checkContext, trimContext, utf8Length, withoutPlayer } from "../../context";
+import { checkContext, holdsPlayer, trimContext, utf8Length, withoutPlayer } from "../../context";
 import { limits } from "../../limits";
 import { utf8 } from "../../sign";
 import { playerId } from "./fixtures";
@@ -121,6 +121,13 @@ describe("trimContext: the walk", () => {
     }
   });
 
+  // Catches a marker met in reach opened as an object: it would spend a node of the budget on its
+  // `"…"` key, so a second trim would cut what the first kept.
+  it("keeps a marker met again as one value, spending one node", () => {
+    const input = { player: { a: { "…": 7 }, b: 1 } };
+    expect(trim(input, { nodes: 3 }).player).toEqual({ a: { "…": 7 }, b: 1 });
+  });
+
   // The privacy rule: catches a never-sent field matched only by its exact name, so that a
   // purchase token under any other spelling reaches the server.
   it("leaves out every key containing a never-sent name, in any case", () => {
@@ -189,6 +196,31 @@ describe("trimContext: the walk", () => {
     expect(context.cut).toEqual(["player.album"]);
     expect(context.missing).toEqual(["screen"]);
     expect(at(context.player, ["wallet", "crystals"])).toBe(75);
+  });
+
+  // Catches the keys of a wide object listed again for every reference to it: with one dictionary
+  // shared by every too-deep entry, the work was entries x width (a 4 000 item list of a 50 000 key
+  // dictionary at depth 10 of a flow payload) instead of one listing.
+  it("lists the keys of a wide object once, however many too-deep entries point at it", () => {
+    const dictionary = Object.fromEntries(
+      Array.from({ length: 2000 }, (_, index) => [`k${index}`, index])
+    );
+    const listed = { count: 0 };
+    const shared = new Proxy(dictionary, {
+      ownKeys(target) {
+        listed.count += 1;
+        return Reflect.ownKeys(target);
+      }
+    });
+    let nest: unknown = Array.from({ length: 1000 }, () => shared);
+    for (let level = 0; level < 9; level += 1) nest = { n: nest };
+    // Every entry past the depth bound is a marker with the width, from one listing.
+    const part = at(
+      trim({ player: nest }).player,
+      Array.from({ length: 9 }, () => "n")
+    );
+    expect(part).toEqual(Array.from({ length: 1000 }, () => ({ "…": 2000 })));
+    expect(listed.count).toBeLessThanOrEqual(1);
   });
 
   // Catches a deep flow stack that spends the context's bytes before the save gets any.
@@ -295,6 +327,16 @@ describe("checkContext", () => {
     expect(Object.getPrototypeOf(player)).toBe(Object.prototype);
     expect("admin" in player).toBe(false);
     expect(JSON.stringify(player)).toBe('{"__proto__":{"admin":true},"gold":1}');
+  });
+});
+
+describe("holdsPlayer", () => {
+  // Catches an empty id held by every text (`includes("")` is true): with no id yet, no screen or
+  // text would ever be sent.
+  it("holds the id where it occurs, and an empty id is held by no text", () => {
+    expect(holdsPlayer(`board/${playerId}`, playerId)).toBe(true);
+    expect(holdsPlayer("board", playerId)).toBe(false);
+    expect(holdsPlayer("board", "")).toBe(false);
   });
 });
 

@@ -2,7 +2,7 @@
  * @file The envelope check and the one-pass check of a packet against a schema (spec 01 "the one
  * pass", spec 04 "Protocol").
  */
-import { checkContext, withoutPlayer } from "./context";
+import { checkContext, holdsPlayer, withoutPlayer } from "./context";
 import { factsOf } from "./facts";
 import { limits } from "./limits";
 import {
@@ -227,6 +227,17 @@ function switched(position: Switch, reason: Reason, detail: string): Outcome<nev
 }
 
 /**
+ * A quarantine verdict.
+ *
+ * @param reason - The reason.
+ * @param detail - What is wrong, for the quarantine row.
+ * @returns The verdict.
+ */
+function quarantined(reason: Reason, detail: string): Quarantine {
+  return { verdict: "quarantine", reason, detail };
+}
+
+/**
  * The check of one field (steps 6 and 7; the context of step 8). A context is checked by
  * `checkContext` and dropped when it fails, whatever the switches say.
  *
@@ -296,15 +307,33 @@ function sentValue(name: string, field: string, value: unknown, player: string):
 }
 
 /**
- * The check of one record (steps 4 to 8). The `trail` of an error record of an older build is
- * dropped and counted, whatever the switches say.
+ * Whether a field of an error record is dropped before it is checked: the `trail` of an older
+ * build, and a `screen` that holds the player's id (it would reach `issue_days.screen` and
+ * `issues.get`; a replacement by `…` is no identifier and would quarantine the packet).
+ *
+ * @param field - The field.
+ * @param value - The value as sent.
+ * @param player - The packet's player id.
+ * @returns Whether to drop and count it, whatever the switches say.
+ */
+function isDroppedErrorField(field: string, value: unknown, player: string): boolean {
+  if (field === "trail") return true;
+  return field === "screen" && typeof value === "string" && holdsPlayer(value, player);
+}
+
+/**
+ * The check of one record (steps 4 to 8). The `trail` of an error record of an older build and a
+ * `screen` that holds the player's id are dropped and counted, whatever the switches say.
  *
  * @param raw - The record.
  * @param pass - The pass.
  * @returns The clean record, a drop, or the end of the pass.
  */
 function checkRecord(raw: unknown, pass: Pass): Outcome<PacketRecord> {
+  // The shape of the record comes first: `{ name, t, sev, by, a }`.
   if (!isRecordShape(raw)) return { quarantine: "malformed", detail: "record" };
+
+  // The kinds of its fields come from the schema; a name it does not list goes to its switch.
   const { name, t, sev, by } = raw;
   const kinds = ownValue(pass.schema.fields, name);
   if (kinds === undefined) {
@@ -313,10 +342,12 @@ function checkRecord(raw: unknown, pass: Pass): Outcome<PacketRecord> {
       ? { keep: { name, t, sev, by, a: {} } }
       : switched(position, "unknown-name", name);
   }
+
+  // Each field is dropped, quarantined or kept cleaned; a quarantine ends the pass.
   const a: [string, FieldValue][] = [];
   const isError = name.startsWith("error.");
   for (const [field, value] of Object.entries(raw.a)) {
-    if (isError && field === "trail") {
+    if (isError && isDroppedErrorField(field, value, pass.player)) {
       pass.droppedFields += 1;
       continue;
     }
@@ -327,6 +358,8 @@ function checkRecord(raw: unknown, pass: Pass): Outcome<PacketRecord> {
     if ("keep" in outcome) a.push([field, outcome.keep]);
     else pass.droppedFields += 1;
   }
+
+  // The clean record has only the fields that were kept.
   return { keep: { name, t, sev, by, a: Object.fromEntries(a) } };
 }
 
@@ -345,7 +378,7 @@ function checkRecords(records: readonly unknown[], pass: Pass): PacketRecord[] |
     else if ("drop" in outcome) pass.droppedRecords += 1;
     else {
       const detail = outcome.quarantine === "malformed" ? `records[${index}]` : outcome.detail;
-      return { verdict: "quarantine", reason: outcome.quarantine, detail };
+      return quarantined(outcome.quarantine, detail);
     }
   }
   return kept;
@@ -383,17 +416,6 @@ function flagsOf(records: readonly PacketRecord[]): { crashed: boolean; paid: bo
     ({ name, a }) => name === "session.end" && typeof a.status === "string" && isCrash(a.status)
   );
   return { crashed, paid: records.some(({ name }) => name === "purchase.done") };
-}
-
-/**
- * A quarantine verdict.
- *
- * @param reason - The reason.
- * @param detail - What is wrong, for the quarantine row.
- * @returns The verdict.
- */
-function quarantined(reason: Reason, detail: string): Quarantine {
-  return { verdict: "quarantine", reason, detail };
 }
 
 /**
@@ -459,8 +481,7 @@ function checked(value: unknown, schema: Schema | undefined, switches: Switches)
  * @param switches - The project's three schema switches.
  * @returns The verdict, and for `ok` the clean packet, its cells, errors, steps and flags.
  * @example
- * const result = checkPacket(JSON.parse(body), schemas.get(version), project.switches);
- * if (result.verdict === "ok") store(result.packet, result.facts, result.errors);
+ * checkPacket({}, undefined, defaultSwitches); // { verdict: "refuse", reason: "not-a-packet" }
  */
 export function checkPacket(
   value: unknown,

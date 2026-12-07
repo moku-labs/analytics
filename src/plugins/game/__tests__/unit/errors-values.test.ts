@@ -126,6 +126,34 @@ describe("errors: the player id", () => {
     expect([...state.errors.errors.keys()].join("")).not.toContain(player);
     expect([...state.errors.errors.values()]).toEqual([2]);
   });
+
+  // The privacy rule: catches the player's id reaching `issue_days.screen` and `issues.get` in the
+  // screen of an error record. The field is left out, not replaced by `…`, which is no identifier
+  // and would quarantine the packet.
+  it("a screen that holds the id is left out of the record, any other screen rides along", () => {
+    const { kit, state } = started();
+    const player = state.sessions.session?.player ?? "";
+    expect(player).not.toBe("");
+    state.core.screen = `board/${player}`;
+    kit.errors.record("error.flow", new Error("on the leaking screen"), true);
+    state.core.screen = "board";
+    kit.errors.record("error.flow", new Error("on a clean screen"), true);
+    const [leaking, clean] = errorsIn(state.records.buffer);
+    expect(leaking).toMatchObject({ message: "on the leaking screen" });
+    expect(leaking).not.toHaveProperty("screen");
+    expect(clean).toMatchObject({ screen: "board" });
+  });
+
+  // Catches an empty id (identity not made yet) read as contained in every text: no screen would
+  // ever be sent while the id is empty.
+  it("an empty id leaves no screen out", () => {
+    const { kit, state } = started();
+    if (state.sessions.session) state.sessions.session.player = "";
+    state.identity.player = "";
+    state.core.screen = "board";
+    kit.errors.record("error.flow", new Error("no id yet"), true);
+    expect(errorsIn(state.records.buffer).at(-1)).toMatchObject({ screen: "board" });
+  });
 });
 
 describe("errors: the page listeners", () => {

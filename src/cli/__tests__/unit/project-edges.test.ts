@@ -72,6 +72,24 @@ describe("project:create refusals and failures", () => {
     expect(calls.some(({ args }) => args[1] === "create")).toBe(false);
   });
 
+  // Catches `createProject` rejecting, not returning `{ ok: false }`, when `wrangler d1 list --json`
+  // exits 0 with a notice line before the JSON: the parse had no catch.
+  it("refuses, and does not throw, when wrangler d1 list prints text that is not JSON", async () => {
+    const { io, calls } = fakeIo();
+    const noisy: CliIo = {
+      ...io,
+      run: async (command, args, stdin) =>
+        args[1] === "list"
+          ? { code: 0, stdout: "update available\n[]" }
+          : io.run(command, args, stdin)
+    };
+    expect(await createProject(input, noisy)).toEqual({
+      ok: false,
+      error: "wrangler d1 list did not print JSON"
+    });
+    expect(calls.some(({ args }) => args[1] === "create")).toBe(false);
+  });
+
   // Catches a failure that is not named (the person cannot tell what was already made): each step
   // says what it was, its exit code, and what was done before it, or "nothing".
   it("a failed step stops the run and says what failed and what was done", async () => {

@@ -103,6 +103,7 @@ function dropOrdinary(packet: Packet, limit: number): number {
     if (over <= 0 && removed.size > 0) break;
     if (isLasting(record)) continue;
     removed.add(record);
+    // The record's bytes and the comma that separated it from the next record.
     over -= utf8Length(JSON.stringify(record)) + 1;
   }
   packet.records = packet.records.filter(record => !removed.has(record));
@@ -117,8 +118,6 @@ function dropOrdinary(packet: Packet, limit: number): number {
  * @param limit - `packetBytes`.
  * @param base - The losses to report before any cut.
  * @returns The body and the cuts, or `undefined` when even the last cut does not fit.
- * @example
- * fitPacket(packet, 48_000, 2); // { body: '{"packet":"p-1",…,"dropped":2}', cuts: 0 }: it fits, nothing is cut
  */
 export function fitPacket(packet: Packet, limit: number, base: number): Fitted | undefined {
   let cuts = 0;

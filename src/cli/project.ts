@@ -41,7 +41,7 @@ export const planBytes = { free: 400_000_000, paid: 8_000_000_000 } as const;
  * shared one's.
  *
  * @example
- * const path = `${migrationsFolder}/${migrationFiles.game[0]}`;
+ * const first = `node_modules/@moku-labs/analytics/migrations/${migrationFiles.game[0]}`;
  */
 export const migrationFiles = { game: ["game/0001_init.sql"], shared: ["shared/0001_init.sql"] };
 
@@ -64,6 +64,9 @@ const hotDays = 30;
 
 /** Months a project's totals stay in the database. */
 const retentionMonths = 13;
+
+/** The characters of an ISO timestamp that make its day, `2026-12-07`. */
+const isoDayLength = 10;
 
 /** Bytes of randomness in a project id (the text is longer: base64url). */
 const projectIdChars = 6;
@@ -250,7 +253,14 @@ async function readRegistry(io: CliIo, path: string): Promise<Registry | string>
 async function databaseRoom(io: CliIo): Promise<string | undefined> {
   const listed = await io.run("wrangler", ["d1", "list", "--json"]);
   if (listed.code !== 0) return "wrangler d1 list failed";
-  const parsed: unknown = JSON.parse(listed.stdout);
+
+  // A notice line before the JSON is a failure to report, not a throw.
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(listed.stdout);
+  } catch {
+    return "wrangler d1 list did not print JSON";
+  }
   if (!Array.isArray(parsed)) return "wrangler d1 list did not print a list of databases";
   const held = parsed.length;
   if (held + 1 <= freePlanDatabases) return undefined;
@@ -328,7 +338,7 @@ async function makeValues(
  */
 function projectRowSql(input: CreateProjectInput, made: Made): string {
   // The day of creation and the limits the budget sets.
-  const day = new Date().toISOString().slice(0, 10);
+  const day = new Date().toISOString().slice(0, isoDayLength);
   const { budget } = input;
   const percent = Math.floor(budget / budgetPercentDivisor);
   const limits = {
@@ -580,8 +590,6 @@ function printValues(io: CliIo, made: Made, local: boolean): void {
  * @param input - The project to create.
  * @param io - The command, file and print seam.
  * @returns The project id, the project key and the public time key; the build key is only printed.
- * @example
- * await createProject({ name: "memory-missing", stage: "production", budget: 30000, plan: "free", auditDays: 90, registry: "analytics.projects.json", shared: "console", apps: ["studio.kitto.memorymissing", "studio.kitto.memorymissing.debug"] }, io);
  */
 export async function createProject(
   input: CreateProjectInput,
@@ -626,8 +634,6 @@ export async function createProject(
  * @param input - The registry file and the local switch.
  * @param io - The command, file and print seam.
  * @returns The rows, or the reason the registry cannot be read.
- * @example
- * await listProjects({ registry: "analytics.projects.json" }, io);
  */
 export async function listProjects(
   input: ListProjectsInput,
@@ -744,8 +750,6 @@ function deleteSteps(
  * @param input - The project to delete and its confirmation.
  * @param io - The command, file and print seam.
  * @returns The name and the stage, or the reason nothing (more) was deleted.
- * @example
- * await deleteProject({ name: "memory-missing", stage: "staging", confirm: "memory-missing", registry: "analytics.projects.json", shared: "console" }, io);
  */
 export async function deleteProject(
   input: DeleteProjectInput,
@@ -794,8 +798,6 @@ function schemaRowSql(project: string, schema: Schema): string {
  * @param input - The project and the schema.
  * @param io - The command, file and print seam.
  * @returns The stored version, or the reason nothing was stored.
- * @example
- * await registerSchema({ project: "mm7k2", schema: defineSchema({ version: "1-0-0" }), stage: "production", registry: "analytics.projects.json", shared: "console" }, io);
  */
 export async function registerSchema(
   input: RegisterSchemaInput,

@@ -376,8 +376,10 @@ export function utf8Length(text: string): number {
  * @param text - The text.
  * @param player - The player id.
  * @returns Whether the text contains it.
+ * @example
+ * holdsPlayer("board/Qm3x0c1bq7yJfT2aV9dKzA", "Qm3x0c1bq7yJfT2aV9dKzA"); // true
  */
-function holdsPlayer(text: string, player: string): boolean {
+export function holdsPlayer(text: string, player: string): boolean {
   return player !== "" && text.includes(player);
 }
 
@@ -416,27 +418,41 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * The count a plain object carries when it is a marker: its one key is `"…"`, holding a number.
+ * Takes the number of its keys, listed by the caller, so that no key is listed here.
+ *
+ * @param value - The plain object.
+ * @param count - How many keys it has.
+ * @returns The count it carries, or `undefined` when it is no marker.
+ */
+function markerCount(value: Record<string, unknown>, count: number): number | undefined {
+  if (count !== 1 || !Object.prototype.propertyIsEnumerable.call(value, cutKey)) return undefined;
+  const held = value[cutKey];
+  return typeof held === "number" ? held : undefined;
+}
+
+/**
  * Whether a value is a marker: an object whose one key is `"…"`, holding a number.
  *
  * @param value - The value.
  * @returns Whether it is one.
  */
 function isMarker(value: unknown): value is ContextMarker {
-  if (!isPlainObject(value)) return false;
-  const keys = Object.keys(value);
-  return keys.length === 1 && keys[0] === cutKey && typeof value[cutKey] === "number";
+  return isPlainObject(value) && markerCount(value, Object.keys(value).length) !== undefined;
 }
 
 /**
- * The marker of a value that is cut: its entries, its characters, or 1.
+ * The marker of a value that is cut: its entries, its characters, or 1. The keys of a plain object
+ * are listed once.
  *
  * @param value - The value.
  * @returns The marker.
  */
 function markerOf(value: unknown): ContextMarker {
-  if (isMarker(value)) return { [cutKey]: value[cutKey] };
   if (Array.isArray(value) || typeof value === "string") return { [cutKey]: value.length };
-  return { [cutKey]: isPlainObject(value) ? Object.keys(value).length : 1 };
+  if (!isPlainObject(value)) return { [cutKey]: 1 };
+  const count = Object.keys(value).length;
+  return { [cutKey]: markerCount(value, count) ?? count };
 }
 
 /**
@@ -522,10 +538,20 @@ function primitiveOf(value: string | number | boolean | null): ContextValue {
 }
 
 /**
- * The state of one trim: the options, the nodes visited so far, the open containers and whether
- * the node budget ran out.
+ * The state of one trim: the options, the nodes visited so far, the open containers, whether the
+ * node budget ran out and the key counts of the plain objects met, so that an object that many
+ * entries point at is listed once.
  */
-type Walk = { options: TrimOptions; seen: number; cursors: Cursor[]; done: boolean };
+type Walk = {
+  options: TrimOptions;
+  seen: number;
+  cursors: Cursor[];
+  done: boolean;
+  counts: Map<object, number>;
+};
+
+/** What a visited container becomes: a marker, or the keys to walk (`undefined` for an array). */
+type Shape = { marker: ContextMarker } | { keys: readonly string[] | undefined };
 
 /**
  * Whether a value is left out before it is counted: what JSON drops, and text holding the id.
@@ -670,19 +696,55 @@ function visit(walk: Walk, entry: Entry, holder: Holder, depth: number, holders:
   }
 
   // What is no plain object or array (a buffer, a Map), a marker met again and what is too deep
-  // become a marker, with none of their keys listed.
-  const isContainer = Array.isArray(value) || isPlainObject(value);
-  if (!isContainer || isMarker(value) || depth > options.depth) {
-    placeValue(holder.out, name, markerOf(value));
+  // become a marker.
+  const shape = shapeOf(walk, value, depth);
+  if ("marker" in shape) {
+    placeValue(holder.out, name, shape.marker);
     return;
   }
 
-  // A container is built empty and opened for the walk.
+  // A container is built empty and opened for the walk, with the keys listed for this visit.
   const opened: Holder = { out: Array.isArray(value) ? [] : {}, cut: 0 };
   holders.push(opened);
   placeValue(holder.out, name, opened.out);
-  const keys = Array.isArray(value) ? undefined : Object.keys(value);
+  const { keys } = shape;
   walk.cursors.push({ source: value, keys, index: 0, holder: opened, depth, tails: entry.tails });
+}
+
+/**
+ * What an object or array met by the walk becomes. The keys of a plain object are listed once for
+ * the visit and their number is kept for the walk: a too-deep object needs only its count, so one
+ * that many entries point at is listed once, not once per entry.
+ *
+ * @param walk - The trim.
+ * @param value - The object or array.
+ * @param depth - Its level of nesting below the context.
+ * @returns A marker, or the keys of the container to open.
+ */
+function shapeOf(walk: Walk, value: object, depth: number): Shape {
+  const isTooDeep = depth > walk.options.depth;
+  if (Array.isArray(value)) {
+    return isTooDeep ? { marker: { [cutKey]: value.length } } : { keys: undefined };
+  }
+
+  // A buffer, a Map or a Date: one entry, none of its keys listed.
+  if (!isPlainObject(value)) return { marker: { [cutKey]: 1 } };
+
+  // Too deep: the count is enough, taken from the walk's memory when this object was listed.
+  if (isTooDeep) {
+    let count = walk.counts.get(value);
+    if (count === undefined) {
+      count = Object.keys(value).length;
+      walk.counts.set(value, count);
+    }
+    return { marker: { [cutKey]: markerCount(value, count) ?? count } };
+  }
+
+  // In reach: the keys are listed once, for the marker test, the count and the cursor.
+  const keys = Object.keys(value);
+  walk.counts.set(value, keys.length);
+  const carried = markerCount(value, keys.length);
+  return carried === undefined ? { keys } : { marker: { [cutKey]: carried } };
 }
 
 /**
@@ -735,6 +797,19 @@ function isObjectValue(value: ContextValue | undefined): value is { [key: string
   return isRecord(value);
 }
 
+/** A `flow` part with a `stack` list: the one `boundFlow` can cut. */
+type StackedFlow = { [key: string]: ContextValue; stack: ContextValue[] };
+
+/**
+ * Whether a `flow` part is an object with a `stack` list.
+ *
+ * @param flow - The trimmed `flow` part.
+ * @returns Whether it has a stack to bound.
+ */
+function hasBoundableStack(flow: ContextValue): flow is StackedFlow {
+  return isObjectValue(flow) && Array.isArray(flow.stack);
+}
+
 /**
  * Brings the `flow` part under its bytes: the frame inputs become markers, the deepest last; still
  * over, the stack keeps its top 5 frames after one marker.
@@ -745,16 +820,16 @@ function isObjectValue(value: ContextValue | undefined): value is { [key: string
  */
 function boundFlow(flow: ContextValue, flowBytes: number): ContextValue {
   // A flow with no stack, or one that fits, is left as it is.
-  if (!isObjectValue(flow) || !Array.isArray(flow.stack) || bytesOf(flow) <= flowBytes) {
-    return flow;
-  }
+  if (!hasBoundableStack(flow) || bytesOf(flow) <= flowBytes) return flow;
 
   // First cut: the frame inputs become markers, outermost first, until it fits.
   const frames = [...flow.stack];
   const bounded = { ...flow, stack: frames };
   for (const [index, frame] of frames.entries()) {
     if (bytesOf(bounded) <= flowBytes) return bounded;
-    if (!isObjectValue(frame) || !Object.hasOwn(frame, "input") || isMarker(frame.input)) continue;
+    const hasUnmarkedInput =
+      isObjectValue(frame) && Object.hasOwn(frame, "input") && !isMarker(frame.input);
+    if (!hasUnmarkedInput) continue;
     frames[index] = { ...frame, input: markerOf(frame.input) };
   }
 
@@ -788,7 +863,8 @@ function cutBranches(
 ): number {
   // Only an object or an array that is not already a marker has branches.
   const value = draft[part];
-  if ((!Array.isArray(value) && !isObjectValue(value)) || isMarker(value)) return budget.size;
+  const hasBranches = (Array.isArray(value) || isObjectValue(value)) && !isMarker(value);
+  if (!hasBranches) return budget.size;
   const container = value;
 
   // The branches that are not markers yet, the largest first.
@@ -881,7 +957,7 @@ function stringsOf(value: unknown): string[] {
  * // { player: { wallet: { crystals: 75 } }, missing: ["screen"] }: "purchases" holds a never-sent name
  */
 export function trimContext(input: ContextInput, options: TrimOptions): ErrorContext {
-  const walk: Walk = { options, seen: 0, cursors: [], done: false };
+  const walk: Walk = { options, seen: 0, cursors: [], done: false, counts: new Map() };
   const draft: Draft = {};
 
   // Walk the parts in order within one budget; a part left out whole is never read.
@@ -925,11 +1001,17 @@ function cleanCopy(value: Record<string, unknown>, player: string): ContextValue
   let nodes = 1;
   for (let task = tasks.pop(); task !== undefined; task = tasks.pop()) {
     const [raw, into, key] = task;
+
+    // Drop what JSON drops and text holding the id.
     if (isRemoved(raw, player)) continue;
+
+    // Keep a primitive as JSON keeps it.
     if (typeof raw !== "object" || raw === null) {
       placeValue(into, key, primitiveOf(raw as string | number | boolean | null));
       continue;
     }
+
+    // Open a container: count its entries against the ceiling and queue them.
     const container: Container = Array.isArray(raw) ? [] : {};
     placeValue(into, key, container);
     nodes += Array.isArray(raw) ? raw.length : Object.keys(raw).length;

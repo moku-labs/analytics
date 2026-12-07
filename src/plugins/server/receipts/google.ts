@@ -13,7 +13,10 @@ import { accessToken, callWithin, type GoogleSeams, objectOfBody } from "./googl
 /** The applications of the Android Publisher API v3. */
 const applicationsUrl = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications";
 
+/** The verdict when the store could not be asked or its answer could not be read. */
 const unverified: StoreCheck = { verdict: "unverified" };
+
+/** The verdict when the store says the purchase is cancelled, of another product, or a token no app knows. */
 const notGenuine: StoreCheck = { verdict: "invalid" };
 
 /** The fields of a `ProductPurchaseV2` this check reads; nothing else is read. */
@@ -42,9 +45,9 @@ function purchaseUrl(app: string, token: string): string {
  * @returns Whether its `productId` is the product.
  */
 function namesProduct(item: unknown, product: string): boolean {
-  return typeof item === "object" && item !== null && "productId" in item
-    ? item.productId === product
-    : false;
+  return (
+    typeof item === "object" && item !== null && "productId" in item && item.productId === product
+  );
 }
 
 /**
@@ -149,8 +152,6 @@ async function check(
  * @param account - The JSON of `ANALYTICS_GOOGLE_SERVICE_ACCOUNT`.
  * @param seams - The network, the clock, the token cache, the deadline and the warning.
  * @returns The verdict.
- * @example
- * await verifyGoogle(token, { apps: ["studio.kitto.memorymissing"], product: "crystals.small" }, account, seams); // { verdict: "valid", purchase: token, purchasedAt: 1796374800000 }
  */
 export async function verifyGoogle(
   proof: string,

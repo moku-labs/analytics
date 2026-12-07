@@ -25,25 +25,25 @@ const jwtGrant = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 /** The life the JWT asks for, in seconds: Google's longest, one hour. */
 const jwtSeconds = 3600;
 
+/** Milliseconds in a second. */
+const msPerSecond = 1000;
+
 /** A token is used until this many seconds before Google says it expires. */
 const marginSeconds = 60;
+
+/** The life taken for an answer that names none: the margin, so the token is used once. */
+const defaultLifeSeconds = marginSeconds;
 
 /** The warning of a secret that is not a usable service account. */
 const badAccount = "analytics:bad-google-account";
 
 /**
  * The network of the Google check: `fetch` with a URL text.
- *
- * @example
- * const network: GoogleFetch = (input, init) => fetch(input, init);
  */
 export type GoogleFetch = (input: string, init: RequestInit) => Promise<Response>;
 
 /**
  * Where the isolate keeps its Google token: `ctx.state.google`.
- *
- * @example
- * const cache: TokenCache = { get: () => ctx.state.google, set: value => { ctx.state.google = value; } };
  */
 export type TokenCache = {
   /** The kept token, or `undefined`. */
@@ -55,9 +55,6 @@ export type TokenCache = {
 /**
  * What one Google check runs on: the network, the clock, the token cache, the time by which every
  * call must be done, and the warning of a bad secret.
- *
- * @example
- * const seams: GoogleSeams = { fetch: (input, init) => fetch(input, init), now: () => Date.now(), cache, deadline: Date.now() + 5000, warn: event => warnOnce(ctx, event) };
  */
 export type GoogleSeams = {
   /** The network. */
@@ -138,7 +135,7 @@ function encodedPart(value: object): string {
  * @returns The JWT.
  */
 async function assertionOf(key: CryptoKey, email: string, now: number): Promise<string> {
-  const iat = Math.floor(now / 1000);
+  const iat = Math.floor(now / msPerSecond);
   const claims = { iss: email, scope: publisherScope, aud: tokenUrl, iat, exp: iat + jwtSeconds };
   const input = `${encodedPart({ alg: "RS256", typ: "JWT" })}.${encodedPart(claims)}`;
   const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, utf8(input));
@@ -183,6 +180,43 @@ export async function objectOfBody(response: Response): Promise<object | undefin
 }
 
 /**
+ * Exchanges a signed JWT for a token at the token endpoint.
+ *
+ * @param seams - The check's seams.
+ * @param key - The service account's key.
+ * @param email - The service account's email.
+ * @param now - The time of the exchange, ms.
+ * @returns The token and its life in seconds (the default life for an answer without one), or
+ * `undefined` when the endpoint gave no token.
+ */
+async function exchange(
+  seams: GoogleSeams,
+  key: CryptoKey,
+  email: string,
+  now: number
+): Promise<{ token: string; life: number } | undefined> {
+  // Send the signed JWT as a form.
+  const form = new URLSearchParams({
+    grant_type: jwtGrant,
+    assertion: await assertionOf(key, email, now)
+  });
+  const response = await callWithin(seams, tokenUrl, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: form.toString()
+  });
+  if (response?.status !== 200) return undefined;
+
+  // Read the token and its life from the answer.
+  const { access_token: token, expires_in: seconds } = ((await objectOfBody(response)) ??
+    {}) as TokenAnswer;
+  if (typeof token !== "string" || token === "") return undefined;
+  const life =
+    typeof seconds === "number" && Number.isFinite(seconds) ? seconds : defaultLifeSeconds;
+  return { token, life };
+}
+
+/**
  * The access token of the check: the kept one while it lives, else a new one from the token
  * endpoint, kept until 60 s before `expires_in` runs out. A secret that is not a service account
  * (no `client_email` or `private_key`, a key that does not import) asks nothing and warns once.
@@ -214,22 +248,12 @@ export async function accessToken(
 
   // Exchange a signed JWT for a token.
   const now = seams.now();
-  const form = new URLSearchParams({
-    grant_type: jwtGrant,
-    assertion: await assertionOf(key, parsed.email, now)
-  });
-  const response = await callWithin(seams, tokenUrl, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: form.toString()
-  });
-  if (response?.status !== 200) return undefined;
-  const { access_token: token, expires_in: seconds } = ((await objectOfBody(response)) ??
-    {}) as TokenAnswer;
-  if (typeof token !== "string" || token === "") return undefined;
+  const exchanged = await exchange(seams, key, parsed.email, now);
+  if (!exchanged) return undefined;
 
-  // Keep it until 60 s before it expires; an answer without a life is used once.
-  const life = typeof seconds === "number" && Number.isFinite(seconds) ? seconds : marginSeconds;
-  seams.cache.set({ key, email: parsed.email, token, until: now + (life - marginSeconds) * 1000 });
+  // Keep it until the margin before it expires; an answer without a life is used once.
+  const { token, life } = exchanged;
+  const until = now + (life - marginSeconds) * msPerSecond;
+  seams.cache.set({ key, email: parsed.email, token, until });
   return token;
 }

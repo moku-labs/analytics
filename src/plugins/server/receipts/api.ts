@@ -189,6 +189,30 @@ async function pass(
 }
 
 /**
+ * Asks Google about a proof, with the service-account secret; without the secret nothing is asked.
+ *
+ * @param parts - The dependencies.
+ * @param receipt - The checked body.
+ * @param expected - The project's apps and the product.
+ * @param deadline - The time by which every call must be done, ms.
+ * @returns Google's verdict, or `unverified` without the secret.
+ */
+async function askGoogle(
+  parts: Parts,
+  receipt: ReceiptRequest,
+  expected: StoreExpect,
+  deadline: number
+): Promise<StoreCheck> {
+  const { ctx, verify } = parts;
+  const account = ctx.env.get(googleAccountSecret);
+  if (account === undefined) {
+    warnOnce(ctx, "analytics:no-google-account");
+    return { verdict: "unverified" };
+  }
+  return verify.google(receipt.proof, expected, account, deadline);
+}
+
+/**
  * Asks the proof's store. A project with no app identifiers cannot be checked and asks nothing. A
  * store that throws, rejects or does not answer in `limits.requestMs` (the time the game waits for
  * the whole call) could not check: `unverified`; the Google check gets the same moment as its
@@ -206,21 +230,22 @@ async function askStore(
   apps: string[]
 ): Promise<StoreCheck> {
   const { ctx, verify } = parts;
+
+  // Without apps there is nothing to check the proof against.
   if (apps.length === 0) {
     warnOnce(ctx, "analytics:no-apps");
     return { verdict: "unverified" };
   }
+
+  // One call, to the store the proof came from; Google gets the wait's end as its deadline.
   const expected: StoreExpect = { apps, product: receipt.product };
   const deadline = Date.now() + limits.requestMs;
-  const call = async (): Promise<StoreCheck> => {
-    if (receipt.store === "apple") return verify.apple(receipt.proof, expected);
-    const account = ctx.env.get(googleAccountSecret);
-    if (account === undefined) {
-      warnOnce(ctx, "analytics:no-google-account");
-      return { verdict: "unverified" };
-    }
-    return verify.google(receipt.proof, expected, account, deadline);
-  };
+  const call = async (): Promise<StoreCheck> =>
+    receipt.store === "apple"
+      ? verify.apple(receipt.proof, expected)
+      : askGoogle(parts, receipt, expected, deadline);
+
+  // Race the call against the wait; a store that does not answer in time could not check.
   const answer = await within(call(), limits.requestMs);
   if (!answer) warnOnce(ctx, "analytics:receipt-store-failed");
   return answer ?? { verdict: "unverified" };

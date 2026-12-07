@@ -40,6 +40,12 @@ type StoredIssue = {
   estimated: number;
 };
 
+/** The form of an issue id: a positive integer of at most 16 digits. */
+const issueIdPattern = /^[1-9]\d{0,15}$/;
+
+/** The form of a day, `2026-12-07`. */
+const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
+
 /**
  * The row id of an issue from its id in a path: a positive integer, or `undefined`.
  *
@@ -47,7 +53,7 @@ type StoredIssue = {
  * @returns The row id.
  */
 function issueIdOf(issue: string): number | undefined {
-  return /^[1-9]\d{0,15}$/.test(issue) ? Number(issue) : undefined;
+  return issueIdPattern.test(issue) ? Number(issue) : undefined;
 }
 
 /**
@@ -183,8 +189,8 @@ export async function getIssue(issue: string, scope: ReadScope): Promise<ReadRes
 
 /** The column an `issues.list` sort walks, and the form of its cursor key. */
 const sortKeys = {
-  last: { column: "i.last_day", key: /^\d{4}-\d{2}-\d{2}$/ },
-  first: { column: "i.first_day", key: /^\d{4}-\d{2}-\d{2}$/ },
+  last: { column: "i.last_day", key: dayPattern },
+  first: { column: "i.first_day", key: dayPattern },
   sessions: { column: "i.sessions", key: /^\d{1,16}$/ }
 } as const;
 
@@ -213,7 +219,7 @@ function afterOf(
 ): { key: string | number; issue: number } | undefined {
   const [key, issue, ...rest] = cursor.split(":");
   if (key === undefined || issue === undefined || rest.length > 0) return;
-  if (!sortKeys[sort].key.test(key) || !/^[1-9]\d{0,15}$/.test(issue)) return;
+  if (!sortKeys[sort].key.test(key) || !issueIdPattern.test(issue)) return;
   return { key: sort === "sessions" ? Number(key) : key, issue: Number(issue) };
 }
 
@@ -319,9 +325,10 @@ async function readDays(
 }
 
 /**
- * `issues.list`: the issues seen on a day of the range (with the version and platform filters),
- * `listPageRows` a page, in the order of the sort (newest or largest first, the id breaking ties),
- * a cursor `<key>:<issue>` for the next page. `ignored` issues are left out unless named. A row's
+ * `issues.list`: the issues seen on a day of the range (with the version and platform filters), a
+ * page of at most `listPageRows` issues, in the order of the sort (newest or largest first, the id
+ * breaking ties), with a cursor `<key>:<issue>` for the next page. `ignored` issues are left out
+ * unless named. A row's
  * `days` are its counts inside the range, and its `screen` the one with the most packets inside
  * the range and the filters. A page reads the `issues` table once, the `issue_days` rows of the
  * range of the issues it returns (the counts and the screens, in one `batch()`), and the `days` of

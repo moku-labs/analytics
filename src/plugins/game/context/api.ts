@@ -27,7 +27,9 @@ import type {
   ContextScreenNode
 } from "../../../protocol/context";
 import { trimContext } from "../../../protocol/context";
+import { secondMs } from "../calendar";
 import type { ContextApi, RecordsApi } from "../modules";
+import { ownLogPrefix } from "../prefix";
 import { isObject } from "../store";
 import type { GameContext, Scope } from "../types";
 
@@ -206,7 +208,7 @@ function take(draft: Draft, name: string, isThere: boolean, read: () => void): v
  * @returns Whether the plugin wrote it.
  */
 function isOwnLine(entry: LogEntry): boolean {
-  return entry.event.startsWith("analytics:");
+  return entry.event.startsWith(ownLogPrefix);
 }
 
 /**
@@ -307,7 +309,7 @@ export function createContextApi(scope: Scope, records: RecordsApi): ContextApi 
     const line: ContextLog = {
       level: entry.level,
       event: entry.event,
-      t: Math.round(entry.ts - startedAt) / 1000
+      t: Math.round(entry.ts - startedAt) / secondMs
     };
 
     // The data only when the schema lists the event, with the fields it allows.
