@@ -1,0 +1,118 @@
+# @moku-labs/analytics
+
+Telemetry, errors with context, sessions, logs, a server clock and purchase-receipt checks for games
+on `@moku-labs/game`, with a Cloudflare server plugin for `@moku-labs/worker`. The game side collects
+and sends; the server side accepts packets, keeps them in a D1 database per game, turns them into
+metric tables and gives a console its data through a read API.
+
+## Install
+
+```sh
+bun add @moku-labs/analytics
+```
+
+Peer dependencies:
+
+| Package | Needed |
+|---|---|
+| `@moku-labs/common` (`>=0.3.11`) | Required. |
+| `@moku-labs/game` (`>=0.15.0`) | Optional: only for the game plugin. |
+| `@moku-labs/worker` (`>=0.20.11`) | Optional: only for the server plugin. |
+
+A game pulls no server code and a server pulls no engine.
+
+## Entries
+
+| Entry | Holds | Runs in |
+|---|---|---|
+| `@moku-labs/analytics` | `defineSchema`, the packet and record types, and the pure checks. Runtime-free | game and server |
+| `@moku-labs/analytics/game` | `analyticsPlugin`, `trackOf`, `chaos` | the game |
+| `@moku-labs/analytics/server` | `analyticsPlugin`, `gameEndpoints`, `readEndpoints`, `scheduledEndpoints`, `crons` | the console worker |
+| `@moku-labs/analytics/cli` | node-only helpers: `createProject`, `listProjects`, `deleteProject`, `registerSchema`, `compileMap`, `uploadMaps`, `printFields` | scripts and the game's build |
+| bin `moku-analytics` | `fields`, `sourcemaps upload`, `project create`, `project list`, `project delete`, `schema register` | a terminal |
+
+Run `moku-analytics` with no command to print its usage.
+
+## Game side
+
+Describe what the game collects once, in a schema, then add the plugin to the game's app. A name or
+field the schema does not know is dropped and counted.
+
+```ts
+import { createApp } from "@moku-labs/game";
+import { defineSchema } from "@moku-labs/analytics";
+import { analyticsPlugin, trackOf } from "@moku-labs/analytics/game";
+
+export const schema = defineSchema({
+  version: "1-0-0",
+  economy: { crystals: ["wallet", "crystals"] },
+  events: { "album.packOpened": { rarity: ["common", "rare"], fresh: "boolean" } }
+});
+
+createApp({
+  plugins: [analyticsPlugin],
+  pluginConfigs: {
+    analytics: { project: "mm", endpoint: "https://…", key: "…", timeKey: "…", schema }
+  }
+});
+
+// Later, anywhere that can reach the plugin:
+const track = trackOf(schema);
+ctx.require(analyticsPlugin).track(track.record("album.packOpened", { rarity: "rare", fresh: true }));
+```
+
+`project: ""` switches the plugin off. The API is `track`, `flush`, `status`, `receipts.check`,
+`support.mailto` and `forget`. The config keys, the error context, consent, the server time, receipts
+and forgetting a player are in [the game plugin README](src/plugins/game/README.md).
+
+## Server side
+
+The server plugin is a plugin of a `@moku-labs/worker` app. The endpoint lists give it the game
+routes, the console's read routes and the scheduled runs.
+
+```ts
+import { createApp, d1Plugin, endpoint } from "@moku-labs/worker";
+import {
+  analyticsPlugin,
+  gameEndpoints,
+  readEndpoints,
+  scheduledEndpoints
+} from "@moku-labs/analytics/server";
+
+export const server = createApp({
+  plugins: [d1Plugin, analyticsPlugin],
+  pluginConfigs: {
+    d1: { console: { name: "console", binding: "DB_CONSOLE" }, mm: { name: "mm", binding: "DB_MM" } },
+    analytics: { shared: "console", projects: { mm7k2: { database: "mm" } } },
+    server: {
+      endpoints: [...gameEndpoints(), ...readEndpoints(endpoint.new(accessGuard)), ...scheduledEndpoints()]
+    }
+  }
+});
+```
+
+`accessGuard` is the console's own guard. `crons` holds the strings of the scheduled runs, for the
+deploy triggers. The config, the API, source maps, receipts and the forget endpoint are in
+[the server plugin README](src/plugins/server/README.md).
+
+## Design rules
+
+1. The game matters more than analytics. No call throws, nothing waits on the network, and a failure
+   loses data and never hurts the game.
+2. Protection from spam and replays, with rate limits at every layer.
+3. Costs stay capped. When a limit is hit, analytics stops and the game keeps working.
+
+## Privacy
+
+- An error record carries the game state at that moment, trimmed. A key containing `playerId`,
+  `transactionId`, `token`, `proof`, `receipt`, `email`, `password` or `purchase`, and any string
+  containing the player's analytics id, are never sent.
+- A game can list more paths to leave out with `schema.context.exclude`.
+- A purchase proof is sent to the server and then forgotten: it is not stored and not logged.
+- The Google receipt check reads its service account from the secret `ANALYTICS_GOOGLE_SERVICE_ACCOUNT`.
+  Nothing of the secret or of a token is logged or stored.
+- The player's analytics switch lives in the game's save. `forget()` is the "Delete my data" button.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

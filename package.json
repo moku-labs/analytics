@@ -13,6 +13,7 @@
     "plugin",
     "typescript"
   ],
+  "license": "MIT",
   "homepage": "https://github.com/moku-labs/analytics#readme",
   "bugs": {
     "url": "https://github.com/moku-labs/analytics/issues"
@@ -79,6 +80,9 @@
   "engines": {
     "node": ">=24.0.0",
     "bun": ">=1.4.3"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "lint": "biome check . && oxlint",
