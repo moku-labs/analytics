@@ -1,0 +1,255 @@
+/**
+ * @file game plugin — the contracts of the modules the kit builds: what each module offers to the
+ * others. They live at the root, with the state and the scope, because module directories do not
+ * import from each other (spec 15, §2.5): a module that uses another reads its type from here.
+ */
+import type { Flow } from "@moku-labs/game";
+import type { FieldValue, PacketRecord, Severity, SignedTime } from "../../protocol";
+import type { ErrorContext } from "../../protocol/context";
+import type { ClockSource, GameHooks, TrackInput } from "./types";
+
+/**
+ * The guard module.
+ */
+export type GuardApi = {
+  /**
+   * Wraps `fn` in `try`/`catch`: a caught error adds one to `failures` and `dropped`, is logged
+   * once per `name` with `ctx.log.warn` (type and message only), and at 3 switches the collector
+   * off and runs the disposers. A promise `fn` returns gets the same `catch`. After the fuse the
+   * wrapped function returns `undefined` at once.
+   */
+  wrap<Inputs extends unknown[], Result>(
+    name: string,
+    fn: (...values: Inputs) => Result
+  ): (...values: Inputs) => Result | undefined;
+  /** Runs a read even after the fuse; a throw is counted and gives the fallback. */
+  read<Result>(name: string, fn: () => Result, fallback: () => Result): Result;
+  /** Counts one caught failure under `name`, as a throw inside `wrap` would. */
+  fail(name: string, error: unknown): void;
+};
+
+/**
+ * The records module.
+ */
+export type RecordsApi = {
+  /**
+   * Adds one record to the buffer, or drops it and counts it in `dropped`: the collector is off,
+   * the name is not in `schema.names`, its family is in `control.off`, `control.only` is set and
+   * does not match. A full buffer drops its oldest record that is neither an error nor a session
+   * record. A session left out by sampling records nothing and counts nothing.
+   */
+  add(name: string, sev: Severity, by: string, fields: { [field: string]: FieldValue }): void;
+  /**
+   * Whether `add` would take a record of this name now, a full buffer apart: the collector is on,
+   * the session is kept by sampling, the name is in `schema.names` and `control` lets it through.
+   * Asks, changes nothing and counts nothing: a caller asks it before it builds an expensive field.
+   */
+  accepts(name: string): boolean;
+  /**
+   * `add`, and the record goes to the front of the buffer when it was taken without making room: a
+   * `session.start` written late still comes first in its packet.
+   */
+  addFirst(name: string, sev: Severity, by: string, fields: { [field: string]: FieldValue }): void;
+  /** Adds a record the game said with `track`: a free event or one of the four game families. */
+  track(input: TrackInput): void;
+  /**
+   * The fields a record of this name would keep, cleaned as `add` cleans them, with no record, no
+   * drop and no count: the `data` of a log entry in an error context. `undefined` when the schema
+   * does not know the name.
+   */
+  fieldsOf(
+    name: string,
+    fields: { [field: string]: FieldValue }
+  ): { [field: string]: FieldValue } | undefined;
+  /** Hands over every record of the buffer and leaves it empty: `transport` packs them. */
+  take(): PacketRecord[];
+  /** Empties the buffer: consent was switched off. */
+  clear(): void;
+};
+
+/**
+ * The identity module.
+ */
+export type IdentityApi = {
+  /**
+   * The player id: the stored one while it is younger than 13 months, else a new one from
+   * `seams.random`, written with the current month. When storage fails the id lives for the session
+   * only; a `seams.random` result that does not match the pattern is one caught failure and gives
+   * `undefined`.
+   */
+  player(): string | undefined;
+  /** Removes the player id: its key first, then the id of this run. */
+  remove(): void;
+};
+
+/**
+ * The perf module.
+ */
+export type PerfApi = {
+  /** Registers the frame callback on `time.onFrame` and returns its remover. */
+  listen(): () => void;
+  /**
+   * The current flow node changed: the per-screen entry is looked up once here, not per frame. An
+   * empty node is no screen: its frames count only in the totals.
+   */
+  screen(node: string): void;
+  /** Counts one frame of `delta` milliseconds; never throws, allocates nothing. */
+  frame(time: { readonly delta: number }): void;
+  /**
+   * Records `perf.summary` (`fps`, `slowShare`, `textureMb` when the renderer is in the app) and
+   * `perf.slow-screen` for the screen with the highest slow share above 0.1, then starts the counts
+   * again. Nothing without a frame.
+   */
+  summary(): void;
+};
+
+/**
+ * The clock module.
+ */
+export type ClockApi = {
+  /** Checks the signed time of an ingest answer and, when it holds, takes it as the sample. */
+  sample(time: SignedTime, nonce: string): void;
+  /**
+   * Asks the time endpoint once, after the first `flow:rest`, when no packet is on its way and no
+   * sample came yet; never without a `timeKey`, which no answer could be checked against.
+   */
+  ask(): void;
+  /** The game time: `serverNow + (ticks - atTicks)` with a sample, else the device clock. */
+  now(): number;
+  /** Where the game time comes from now. */
+  source(): ClockSource;
+  /**
+   * Background: a server sample becomes `"counter"`. Resume: a sample whose tick counter went back
+   * is dropped and the source is `"device"`. Each change of source is emitted.
+   */
+  changed: GameHooks["lifecycle:changed"];
+};
+
+/**
+ * The transport module.
+ */
+export type TransportApi = {
+  /**
+   * Reads what earlier starts left: `control`, the quiet period, the pause, the day count and the
+   * queue (cut to its limits). A pause of earlier failures holds the network for this start.
+   */
+  load(): void;
+  /**
+   * Turns the buffer into a packet and puts it into the queue. Over `packetBytes` it is cut until
+   * it fits: the error contexts reduced to `flow` and `perf`, oldest error first; ordinary records,
+   * oldest first, each counted; the contexts removed, oldest first; stacks down to 500 characters,
+   * each counted. Session records and the errors themselves are never cut. The `from` block is read
+   * at the first pack of a start.
+   */
+  pack(): void;
+  /** Sends the oldest queued packet when the network is open and nothing is on its way. */
+  send(): void;
+  /** A `flow:rest`: the first one opens the network; later ones send when something waits. */
+  rest(): void;
+  /** `pack`, then `send`. */
+  flush(): void;
+  /** Empties the queue: consent was switched off. */
+  clear(): void;
+  /** Packets waiting on the phone. */
+  queued(): number;
+};
+
+/**
+ * The status of a `session.end` record.
+ */
+export type EndStatus = "ok" | "exited" | "unhandled" | "crashed" | "abnormal";
+
+/**
+ * The sessions module.
+ */
+export type SessionsApi = {
+  /**
+   * Starts a session: a note left open first gets its `session.end`; then a random id, the
+   * player id from `identity`, `sample` from `control.sample` and `kept` from `keptAt`. A session
+   * left out records and sends nothing but still writes its note. No session while consent is
+   * off, the fuse is blown or `control.collect` is false.
+   */
+  begin(): void;
+  /** Ends the open session with `session.end` of this status and the `screen`. */
+  end(status: EndStatus): void;
+  /**
+   * Forgets the open session without a record, a packet or a note write: consent went off or the
+   * player's data is deleted.
+   */
+  discard(): void;
+  /** A `flow:rest`: the first one puts `session.start` with `firstScreenMs` into the buffer. */
+  rest(): void;
+  /**
+   * A packet is made before the first `flow:rest` (the engine emits none for the start node of
+   * `run()`): `session.start`, without `firstScreenMs`, goes first into the buffer.
+   */
+  announce(): void;
+  /**
+   * Background → `session.background`, the note is written and a flush asked; resume within
+   * `backgroundSeconds` → `session.resume`, after it the old session ends `exited` and a new one
+   * starts.
+   */
+  changed: GameHooks["lifecycle:changed"];
+  /** An error was seen: the note says so at once. */
+  markError(): void;
+};
+
+/**
+ * The record names of the errors module.
+ */
+export type ErrorName = "error.exception" | "error.rejection" | "error.flow" | "error.gpu-lost";
+
+/**
+ * The errors module.
+ */
+export type ErrorsApi = {
+  /**
+   * Records one error: keyed by type, message and first stack line; a new key past 10 is counted
+   * in `dropped`. The first occurrence of a key carries the error context (`flowEvent` gives an
+   * `error.flow` its `failed`, `rolledBackTo` and `retry`). Marks the note and, once the network
+   * is open, asks for a flush.
+   */
+  record(
+    name: ErrorName,
+    error: unknown,
+    handled: boolean,
+    flowEvent?: Flow.Events["flow:error"]
+  ): void;
+  /**
+   * Adds the `error` and `unhandledrejection` listeners on the page when it has them.
+   *
+   * @returns The remover.
+   */
+  listen(): () => void;
+};
+
+/**
+ * The context module.
+ */
+export type ContextApi = {
+  /**
+   * Reads the game state at this moment and trims it: `flow`, `inputs`, `perf`, `screen`, `logs`,
+   * `player` and `session`, each from the engine's public API when its plugin is in the app. A
+   * reader that throws leaves its part out and names it in `missing`, uncounted. May throw only
+   * from the trim, which the caller catches through `guard.read`. `undefined` when `enabled` is off:
+   * nothing is read.
+   */
+  build(flowEvent?: Flow.Events["flow:error"]): ErrorContext | undefined;
+};
+
+/**
+ * The forget module.
+ */
+export type ForgetApi = {
+  /**
+   * `forget()`: stores the request and does the local part, then asks `transport` to send it. A
+   * call that cannot store one emits its reason and changes nothing.
+   */
+  request(): void;
+  /**
+   * Reads the request an earlier start left, ticks down its pause and, when the app died inside
+   * the local part (the stored player id is the id to forget), finishes the local part before
+   * anything is collected.
+   */
+  load(): void;
+};

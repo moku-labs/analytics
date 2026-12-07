@@ -1,0 +1,174 @@
+# Server plugin (`@moku-labs/analytics/server`, plugin name `analytics`)
+
+Very Complex tier. The server half of Moku Analytics as a plugin of a `@moku-labs/worker` app: it
+accepts packets from games, keeps one row per packet in a D1 database per game, turns packets into
+metric tables on a schedule, groups errors into issues, signs the server time, checks purchase
+receipts, and gives the console data through a read API with roles and an audit log. It emits no
+events and has no `onStart` or `onStop`: bindings arrive with each call as `env`.
+
+**Status: built through stage 8.** The Google receipt check is built and not yet tried against the
+live Play Developer API (see "Receipts"). Stage 8 adds the forget endpoint and its 5-minute cron
+(see "Forget").
+
+## Wiring
+
+```ts
+import { createApp, d1Plugin, endpoint } from "@moku-labs/worker";
+import { analyticsPlugin, crons, gameEndpoints, readEndpoints, scheduledEndpoints } from "@moku-labs/analytics/server";
+
+export const server = createApp({
+  plugins: [d1Plugin, analyticsPlugin],
+  pluginConfigs: {
+    d1: { console: { name: "console", binding: "DB_CONSOLE" }, mm: { name: "mm", binding: "DB_MM" } },
+    analytics: { shared: "console", projects: { mm7k2: { database: "mm" } } },
+    server: { endpoints: [...gameEndpoints(), ...readEndpoints(endpoint.new(accessGuard)), ...scheduledEndpoints()] }
+  }
+});
+```
+
+`crons` are the strings of the three scheduled runs (hourly, daily, forget every 5 minutes), for
+the deploy triggers.
+
+Source maps need `storagePlugin` of `@moku-labs/worker` with an R2 bucket, and `analytics.bucket`
+set to its key (for example `storage: { maps: { name: "maps", binding: "MAPS" } }` and
+`bucket: "maps"`). Without them the upload answers `503` `no-storage` and every issue is grouped
+unmapped, by type and message.
+
+## Config
+
+Set it through `pluginConfigs: { analytics: { ... } }`. What a person changes without a deploy
+(control, budget, retention, keys, schemas) lives in the shared `projects` row, not here; so do
+the app identifiers a receipt check accepts (`apps`, set when the game is created).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `shared` | `string` | `""` | Key of the d1 instance that is the shared database. Empty: every method answers `503` `not-configured`. |
+| `bucket` | `string` | `""` | Key of the storage (R2) instance. Empty: no source maps, no archive. |
+| `rateLimit` | `string` | `""` | Name of a Workers rate-limit binding (layer 2). Empty: the check is skipped. |
+| `projects` | `Record<string, { database: string }>` | `{}` | Project id -> the key of that game's d1 instance. |
+| `subrequests` | `number` | `50` | D1 and R2 calls one invocation may make: the Workers Free plan's 50; a Paid deployment sets its figure (10 000). Every scheduled run, `forget.run` and `projects.run` stay under it. |
+
+A project row is cached in the isolate for 60 s, and so is a configured project with no row: a
+project the CLI creates is seen by a running isolate at most 60 seconds later. A D1 failure is not
+remembered.
+
+## API
+
+`app.analytics` in the console's worker app, `ctx.require(analyticsPlugin)` inside an endpoint:
+
+- `ingest.accept(env, exec, request)`: accepts one packet from a game.
+- `forget.accept(env, exec, request)`: takes a game's request to delete its player's data;
+  `forget.run(env)` is the scheduled sweep.
+- `time.answer(env, request)`: answers the signed server time for a nonce.
+- `rollup.hourly(env)`, `rollup.daily(env)`: the scheduled runs that turn packets into metric
+  tables. Both take the games from a rotating start, stop under `subrequests` calls and 20 s, and
+  report the games they did not reach in `left`; a game the budget stopped has the note `"calls"`
+  or `"time"`. The daily run writes the `night` and `retention` markers of each game; from 04:00
+  UTC the hourly run finishes a night a daily run left. The hourly work of one game takes 3 calls,
+  so on the Free plan's 50 one deployment serves at most 10 games; past that the hourly run reports
+  `left > 0` every hour and nights finish late.
+- `sourcemaps.put(env, request)`: stores one compiled source-map lookup file.
+- `receipts.check(env, request)`: checks one purchase receipt with its store.
+- `read`: the read API of the console, by group: `projects`, `metrics`, `sessions`, `quality`,
+  `issues`, `records`, `players`. Each method takes `(env, actor, input)`, checks the role and the
+  input, and answers a `ReadResult`.
+- `read.projects.run(env, actor, { project, kinds })` (`POST /v1/read/projects/{project}/run`,
+  admin only, audited with `{ kinds, done }`): runs one to four kinds of scheduled work
+  (`"hourly"`, `"daily"`, `"retention"`, `"forget"`) for that game now, in the order given, past
+  the day's delete shares (what it does is still counted). It answers
+  `{ done, kind, calls, rows, note? }`; `done: false` means "call again with the same body", which
+  skips the kinds already done. Repeated hand runs can use up the account's D1 allowance of the
+  day: that is the admin's choice.
+- `audit`: `record(env, actor, method, project, detail)` writes one audit row and never throws;
+  `list(env, actor, input)` pages the log, admin only.
+
+## Events
+
+None. The plugin emits no events.
+
+## Modules
+
+| Folder | Holds | Stage |
+|---|---|---|
+| `projects/` | the cached project row and each game's database | 2, 6 |
+| `ingest/` | `accept` and its steps | 2 |
+| `players/` | player rows, unique counts, export and delete by id | 2, 4, 5, 6 |
+| `time/` | the signed server time | 2 |
+| `retention/` | deletion by term and by size | 2, 5 |
+| `rollup/` | the hourly and the daily run | 2, 4, 5 |
+| `audit/` | the audit log | 4, 6 |
+| `read/` | the read API and its role table; `read/run.ts` is `projects.run`, the scheduled kinds run by hand; `read/types.ts` holds the read shapes | 4, 6 |
+| `issues/` | grouping errors into issues | 5 |
+| `sourcemaps/` | the upload and the frame resolution | 5 |
+| `receipts/` | the receipt check, the Apple check, the Google check | 7 |
+| `forget/` | a game's request to delete its player's data, and the sweep | 8 |
+
+Module folders never import each other (spec 15 §2.5). What more than one module needs lives in
+root files: `types.ts` (the shapes of `Config`, `State`, `Api` and of what the modules give each
+other, with the filters, the under-5 shape and its reasons that `sql.ts` and `suppress.ts` use;
+the shapes the read API takes and answers are in `read/types.ts`), `http.ts` (answers and refusal layers), `sql.ts`
+(D1 helpers and place filters), `bounds.ts` (shared limits and counter names), `budget.ts` (the
+budget step and the `control` of an answer), `store.ts` (where packet bodies live, decision D11),
+`suppress.ts` (the under-5 rule), `player-facts.ts` and `issue-statements.ts` (the player and
+issue statements), `frames.ts` (the frames cache), `hash.ts` (the player hash of an audit row),
+`lookup.ts` (the lookup-file format) and `calendar.ts`. `api-root.ts` builds the modules and hands
+each the others it uses.
+
+## Receipts
+
+`POST /v1/receipt/{project}?sig=…` with `{ store, product, proof }`. The layers come in the order
+of contract 02 (`413`, `404`, `401`, `429`, `400`), then the day's `limits.receipts` (checks counted
+in `receipts.<verdict>` of `counters`), then the store, then one write: a new purchase is `valid`,
+a second check of it `duplicate`. The key of a row is the SHA-256 of the store's purchase id; the
+proof is never stored or logged, and nothing on the server reads the player's analytics switch.
+Past the day's budget, for a store that throws or does not answer in `limits.requestMs`, and for a
+purchase dated more than 30 days back (the date of the store's verified answer, never the game's
+body), the answer is `unverified`; the last two kinds of check stop at the budget or at the date and
+write nothing. A `receipts` row is deleted by the nightly run 30 days after its purchase day, last
+of the one tenth of the budget that players and issues share.
+
+A store's answer is compared with the project's `apps` (the app identifiers set when the game is
+created, the release id first, at most 4; the game never sends them) and with the product of the
+request. A project whose `apps` is empty cannot be checked: every proof is `unverified`, no store
+is asked, and `analytics:no-apps` is warned once.
+
+`apple.ts` verifies the signed transaction against the chain it carries, the root pinned to Apple
+Root CA - G3, then compares the payload: its `bundleId` must be one of the project's `apps` and its
+`productId` the product of the request, else `invalid`. It does not read the certificates' dates.
+
+`google.ts` asks the Play Developer API (`purchases.productsv2.getproductpurchasev2`) with an access
+token that `google-token.ts` gets from the service-account secret `ANALYTICS_GOOGLE_SERVICE_ACCOUNT`
+(a JWT signed RS256, kept in the isolate until 60 s before it expires). The token does not name its
+app, so the project's apps are asked in order until one knows it. `PURCHASED` with a line item of
+the product is `valid` (the purchase id is the token, the date `purchaseCompletionTime`);
+`PURCHASED` of another product, `CANCELLED`, and a token every app answered with a `4xx` other than
+`401`, `403` and `429` are `invalid`; `PENDING`, a `401` (which drops the kept token), `403`, `429`,
+`5xx`, a network failure, a body that cannot be read and a secret that is not a service account are
+`unverified`. The whole check, the token included, runs inside `limits.requestMs`. The server only
+reads: it never acknowledges, consumes or refunds a purchase. Nothing of the secret, the token or
+the proof is logged or stored.
+
+## Forget
+
+`POST /v1/forget/{project}?sig=…` with `{ v: 1, player }`. The layers are those of a packet (`413`,
+`404`, `401` also for a retired key, `429`, `400`), then the day's request cap (a third of a tenth of
+the budget, in `deletes.requests`). An id the server holds (a `players` row, or a `player_days` row
+on one of the 33 days) gets a `forget` row and loses its `players` row in one batch, and the answer
+is `{ taken: true }`; an unknown id writes nothing and gets the same answer. A game whose `hotDays`
+is above 32 takes every id. A packet whose every record was quarantined leaves no `players` row,
+so its id is unknown here.
+
+The sweep runs from the request's `waitUntil` and from the 5-minute cron: a cursor row
+(`cursors.name = 'forget'`) moves idle, listing, walking (50 000 packet ids a step), ending (50 ids
+a slice), and every step changes the cursor by compare-and-set, so two invocations never repeat a
+deletion. An invocation stops at 20 s, at 50 D1 calls, at `limits.forgetRead` rows read in
+`deletes.read`, or at a tenth of the budget in `deletes.rows` while no request is 7 days old. An id
+whose packet landed on a day the pass did not walk is put back for the next pass, one hour later.
+`players.get` and `players.export` of an id with a `forget` row answer `404`; `quality.summary`
+carries `deletes`.
+
+Ingest stores a packet on the newest stored day when the clock is behind it, so the days of
+`packets` never go back (the sweep walks them in order).
+
+The specification is `.planning/specs/02-server.md` as changed by `.planning/specs/04-players.md`
+and the change's `delta-spec-forget.md`.

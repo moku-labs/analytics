@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.worker.json",
+  "include": ["tests/integration/package.test.ts"],
+  "exclude": []
+}
