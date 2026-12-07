@@ -34,7 +34,7 @@ const errorFields = Object.freeze<FamilyFields>({
   message: { text: 300 },
   stack: { text: 2000 },
   handled: "boolean",
-  trail: "trail",
+  context: "context",
   screen: "identifier"
 });
 
@@ -48,7 +48,8 @@ const perfFields = Object.freeze<FamilyFields>({
 /**
  * The family table: framework record name -> its fields and kinds. A `{ list }` kind takes a value
  * from the schema's list, a `{ text }` kind is text from code cut to that many characters (N6), an
- * `"identifier"` is at most 64 characters of `[A-Za-z0-9._/-]`. `log.<event>` names other than
+ * `"identifier"` is at most 64 characters of `[A-Za-z0-9._/-]`, a `"context"` is the trimmed game
+ * state of an error (`ErrorContext`). `log.<event>` names other than
  * `log.unknown` and the free `game.*` events come from the schema.
  *
  * @example
@@ -61,9 +62,6 @@ export const families: Readonly<Record<string, FamilyFields>> = Object.freeze({
   }),
   "session.end": Object.freeze({
     status: ["ok", "exited", "unhandled", "crashed", "abnormal"],
-    fps: "number",
-    peakMb: "number",
-    reason: "identifier",
     screen: "identifier",
     session: "identifier"
   }),

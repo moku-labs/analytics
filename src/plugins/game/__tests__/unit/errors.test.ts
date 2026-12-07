@@ -30,8 +30,9 @@ afterEach(() => {
 });
 
 describe("errors", () => {
-  // Bug: one of the four sources is missed, a trail grows past 50, or an 11th error costs a record.
-  it("errors: an exception, a rejection, a flow error and a lost GPU each give their record with a trail of at most 50; the eleventh distinct error is dropped", () => {
+  // Bug: one of the four sources is missed, an error still carries the old trail of records, or an
+  // 11th error costs a record.
+  it("errors: an exception, a rejection, a flow error and a lost GPU each give their record without a trail; the eleventh distinct error is dropped", () => {
     const page = stubPage();
     const { scope, kit, state } = started();
     for (let index = 0; index < 60; index += 1) {
@@ -70,11 +71,8 @@ describe("errors", () => {
       "error.gpu-lost"
     ]);
     for (const record of state.records.buffer.filter(entry => entry.name.startsWith("error."))) {
-      const trail = record.a.trail as PacketRecord[];
-      expect(trail.length).toBeLessThanOrEqual(50);
-      expect(trail.some(entry => "trail" in entry.a)).toBe(false);
+      expect(record.a).not.toHaveProperty("trail");
     }
-    expect((state.records.buffer.at(-1)?.a.trail as PacketRecord[]).length).toBe(50);
 
     const more = Array.from({ length: 6 }, (_, index) => new Error(`distinct ${index}`));
     for (const error of more) kit.errors.record("error.flow", error, true);

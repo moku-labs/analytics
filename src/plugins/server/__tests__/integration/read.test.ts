@@ -114,7 +114,7 @@ describe("read", { timeout: 30_000 }, () => {
     );
     expect(keysOf(health)).toEqual(["detail", "estimated", "ignored", "rows"]);
     // 1.0.3 on 2026-12-04: ends of packets 3, 4, 8, 9 exited and 5 crashed; starts of 3, 4, 5, 8,
-    // 9 and 11 (11 has no time: 10 000 ms over 6); fps 60, 50, 40, 60, 60; P3 of 5 players
+    // 9 and 11 (11 has no time: 10 000 ms over 6); fps of the perf.summary of each: 60, 50, 40, 60, 60; P3 of 5 players
     // crashed. dist.load buckets 20, 22, 22, 23, 24: rank 3 in 22, rank 5 in 24; dist.length 12,
     // 13, 14, 15, 15: rank 3 in 14. 1.0.2 has 3 sessions and 3 players.
     const [v102, v103] = health.rows;
@@ -133,7 +133,6 @@ describe("read", { timeout: 30_000 }, () => {
       crashFree: 0.8,
       firstScreenMs: 10_000 / 6,
       fps: 54,
-      peakMb: 500,
       crashedPlayers: 1,
       crashFreePlayers: 0.8,
       firstScreenP50: near(2 ** 10.75),
@@ -152,7 +151,6 @@ describe("read", { timeout: 30_000 }, () => {
       "firstScreenP90",
       "fps",
       "lengthP50",
-      "peakMb",
       "players",
       "playersWhy",
       "sessions",

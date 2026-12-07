@@ -4,10 +4,10 @@
  * lists with the right type (the privacy filter), and stamps `t` from the tick counter.
  */
 import type { FamilyFields, FamilyKind, FieldValue, Schema, SchemaList } from "../../../protocol";
-import { limits } from "../../../protocol";
 import { isLasting } from "../lasting";
 import type { RecordsApi } from "../modules";
 import { drop } from "../state";
+import { isObject } from "../store";
 import type { Scope, State } from "../types";
 
 /** An identifier: 1 to 64 characters of `[A-Za-z0-9._/-]`. */
@@ -79,19 +79,19 @@ function fitted(kind: FamilyKind, value: FieldValue, lists: SchemaLists): FieldV
 }
 
 /**
- * Whether a value fits one of the plain kinds: a number, a boolean, an identifier, a trail.
- * `null` fits a number and an identifier.
+ * Whether a value fits one of the plain kinds: a number, a boolean, an identifier, a context (an
+ * object). `null` fits a number and an identifier.
  *
  * @param kind - The plain kind.
  * @param value - The value.
  * @returns Whether it is kept as it is.
  */
 function fittedPlain(
-  kind: "number" | "boolean" | "identifier" | "trail",
+  kind: "number" | "boolean" | "identifier" | "context",
   value: FieldValue
 ): boolean {
   if (kind === "boolean") return typeof value === "boolean";
-  if (kind === "trail") return Array.isArray(value);
+  if (kind === "context") return isObject(value);
   if (value === null) return true;
   return kind === "number"
     ? Number.isFinite(value)
@@ -227,11 +227,12 @@ export function createRecordsApi(scope: Scope): RecordsApi {
     if (added !== undefined) state.records.buffer.unshift(added);
   };
 
-  const trail: RecordsApi["trail"] = () =>
-    state.records.buffer.slice(-limits.trail).map(record => {
-      const { trail: _nested, ...a } = record.a;
-      return { ...record, a };
-    });
+  const fieldsOf: RecordsApi["fieldsOf"] = (name, fields) => {
+    const kinds = Object.hasOwn(config.schema.fields, name)
+      ? config.schema.fields[name]
+      : undefined;
+    return kinds === undefined ? undefined : cleanFields(kinds, fields, lists).a;
+  };
 
   const take: RecordsApi["take"] = () => {
     const taken = state.records.buffer;
@@ -243,5 +244,5 @@ export function createRecordsApi(scope: Scope): RecordsApi {
     state.records.buffer = [];
   };
 
-  return { add, addFirst, track, trail, take, clear };
+  return { add, addFirst, track, fieldsOf, take, clear };
 }

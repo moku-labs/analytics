@@ -71,11 +71,12 @@ const endCells: Cells = ({ a, t }, context) => {
   put("sessions.byDevice", status, device, 1, 0);
   put("sessions.byRam", status, ram, 1, 0);
   put("sessions.byScreen", status, screen, 1, 0);
-  const seconds = isNumber(t) ? t : 0;
-  put("sessions.length", "", "", 1, seconds);
-  put("dist.length", String(bucketOf(seconds, 2)), "", 1, 0);
-  putValue(context, "sessions.fps", ["", ""], a.fps);
-  putValue(context, "sessions.peakMb", ["", ""], a.peakMb);
+  // The late end of a killed session carries its id and the next session's `t`: no length.
+  if (typeof a.session !== "string") {
+    const seconds = isNumber(t) ? t : 0;
+    put("sessions.length", "", "", 1, seconds);
+    put("dist.length", String(bucketOf(seconds, 2)), "", 1, 0);
+  }
   if (!isCrash(status)) return;
   put("sessions.crashDevice", device, "", 1, 0);
   put("sessions.crashRam", ram, "", 1, 0);
@@ -84,6 +85,8 @@ const endCells: Cells = ({ a, t }, context) => {
 
 const perfCells: Cells = ({ a }, context) => {
   const keys: [string, string] = [context.device, context.ram];
+  // The session health reads its fps from the foreground stretches: one summary each.
+  putValue(context, "sessions.fps", ["", ""], a.fps);
   putValue(context, "perf.fps", keys, a.fps);
   putValue(context, "perf.slowShare", keys, a.slowShare);
   putValue(context, "perf.textureMb", keys, a.textureMb);

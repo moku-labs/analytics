@@ -1,8 +1,10 @@
 /**
  * @file The `sessions` group of the read API (build stage 4): session health from the metric
  * tables only. By `day` or `version` (or both): how sessions ended (`sessions.status`), the means
- * of `sessions.count`, `sessions.fps`, `sessions.peakMb`, players with a crash (`players.crashed`
- * over `players.active`) and the percentiles of `dist.load`, `dist.length`. By `device`, `ramGb`
+ * of `sessions.count` and `sessions.fps` (one cell for each `perf.summary`, so a mean over the
+ * foreground stretches, killed sessions included), players with a crash (`players.crashed` over
+ * `players.active`) and the percentiles of `dist.load`, `dist.length` (a killed session has no
+ * length, so it is in the counts of `sessions.status` and in no `dist.length` bucket). By `device`, `ramGb`
  * or `screen` (contract 10 §11 X7a): `sessions.byDevice`, `sessions.byRam`, `sessions.byScreen`,
  * the load time of `sessions.loadDevice`, the `perf.*` cells and the players of the
  * `sessions.crash*` cells. `crashFree` counts what `isCrash` of the protocol counts (owner
@@ -68,7 +70,6 @@ const timeMetrics = [
   "sessions.status",
   "sessions.count",
   "sessions.fps",
-  "sessions.peakMb",
   "players.crashed",
   "players.active",
   "dist.load",
@@ -187,7 +188,7 @@ function timeValues(health: Health): Partial<HealthRow> {
     status: health.status,
     crashFree: crashFreeOf(health.status)
   };
-  const means = { firstScreenMs: "sessions.count", fps: "sessions.fps", peakMb: "sessions.peakMb" };
+  const means = { firstScreenMs: "sessions.count", fps: "sessions.fps" };
   for (const [name, metric] of Object.entries(means)) {
     const mean = meanOf(health, metric);
     if (mean !== undefined) values[name as keyof typeof means] = mean;

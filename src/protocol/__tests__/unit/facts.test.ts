@@ -9,7 +9,7 @@ const factsFrom = (records: PacketRecord[], patch = {}): Fact[] =>
 
 const start = record("session.start", { firstScreenMs: 3200, clock: "server" }, 0);
 const end = (status: string, a = {}): PacketRecord =>
-  record("session.end", { status, fps: 58, peakMb: 412, screen: "board", ...a }, 300);
+  record("session.end", { status, screen: "board", ...a }, 300);
 const crashed = end("crashed");
 const earn = (currency: string, balance: number): PacketRecord =>
   record("economy.earn", { currency, sum: 1, where: "other", balance });
@@ -28,8 +28,11 @@ describe("factsOf: one case per row of the cells table, the three crash cells of
     ["sessions.byRam", [end("ok")], ["sessions.byRam", "ok", "4", 1, 0]],
     ["sessions.byScreen", [end("ok")], ["sessions.byScreen", "ok", "board", 1, 0]],
     ["sessions.length", [end("ok")], ["sessions.length", "", "", 1, 300]],
-    ["sessions.fps", [end("ok")], ["sessions.fps", "", "", 1, 58]],
-    ["sessions.peakMb", [end("ok")], ["sessions.peakMb", "", "", 1, 412]],
+    [
+      "sessions.fps",
+      [record("perf.summary", { fps: 55, slowShare: 0.1 })],
+      ["sessions.fps", "", "", 1, 55]
+    ],
     ["sessions.crashDevice", [crashed], ["sessions.crashDevice", "SM-A266B", "", 1, 0]],
     ["sessions.crashRam", [crashed], ["sessions.crashRam", "4", "", 1, 0]],
     ["sessions.crashScreen", [crashed], ["sessions.crashScreen", "board", "", 1, 0]],
@@ -121,6 +124,25 @@ describe("factsOf: one case per row of the cells table, the three crash cells of
   it("a late session.end with a.session is counted in the packet that carries it", () => {
     const late = end("abnormal", { session: "s-old" });
     expect(factsFrom([late, start])).toContainEqual(["sessions.status", "abnormal", "", 1, 0]);
+  });
+
+  // Catches the dead fields of session.end coming back as cells: an old build's fps would be
+  // counted twice beside perf.summary, and peakMb was always empty (K1.4, K1.5).
+  it("a session.end with an old fps and peakMb adds no sessions.fps or sessions.peakMb cell", () => {
+    const old = end("ok", { fps: 58, peakMb: 412 });
+    const metrics = factsFrom([old]).map(([metric]) => metric);
+    expect(metrics).not.toContain("sessions.fps");
+    expect(metrics).not.toContain("sessions.peakMb");
+  });
+
+  // Catches the late end of a killed session, stamped with the next session's t (about 0), adding
+  // a length of ~0 that skews the mean session length (K1.2).
+  it("a killed session's late end adds its status cell and no sessions.length or dist.length cell", () => {
+    const late = record("session.end", { status: "abnormal", session: "s-old" }, 0.4);
+    const facts = factsFrom([start, late]);
+    expect(facts).toContainEqual(["sessions.status", "abnormal", "", 1, 0]);
+    const lengths = facts.filter(([metric]) => ["sessions.length", "dist.length"].includes(metric));
+    expect(lengths).toEqual([]);
   });
 });
 

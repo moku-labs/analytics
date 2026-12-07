@@ -1,7 +1,14 @@
 /* oxlint-disable unicorn/no-null -- `null` is the wire value of an absent device field and what localStorage answers for a missing key */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { base64url, utf8 } from "../../../../protocol";
-import { chaos, defaultTransport, realSeams, regionOf, settings } from "../../seams";
+import { base64url, limits, utf8 } from "../../../../protocol";
+import {
+  chaos,
+  defaultContext,
+  defaultTransport,
+  realSeams,
+  regionOf,
+  settings
+} from "../../seams";
 import { configOf, fakeSeams } from "../fixtures/scope";
 
 afterEach(() => {
@@ -231,8 +238,60 @@ describe("settings", () => {
         throw new Error("unreadable");
       }
     } as never);
-    expect(broken).toEqual({ transport: defaultTransport, seams: realSeams });
+    expect(broken).toEqual({
+      transport: defaultTransport,
+      seams: realSeams,
+      context: defaultContext
+    });
     expect(broken.transport).not.toBe(defaultTransport);
+  });
+
+  // Catches a context bound the config cannot change, a value over the server's ceilings sent
+  // anyway (the server would drop the whole context), and a junk value taken as a bound.
+  it("context: each bound follows the config, bytes and nodes clamp to the ceilings, junk keeps the default", () => {
+    const fake = fakeSeams();
+    expect(settings(configOf(fake)).context).toEqual({
+      enabled: true,
+      bytes: 24_000,
+      nodes: 4000,
+      text: 200,
+      depth: 10,
+      inputs: 10,
+      logs: 30,
+      uiDepth: 4
+    });
+    const changed = {
+      enabled: false,
+      bytes: 1000,
+      nodes: 50,
+      text: 20,
+      depth: 3,
+      inputs: 0,
+      logs: 2,
+      uiDepth: 0
+    };
+    expect(settings({ ...configOf(fake), context: changed }).context).toEqual(changed);
+    const over = settings({
+      ...configOf(fake),
+      context: { bytes: 90_000, nodes: 50_000, text: 5000 }
+    });
+    expect(over.context).toMatchObject({
+      bytes: limits.context.maxBytes,
+      nodes: limits.context.maxNodes,
+      text: 5000
+    });
+    const junk = {
+      bytes: Number.NaN,
+      nodes: -1,
+      text: Number.POSITIVE_INFINITY,
+      depth: "4" as never,
+      logs: 2.7,
+      enabled: "no" as never
+    };
+    expect(settings({ ...configOf(fake), context: junk }).context).toEqual({
+      ...defaultContext,
+      logs: 2
+    });
   });
 });
 

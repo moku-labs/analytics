@@ -6,6 +6,7 @@
  */
 import type { Packet, PacketFrom, Platform } from "../../../protocol";
 import { sign } from "../../../protocol";
+import { utf8Length } from "../../../protocol/context";
 import { dayMs, dayOf, hourMs, secondMs } from "../calendar";
 import type { ClockApi, GuardApi, RecordsApi, TransportApi } from "../modules";
 import { doubledPause, isPause } from "../pause";
@@ -54,6 +55,7 @@ function onDevelopmentPage(scope: Scope): boolean {
 
 /**
  * The `from` block of a packet: the config and the device, each string cleaned to envelope text.
+ * Read once a start: `pack` keeps it in `state.transport.from`.
  *
  * @param scope - The module scope.
  * @returns The block.
@@ -181,6 +183,9 @@ export function createTransportApi(
   };
 
   const load: TransportApi["load"] = () => {
+    // A new start reads the device again at its first pack.
+    state.transport.from = undefined;
+
     // What the server said and the day count of the last start.
     loadControl();
     const last = readKey(scope, "last");
@@ -207,7 +212,8 @@ export function createTransportApi(
     if (session === undefined || state.records.buffer.length === 0) return;
 
     // Take the buffer; a new one fills while this packet is fitted and queued.
-    const from = fromOf(scope);
+    state.transport.from ??= fromOf(scope);
+    const from = state.transport.from;
     const taken = records.take();
 
     // Build the packet and cut it under the byte cap.
@@ -226,7 +232,8 @@ export function createTransportApi(
       scope.log?.info("analytics:packet", fitted.body);
       return;
     }
-    keep([...state.transport.queue, { day: today(), body: fitted.body }]);
+    const entry = { day: today(), body: fitted.body, bytes: utf8Length(fitted.body) };
+    keep([...state.transport.queue, entry]);
   };
 
   const retry = () => {

@@ -1,7 +1,7 @@
 /**
  * @file game plugin — the trail of the open session under `moku.analytics.trail`, written
  * synchronously so a session the system kills leaves it: at start, at every background and resume,
- * at an error, at most once every 10 s otherwise.
+ * and at an error. Nothing else writes it.
  */
 import { isObject, readKey, removeKey, writeKey } from "./store";
 import type { Scope } from "./types";
@@ -12,10 +12,6 @@ import type { Scope } from "./types";
 export type Trail = {
   /** The session id. */
   id: string;
-  /** The wall-clock start of the session, ms. */
-  start: number;
-  /** The last known `t`, seconds from the start. */
-  t: number;
   /** The session was in the background when the trail was last written. */
   background: boolean;
   /** An error was seen in the session. */
@@ -25,16 +21,6 @@ export type Trail = {
   /** The exit reason the native shell reported, when it does (request N-3). */
   reason?: string;
 };
-
-/**
- * A stored number, or `0` when the value is not one.
- *
- * @param value - The stored value.
- * @returns The number.
- */
-function number(value: unknown): number {
-  return typeof value === "number" ? value : 0;
-}
 
 /**
  * Reads the trail a previous start left, or `undefined` when there is none or it is unreadable.
@@ -47,8 +33,6 @@ export function readTrail(scope: Scope): Trail | undefined {
   if (!isObject(stored) || typeof stored.id !== "string" || stored.id === "") return undefined;
   const trail: Trail = {
     id: stored.id,
-    start: number(stored.start),
-    t: number(stored.t),
     background: stored.background === true,
     error: stored.error === true,
     kept: stored.kept !== false

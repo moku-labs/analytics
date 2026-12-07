@@ -2,6 +2,7 @@
  * @file The packet, record, schema and check types of the protocol (contract 01, specs 01 and 04).
  * Plain types shared by the game plugin and the server plugin; no runtime code.
  */
+import type { ErrorContext } from "./context";
 
 /**
  * The platform a packet comes from.
@@ -21,12 +22,12 @@ export type Severity = "debug" | "info" | "warn" | "error" | "fatal";
 
 /**
  * One value of a record field: a number, a boolean, a string from a schema list or from code,
- * `null` where the shell cannot report it yet (`peakMb`, `reason`), or the `trail` of an error.
+ * `null` where a reading is missing (`fps` without a frame), or the `context` of an error.
  *
  * @example
  * const value: FieldValue = "crystals";
  */
-export type FieldValue = number | boolean | string | null | PacketRecord[];
+export type FieldValue = number | boolean | string | null | ErrorContext;
 
 /**
  * Where a packet comes from (contract 01, `from`; spec 04, `region`).
@@ -209,6 +210,11 @@ export type SchemaInput = {
   log?: Record<string, Record<string, FieldKind>>;
   /** Free events, `"album.packOpened"` -> fields. */
   events?: Record<string, Record<string, FieldKind>>;
+  /**
+   * The error context: `exclude` lists key lists never sent, each starting with `player`,
+   * `session`, `flow`, `inputs` or `logs`, at most 50 of 1 to 10 keys.
+   */
+  context?: { exclude: readonly (readonly string[])[] };
 };
 
 /**
@@ -221,7 +227,7 @@ export type SchemaList = "track" | "step" | "currency" | "place" | "offer" | "pr
 
 /**
  * The kind of a field in the family table and in a schema's field table: a game kind, an
- * identifier, the `trail` of an error, a value of a schema list, or text from code cut to a
+ * identifier, the `context` of an error, a value of a schema list, or text from code cut to a
  * number of characters.
  *
  * @example
@@ -230,7 +236,7 @@ export type SchemaList = "track" | "step" | "currency" | "place" | "offer" | "pr
 export type FamilyKind =
   | FieldKind
   | "identifier"
-  | "trail"
+  | "context"
   | { readonly list: SchemaList }
   | { readonly text: number };
 

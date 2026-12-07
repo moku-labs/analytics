@@ -94,7 +94,8 @@ describe("sessions.health by time", () => {
       status("2026-12-03", "weird", 1),
       cell("2026-12-03", "sessions.count", "", { count: 10, sum: 21_000, sessions: 10 }),
       cell("2026-12-03", "sessions.fps", "", { count: 10, sum: 580, sessions: 10 }),
-      cell("2026-12-03", "sessions.peakMb", "", { count: 0, sum: 0 }),
+      // A cell an older build stored: the read no longer shows it.
+      cell("2026-12-03", "sessions.peakMb", "", { count: 3, sum: 1500, sessions: 3 }),
       cell("2026-12-03", "players.active", "", { count: 6 }),
       cell("2026-12-03", "players.crashed", "", { count: 2 }),
       cell("2026-12-03", "dist.load", "20", { count: 8 }),
@@ -165,6 +166,32 @@ describe("sessions.health by time", () => {
       crashedPlayers: null,
       crashFreePlayers: null
     });
+  });
+
+  // Catches `fps` divided by the sessions that ended (it is a mean over the foreground stretches,
+  // one cell count each, killed sessions included), and a length percentile that counts the
+  // sessions with no length: a killed session adds its status but no `dist.length` bucket.
+  it("fps is the mean over the stretches, and a killed session counts as a session but not in the length percentile", async () => {
+    const day = "2026-12-03";
+    const lengths = [cell(day, "dist.length", "30", { count: 5 }), status(day, "ok", 5)];
+    const killed = [status(day, "abnormal", 3)];
+    const stretches = cell(day, "sessions.fps", "", { count: 12, sum: 600 });
+    const ask = async (cells: Cell[]) => {
+      const answer = await queryHealth(
+        fakeDatabase({ cells, days: [dayRow(day)] }),
+        { project: "mm7k2", range: { from: day, to: day }, by: ["day"] },
+        now
+      );
+      return answer.rows[0];
+    };
+    const without = await ask([...lengths, stretches]);
+    const withKilled = await ask([...lengths, ...killed, stretches]);
+    // Twelve stretches of 50 over five or eight sessions: 50, not 120 or 75.
+    expect(withKilled?.fps).toBe(50);
+    expect(withKilled?.sessions).toBe(8);
+    expect(without?.sessions).toBe(5);
+    expect(withKilled?.lengthP50).toBe(without?.lengthP50);
+    expect(withKilled?.lengthP50).toBeGreaterThan(0);
   });
 
   // Catches player values read for a range they do not belong to: a range of several days with no

@@ -1,5 +1,5 @@
 /**
- * @file game plugin — `sessions`: closes a session the trail left open, starts a session with a
+ * @file game plugin — `sessions`: closes a session the note (`trail.ts`) left open, starts a session with a
  * random id, the player id and the sampling of `control`, and follows background and resume.
  */
 import { keptAt } from "../../../protocol";
@@ -20,15 +20,23 @@ type SessionsDeps = {
   transport: TransportApi;
 };
 
-/** `peakMb` and `reason` of `session.end`: no honest source until the shell reports them (N-2, N-3). */
-// oxlint-disable-next-line unicorn/no-null -- the wire value of a field the shell cannot report yet
-const notReported = Object.freeze({ peakMb: null, reason: null });
-
-/** The trail is written at most this often, besides its fixed moments. */
-const trailEveryMs = 10_000;
-
 /** The id of a session is this prefix and the random text of the seam. */
 const sessionIdPrefix = "s-";
+
+/**
+ * The note of a session that a restart reads: its id and what it counted.
+ *
+ * @param session - The running session.
+ * @returns The note.
+ */
+function trailOf(session: SessionState): Trail {
+  return {
+    id: session.id,
+    background: session.background,
+    error: session.error,
+    kept: session.kept
+  };
+}
 
 /**
  * Builds the sessions module.
@@ -41,19 +49,9 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
   const { state, seams, config } = scope;
   const { records, identity, perf, transport } = deps;
 
-  const trailOf = (session: SessionState): Trail => ({
-    id: session.id,
-    start: session.startedAt,
-    t: Math.round(seams.ticks() - session.startedTicks) / secondMs,
-    background: session.background,
-    error: session.error,
-    kept: session.kept
-  });
-
   const save = () => {
     if (state.sessions.session === undefined) return;
     writeTrail(scope, trailOf(state.sessions.session));
-    state.sessions.trailAt = seams.ticks();
   };
 
   const announce = (firstScreen: boolean, put: RecordsApi["add"] = records.add) => {
@@ -121,10 +119,9 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
     if (state.sessions.session === undefined) return;
     if (state.core.on) {
       announceLate();
-      const fps = perf.fps();
       perf.summary();
       const screen = state.core.screen === "" ? {} : { screen: state.core.screen };
-      records.add("session.end", "info", "session", { status, fps, ...notReported, ...screen });
+      records.add("session.end", "info", "session", { status, ...screen });
     }
     transport.pack();
     clearTrail(scope);
@@ -171,11 +168,6 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
     changed,
     discard: () => {
       state.sessions.session = undefined;
-    },
-    touch: () => {
-      // The tick counter is read only with a session open.
-      if (state.sessions.session === undefined) return;
-      if (seams.ticks() - state.sessions.trailAt >= trailEveryMs) save();
     },
     markError: () => {
       if (state.sessions.session === undefined) return;

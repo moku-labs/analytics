@@ -7,6 +7,7 @@
 import { issuePlayersCap } from "../bounds";
 import { rowsOf, whereOf } from "../sql";
 import { readStored } from "../store";
+import { none } from "../suppress";
 import type { Done, ReadResult } from "../types";
 import { listPageRows, ok, type ReadScope, refused } from "./guard";
 import type {
@@ -54,9 +55,14 @@ function issueIdOf(issue: string): number | undefined {
  *
  * @param row - The stored row.
  * @param days - The count per day.
+ * @param screen - The screen with the most packets, or `null`.
  * @returns The row as the read API returns it.
  */
-function issueRowOf(row: Omit<StoredIssue, "estimated">, days: IssueRow["days"]): IssueRow {
+function issueRowOf(
+  row: Omit<StoredIssue, "estimated">,
+  days: IssueRow["days"],
+  screen: IssueRow["screen"]
+): IssueRow {
   return {
     id: String(row.issue),
     type: row.type,
@@ -71,6 +77,7 @@ function issueRowOf(row: Omit<StoredIssue, "estimated">, days: IssueRow["days"])
     players: Math.min(row.players, issuePlayersCap),
     playersCapped: row.players >= issuePlayersCap,
     status: row.status,
+    screen,
     days
   };
 }
@@ -109,7 +116,7 @@ export async function getIssue(issue: string, scope: ReadScope): Promise<ReadRes
   if (id === undefined) return refused(404, "not-found");
   const { database } = scope;
   const of = (sql: string) => database.prepare(sql).bind(id);
-  const [found, days, phones, screens] = await database.batch([
+  const [found, days, phones, screens, top] = await database.batch([
     of(
       `SELECT i.*, EXISTS (SELECT 1 FROM days d WHERE d.day >= i.first_day AND d.day <= i.last_day
          AND d.estimated = 1) AS estimated FROM issues i WHERE i.issue = ?`
@@ -120,13 +127,18 @@ export async function getIssue(issue: string, scope: ReadScope): Promise<ReadRes
     ),
     of(
       "SELECT screen, SUM(count) AS count FROM issue_days WHERE issue = ? GROUP BY screen ORDER BY count DESC, screen"
+    ),
+    of(
+      `SELECT screen FROM issue_days WHERE issue = ? AND screen <> '' GROUP BY screen
+         ORDER BY SUM(count) DESC, MAX(day) DESC, screen LIMIT 1`
     )
   ]);
   const [row] = rowsOf<StoredIssue>(found);
   if (!row) return refused(404, "not-found");
   const sample = await sampleOf(database, row);
+  const [best] = rowsOf<{ screen: string }>(top);
   return ok({
-    ...issueRowOf(row, rowsOf<{ day: string; count: number }>(days)),
+    ...issueRowOf(row, rowsOf<{ day: string; count: number }>(days), best?.screen ?? none),
     estimated: row.estimated === 1,
     ...(row.file === null ? {} : { file: row.file }),
     ...(row.line === null ? {} : { line: row.line }),
@@ -212,27 +224,44 @@ function keysetClause(
 }
 
 /**
- * The counts per day of the issues of a page, inside the range and the filters, and whether the
- * range has a day with sampled packets; one `batch()`.
+ * The counts per day of the issues of a page, inside the range and the filters, the screen of
+ * each (the one with the most packets, a tie to the one seen last, then to the smaller name; an
+ * empty screen never wins), and whether the range has a day with sampled packets; one `batch()`.
+ * The screen statement ranks the rows of each issue in SQL, so it returns at most one row for
+ * each issue of the page.
  *
  * @param database - The game database.
  * @param input - The query.
  * @param page - The issues of the page.
- * @returns The counts by issue, and the estimate flag.
+ * @returns The counts and the screen by issue, and the estimate flag.
  */
 async function readDays(
   database: D1Database,
   input: IssuesQuery,
   page: readonly StoredIssue[]
-): Promise<{ counts: Map<number, IssueDayCount[]>; estimated: boolean }> {
+): Promise<{
+  counts: Map<number, IssueDayCount[]>;
+  screens: Map<number, string>;
+  estimated: boolean;
+}> {
   const { range, filters } = input;
   const ids = JSON.stringify(page.map(row => row.issue));
   const daysWhere = whereOf(filters, ["version", "platform"], 4);
-  const [days, sampled] = await database.batch([
+  const [days, screens, sampled] = await database.batch([
     database
       .prepare(
         `SELECT issue, day, SUM(count) AS count FROM issue_days WHERE issue IN (SELECT value FROM json_each(?1))
          AND day >= ?2 AND day <= ?3${daysWhere.sql} GROUP BY issue, day ORDER BY issue, day`
+      )
+      .bind(ids, range.from, range.to, ...daysWhere.values),
+    database
+      .prepare(
+        `SELECT issue, screen FROM (
+           SELECT issue, screen, ROW_NUMBER() OVER (
+             PARTITION BY issue ORDER BY SUM(count) DESC, MAX(day) DESC, screen) AS place
+           FROM issue_days WHERE issue IN (SELECT value FROM json_each(?1))
+             AND day >= ?2 AND day <= ?3 AND screen <> ''${daysWhere.sql}
+           GROUP BY issue, screen) WHERE place = 1`
       )
       .bind(ids, range.from, range.to, ...daysWhere.values),
     database
@@ -244,6 +273,9 @@ async function readDays(
   const [flag] = rowsOf<{ estimated: number }>(sampled);
   return {
     counts: Map.groupBy(rowsOf<IssueDayCount>(days), row => row.issue),
+    screens: new Map(
+      rowsOf<{ issue: number; screen: string }>(screens).map(row => [row.issue, row.screen])
+    ),
     estimated: flag?.estimated === 1
   };
 }
@@ -252,8 +284,10 @@ async function readDays(
  * `issues.list`: the issues seen on a day of the range (with the version and platform filters),
  * `listPageRows` a page, in the order of the sort (newest or largest first, the id breaking ties),
  * a cursor `<key>:<issue>` for the next page. `ignored` issues are left out unless named. A row's
- * `days` are its counts inside the range. A page reads the `issues` table once, the `issue_days`
- * rows of the range of the issues it returns, and the `days` of the range.
+ * `days` are its counts inside the range, and its `screen` the one with the most packets inside
+ * the range and the filters. A page reads the `issues` table once, the `issue_days` rows of the
+ * range of the issues it returns (the counts and the screens, in one `batch()`), and the `days` of
+ * the range.
  *
  * @param input - The query.
  * @param scope - The game database.
@@ -291,13 +325,14 @@ export async function listIssues(
   const page = found.results.slice(0, listPageRows);
 
   // Read the days of the page's issues and whether the range has a sampled day.
-  const { counts, estimated } = await readDays(database, input, page);
+  const { counts, screens, estimated } = await readDays(database, input, page);
 
   // Assemble the rows and the cursor of the next page.
   const rows = page.map(row =>
     issueRowOf(
       row,
-      (counts.get(row.issue) ?? []).map(({ day, count }) => ({ day, count }))
+      (counts.get(row.issue) ?? []).map(({ day, count }) => ({ day, count })),
+      screens.get(row.issue) ?? none
     )
   );
   const last = page.at(-1);

@@ -2,6 +2,7 @@
  * @file The envelope check and the one-pass check of a packet against a schema (spec 01 "the one
  * pass", spec 04 "Protocol").
  */
+import { checkContext } from "./context";
 import { factsOf } from "./facts";
 import { limits } from "./limits";
 import {
@@ -37,10 +38,14 @@ type Reason = Quarantine["reason"];
 /** What the check of one record or one field decided. */
 type Outcome<T> = { keep: T } | { drop: true } | { quarantine: Reason; detail: string };
 
-/** The state of one pass: the schema, the switches, the counters and the lists read so far. */
+/**
+ * The state of one pass: the schema, the switches, the packet's player id, the counters and the
+ * lists read so far.
+ */
 type Pass = {
   schema: Schema;
   switches: Switches;
+  player: string;
   droppedFields: number;
   droppedRecords: number;
   lists: Map<SchemaList, ReadonlySet<string>>;
@@ -219,7 +224,8 @@ function switched(position: Switch, reason: Reason, detail: string): Outcome<nev
 }
 
 /**
- * The check of one field (steps 6 and 7; the trail of step 8).
+ * The check of one field (steps 6 and 7; the context of step 8). A context is checked by
+ * `checkContext` and dropped when it fails, whatever the switches say.
  *
  * @param name - The record name.
  * @param field - The field.
@@ -243,8 +249,11 @@ function checkField(
     if (position === "accept" && free) return { keep: value };
     return switched(position, "unknown-field", detail);
   }
-  if (kind === "trail" && Array.isArray(value)) return { keep: trailOf(value, pass) };
-  const kept = kind === "trail" ? undefined : fitted(kind, value, pass);
+  if (kind === "context") {
+    const context = checkContext(value, pass.player);
+    return context === undefined ? dropped : { keep: context };
+  }
+  const kept = fitted(kind, value, pass);
   return kept === undefined
     ? switched(pass.switches.wrongType, "wrong-type", detail)
     : { keep: kept };
@@ -268,14 +277,14 @@ function isRecordShape(value: unknown): value is PacketRecord {
 }
 
 /**
- * The check of one record (steps 4 to 7). Inside a trail a `trail` field is not allowed.
+ * The check of one record (steps 4 to 8). The `trail` of an error record of an older build is
+ * dropped and counted, whatever the switches say.
  *
  * @param raw - The record.
  * @param pass - The pass.
- * @param nested - Whether the record is inside a trail.
  * @returns The clean record, a drop, or the end of the pass.
  */
-function checkRecord(raw: unknown, pass: Pass, nested: boolean): Outcome<PacketRecord> {
+function checkRecord(raw: unknown, pass: Pass): Outcome<PacketRecord> {
   if (!isRecordShape(raw)) return { quarantine: "malformed", detail: "record" };
   const { name, t, sev, by } = raw;
   const kinds = ownValue(pass.schema.fields, name);
@@ -286,8 +295,9 @@ function checkRecord(raw: unknown, pass: Pass, nested: boolean): Outcome<PacketR
       : switched(position, "unknown-name", name);
   }
   const a: [string, FieldValue][] = [];
+  const isError = name.startsWith("error.");
   for (const [field, value] of Object.entries(raw.a)) {
-    if (nested && kinds[field] === "trail") {
+    if (isError && field === "trail") {
       pass.droppedFields += 1;
       continue;
     }
@@ -300,24 +310,6 @@ function checkRecord(raw: unknown, pass: Pass, nested: boolean): Outcome<PacketR
 }
 
 /**
- * The trail of an error (step 8): its last `limits.trail` records, each checked with no nested
- * trail; a bad one is dropped from the trail and counted.
- *
- * @param trail - The trail as sent.
- * @param pass - The pass.
- * @returns The clean trail.
- */
-function trailOf(trail: readonly unknown[], pass: Pass): PacketRecord[] {
-  const kept: PacketRecord[] = [];
-  for (const raw of trail.slice(-limits.trail)) {
-    const outcome = checkRecord(raw, pass, true);
-    if ("keep" in outcome) kept.push(outcome.keep);
-    else pass.droppedRecords += 1;
-  }
-  return kept;
-}
-
-/**
  * The records of a packet checked one by one (steps 4 to 8).
  *
  * @param records - The records as sent.
@@ -327,7 +319,7 @@ function trailOf(trail: readonly unknown[], pass: Pass): PacketRecord[] {
 function checkRecords(records: readonly unknown[], pass: Pass): PacketRecord[] | Quarantine {
   const kept: PacketRecord[] = [];
   for (const [index, raw] of records.entries()) {
-    const outcome = checkRecord(raw, pass, false);
+    const outcome = checkRecord(raw, pass);
     if ("keep" in outcome) kept.push(outcome.keep);
     else if ("drop" in outcome) pass.droppedRecords += 1;
     else {
@@ -414,6 +406,7 @@ function checked(value: unknown, schema: Schema | undefined, switches: Switches)
   const pass: Pass = {
     schema: asSchema(schema),
     switches: switchesOf(switches),
+    player: player.id,
     droppedFields: 0,
     droppedRecords: 0,
     lists: new Map()

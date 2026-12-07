@@ -4,7 +4,7 @@
  * the queue and the request to forget the player (finishing its local part when the app died inside
  * it): all synchronous, no network call, nothing with `project: ""`. The session starts when
  * the save is loaded (`model:committed` `load`), so consent is read from the save. `stop` writes the
- * end of the session, packs, clears the trail, makes one last send nobody waits for and runs every
+ * end of the session, packs, clears the session note, makes one last send nobody waits for and runs every
  * disposer. Every hook body runs through `guard`.
  */
 import { registerTrack } from "./effect";
@@ -12,13 +12,13 @@ import { createDeviceLostHandler, createFlowErrorHandler } from "./errors/handle
 import { dispose } from "./fuse";
 import { createKit, createScope } from "./kit";
 import { applyConsent, consentOf, createPlayerReader, readConsent } from "./records/consent";
-import { createWatcher } from "./records/handlers";
+import { createWatcher, isSaveUnchanged } from "./records/handlers";
 import { createLogSink } from "./records/sink";
 import type { GameContext, GameHooks, GameTeardownContext } from "./types";
 
 /**
  * Builds the hooks on the host's events: `model:committed` (the session, the baselines, consent),
- * `flow:edge` (economy, progress, consent, the trail), `flow:rest` (the first screen, the network),
+ * `flow:edge` (economy, progress, consent, the screen), `flow:rest` (the first screen, the network),
  * `flow:error` (errors) and `lifecycle:changed` (sessions, a lost GPU). Each handler is guarded and
  * does nothing before `start` ran with a project.
  *
@@ -50,15 +50,16 @@ export function createHooks(ctx: GameContext): GameHooks {
       if (!state.core.started) return;
 
       // One read of the save serves the consent switch and the watcher: nothing between them
-      // commits to the model.
-      const player = readPlayer();
-      applyConsent(scope, kit, consentOf(scope, player));
-      watcher.edge(event, player);
+      // commits to the model. An edge that changed nothing in the save reads nothing.
+      if (!isSaveUnchanged(event)) {
+        const player = readPlayer();
+        applyConsent(scope, kit, consentOf(scope, player));
+        watcher.edge(event, player);
+      }
 
-      // The screen the player is on, for the records and the trail.
+      // The screen the player is on, for the records and the errors.
       state.core.screen = event.next;
       kit.perf.screen(event.next);
-      kit.sessions.touch();
     }),
     "flow:rest": wrap("rest", event => {
       if (!state.core.started) return;

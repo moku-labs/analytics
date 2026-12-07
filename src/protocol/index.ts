@@ -3,6 +3,7 @@
  * plugin and the server plugin. Re-exported by the root entry; imports no package.
  */
 export { bucketOf, edgeOf } from "./buckets";
+export type { ErrorContext } from "./context";
 export { factsOf } from "./facts";
 export { families } from "./families";
 export { limits } from "./limits";

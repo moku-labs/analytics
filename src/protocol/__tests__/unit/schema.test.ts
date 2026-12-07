@@ -187,5 +187,63 @@ describe("fieldsOf", () => {
     for (const removed of ["installWeek", "daysSinceInstall", "daysSinceLast", "firstToday"]) {
       expect(listed.has(`session.${removed}`), removed).toBe(false);
     }
+    for (const removed of ["error.flow.trail", "session.end.peakMb", "session.end.reason"]) {
+      expect(listed.has(removed), removed).toBe(false);
+    }
+  });
+
+  // The privacy rule: catches the error context missing from the privacy list, described as a
+  // list value no person typed, or listed without the game's own exclude paths.
+  it("lists the context of every error name with what it holds, never sends and excludes", () => {
+    const excluding = defineSchema({
+      version: "1-0-0",
+      context: {
+        exclude: [
+          ["session", "sheet"],
+          ["inputs", "payload", "code"]
+        ]
+      }
+    });
+    const rows = fieldsOf(excluding).filter(row => row.field === "context");
+    expect(rows.map(row => row.where).toSorted()).toEqual(
+      Object.keys(families)
+        .filter(name => name.startsWith("error."))
+        .toSorted()
+    );
+    for (const row of rows) {
+      expect(row.note).not.toContain("never text a person typed");
+      expect(row.note).toContain("may hold what the player typed");
+      expect(row.note).toContain("purchase");
+      expect(row.note).toContain("player id");
+      expect(row.note).toContain("session.sheet, inputs.payload.code");
+    }
+    const plain = fieldsOf(schema).find(row => row.field === "context");
+    expect(plain?.note).toContain("excluded by the game: nothing");
+  });
+});
+
+describe("defineSchema: context.exclude", () => {
+  // Catches an exclude list that grows without a bound, and a path that can never match (a part
+  // that does not exist) kept silently.
+  it("keeps the first 50 paths, leaves out a bad root and says both", () => {
+    const paths = Array.from({ length: 51 }, (_, index) => ["player", `key${index}`]);
+    const many = defineSchema({ version: "1-0-0", context: { exclude: paths } });
+    expect(many.context?.exclude).toEqual(paths.slice(0, 50));
+    expect(schemaProblems(many)).toEqual(["context.exclude: 51 paths; the first 50 are used"]);
+
+    const input = {
+      version: "1-0-0",
+      context: { exclude: [["wallet", "crystals"], [], ["session", 3], ["player", "pin"]] }
+    } as unknown as SchemaInput;
+    const bad = defineSchema(input);
+    expect(bad.context?.exclude).toEqual([["player", "pin"]]);
+    expect(schemaProblems(bad)).toHaveLength(3);
+    expect(schemaProblems(bad)[0]).toContain("does not start with player, session, flow");
+  });
+
+  // Catches exclude paths lost when the server stores the schema and reads it back.
+  it("survives the stored form", () => {
+    const defined = defineSchema({ version: "1-0-0", context: { exclude: [["logs"]] } });
+    expect(schemaFrom(schemaData(defined)).context).toEqual({ exclude: [["logs"]] });
   });
 });

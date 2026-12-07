@@ -4,12 +4,14 @@
  * each build one over their context and all of them act on the same state.
  */
 import { createClockApi } from "./clock/api";
+import { createContextApi } from "./context/api";
 import { createErrorsApi } from "./errors/api";
 import { createForgetApi } from "./forget/api";
 import { createGuardApi } from "./guard/api";
 import { createIdentityApi } from "./identity/api";
 import type {
   ClockApi,
+  ContextApi,
   ErrorsApi,
   ForgetApi,
   GuardApi,
@@ -42,8 +44,10 @@ export type Kit = {
   perf: PerfApi;
   /** Packets, the queue and the network. */
   transport: TransportApi;
-  /** The session, its trail and its end. */
+  /** The session, its note and its end. */
   sessions: SessionsApi;
+  /** The state the first occurrence of an error carries. */
+  context: ContextApi;
   /** The game's errors. */
   errors: ErrorsApi;
   /** The support link. */
@@ -57,16 +61,16 @@ export type Kit = {
 };
 
 /**
- * The scope of a context: the config, the state, the seams and transport filled in by `settings`,
+ * The scope of a context: the config, the state, the seams, the transport and the context bounds filled in by `settings`,
  * and, outside `onStop`, the log and the context itself.
  *
  * @param ctx - The plugin context or the teardown context.
  * @returns The scope.
  */
 export function createScope(ctx: GameContext | GameTeardownContext): Scope {
-  const { transport, seams } = settings(ctx.config);
+  const { transport, seams, context } = settings(ctx.config);
   const host = "log" in ctx ? ctx : undefined;
-  return { config: ctx.config, state: ctx.state, seams, transport, log: host?.log, host };
+  return { config: ctx.config, state: ctx.state, seams, transport, context, log: host?.log, host };
 }
 
 /**
@@ -83,7 +87,8 @@ export function createKit(scope: Scope): Kit {
   const clock = createClockApi(scope, guard);
   const transport = createTransportApi(scope, guard, clock, records);
   const sessions = createSessionsApi(scope, { records, identity, perf, transport });
-  const errors = createErrorsApi(scope, { guard, records, sessions, transport });
+  const context = createContextApi(scope, records);
+  const errors = createErrorsApi(scope, { guard, records, sessions, transport, context });
   const support = createSupportApi(scope, records);
   const receipts = createReceiptsApi(scope, guard);
   const forget = createForgetApi(scope, { records, sessions, transport, identity });
@@ -94,6 +99,7 @@ export function createKit(scope: Scope): Kit {
     perf,
     transport,
     sessions,
+    context,
     errors,
     support,
     clock,

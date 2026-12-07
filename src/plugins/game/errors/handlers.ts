@@ -10,7 +10,8 @@ import type { GameHooks, Scope } from "../types";
 const deviceLost = { name: "DeviceLost", message: "The GPU device was lost.", stack: "" };
 
 /**
- * Builds the `flow:error` handler: records `error.flow`, handled, as the flow rolled back.
+ * Builds the `flow:error` handler: records `error.flow`, handled, as the flow rolled back; the
+ * event gives its context `failed`, `rolledBackTo` and `retry`.
  *
  * @param scope - The module scope.
  * @param kit - The modules.
@@ -18,7 +19,7 @@ const deviceLost = { name: "DeviceLost", message: "The GPU device was lost.", st
  */
 export function createFlowErrorHandler(scope: Scope, kit: Kit): GameHooks["flow:error"] {
   return kit.guard.wrap("errors", event => {
-    if (scope.state.core.started) kit.errors.record("error.flow", event.error, true);
+    if (scope.state.core.started) kit.errors.record("error.flow", event.error, true, event);
   });
 }
 

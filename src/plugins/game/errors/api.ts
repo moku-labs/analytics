@@ -1,10 +1,14 @@
 /**
- * @file game plugin — `errors`: the game's errors as records with type, message, stack and the last
- * 50 records as `trail`. At most 10 distinct errors a session; a repeat only counts. The listeners
+ * @file game plugin — `errors`: the game's errors as records with type, message, stack and, at the
+ * first occurrence, the game state as `context`. At most 10 distinct errors a session; a repeat only
+ * counts. A context build that throws is counted once and switches the context off for the session;
+ * the error is still recorded. The listeners
  * never call `preventDefault` and never swallow; the plugin's own failures stay with `guard`.
  */
 import { limits } from "../../../protocol";
+import type { ErrorContext } from "../../../protocol/context";
 import type {
+  ContextApi,
   ErrorName,
   ErrorsApi,
   GuardApi,
@@ -22,6 +26,7 @@ type ErrorsDeps = {
   records: RecordsApi;
   sessions: SessionsApi;
   transport: TransportApi;
+  context: ContextApi;
 };
 
 /** Who writes each error record. */
@@ -83,9 +88,21 @@ function pageOf(): Page | undefined {
  */
 export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
   const { state } = scope;
-  const { guard, records, sessions, transport } = deps;
+  const { guard, records, sessions, transport, context } = deps;
 
-  const record: ErrorsApi["record"] = (name, error, handled) => {
+  // The game state at this moment, read once per distinct error. A throw is one counted failure
+  // and the context stays off for the rest of the session.
+  const contextOf = (flowEvent: Parameters<ErrorsApi["record"]>[3]): { context?: ErrorContext } => {
+    if (state.errors.contextOff) return {};
+    const off = (): undefined => {
+      state.errors.contextOff = true;
+      return undefined;
+    };
+    const built = guard.read("context", () => context.build(flowEvent), off);
+    return built === undefined ? {} : { context: built };
+  };
+
+  const record: ErrorsApi["record"] = (name, error, handled, flowEvent) => {
     if (!state.core.on) return;
 
     // A repeat of an error seen this session only counts.
@@ -103,11 +120,11 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
       return;
     }
 
-    // Record it with the screen and the trail of records before it.
+    // Record it with the screen and the game state at this moment.
     state.errors.errors.set(key, 1);
     const screen = state.core.screen === "" ? {} : { screen: state.core.screen };
-    const trail = records.trail();
-    records.add(name, "error", writers[name], { type, message, stack, handled, trail, ...screen });
+    const fields = { type, message, stack, handled, ...contextOf(flowEvent), ...screen };
+    records.add(name, "error", writers[name], fields);
 
     // Mark the session and send the packet at once when the network is open.
     state.errors.lastError = type;

@@ -6,7 +6,7 @@ import { packetOf, playerId, rawPacketOf, record, schema } from "./fixtures";
 const cyclic: Record<string, unknown> = { packet: "p-1", name: "error.flow", t: 1 };
 cyclic.self = cyclic;
 cyclic.records = [cyclic];
-cyclic.a = { trail: [cyclic] };
+cyclic.a = { trail: [cyclic], context: cyclic };
 
 const hostile = new Proxy(
   {},
@@ -59,7 +59,7 @@ const junk: unknown[] = [
   huge,
   rawPacketOf([cyclic, hostile, deep, JSON.parse("null"), 7]),
   { ...rawPacketOf(), player: hostile },
-  packetOf([record("error.exception", { trail: [] })], { session: { id: "s", sample: 3 } }),
+  packetOf([record("error.exception", { context: {} })], { session: { id: "s", sample: 3 } }),
   // A stored schema that looks whole and is not: a field table of junk, a problem that throws.
   {
     version: "1-0-0",

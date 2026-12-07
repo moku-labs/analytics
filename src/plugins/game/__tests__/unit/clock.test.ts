@@ -216,6 +216,25 @@ describe("clock", () => {
     expect(fake.requests).toHaveLength(1);
   });
 
+  // Bug: a game without a time key asks the time endpoint at every start, though no answer can
+  // ever be checked: a request wasted per start.
+  it("clock: no time request without a timeKey, one with it", async () => {
+    const fake = fakeSeams();
+    fake.reply = signedReply("good");
+    const keyless = hosted(fake, { timeKey: "" });
+    keyless.kit.transport.rest();
+    keyless.kit.clock.ask();
+    await drain();
+    expect(fake.requests.filter(request => request.method === "GET")).toHaveLength(0);
+    expect(keyless.state.clock.timeAsked).toBe(false);
+
+    const keyed = hosted(fake, { timeKey });
+    keyed.kit.transport.rest();
+    keyed.kit.clock.ask();
+    await drain();
+    expect(fake.requests.filter(request => request.method === "GET")).toHaveLength(1);
+  });
+
   // Bug: a start with a packet on its way asks the time endpoint too, though its answer carries time.
   it("clock: no time request while a packet is on its way", async () => {
     const fake = fakeSeams();

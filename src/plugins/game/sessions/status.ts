@@ -14,7 +14,7 @@ import type { Trail } from "../trail";
  * @param trail - The trail the previous start left.
  * @returns The status of its `session.end`.
  * @example
- * endStatusOf({ id: "s-91c2", start: 0, t: 120, background: true, error: false, kept: true }); // "exited"
+ * endStatusOf({ id: "s-91c2", background: true, error: false, kept: true }); // "exited"
  */
 export function endStatusOf(trail: Trail): EndStatus {
   if (trail.background) return "exited";

@@ -2,7 +2,8 @@
  * @file game plugin — the log sink of `records`: warn and above become `log.<event>` records with
  * only the fields `schema.log` allows; an entry the schema does not know is `log.unknown` with its
  * level and no fields. Until `@moku-labs/common` can remove a sink (request C-1) it stays registered
- * and checks `state.core.on`. The plugin's own entries (`analytics:*`) are never taken.
+ * and checks `state.core.on`. The plugin's own entries (`analytics:*`) are never taken. The level is
+ * checked before the guard, so a debug or info line costs one comparison.
  */
 import type { LogSink } from "@moku-labs/common/browser";
 import type { FieldValue } from "../../../protocol";
@@ -20,10 +21,8 @@ import type { Scope } from "../types";
 export function createLogSink(scope: Scope, kit: Kit): LogSink {
   const { state, config } = scope;
   const write = kit.guard.wrap("log", (entry: Parameters<LogSink["write"]>[0]) => {
-    // Take only warnings and errors, and never the plugin's own entries.
-    const isWarnOrWorse = entry.level === "warn" || entry.level === "error";
-    if (!state.core.on || !isWarnOrWorse) return;
-    if (entry.event.startsWith("analytics:")) return;
+    // Never the plugin's own entries.
+    if (!state.core.on || entry.event.startsWith("analytics:")) return;
 
     // An entry the schema does not know becomes `log.unknown`, with its level and no fields.
     const name = `log.${entry.event}`;
@@ -38,7 +37,9 @@ export function createLogSink(scope: Scope, kit: Kit): LogSink {
   });
   return {
     write: entry => {
-      write(entry);
+      // Take only warnings and errors: the other levels never enter the guard.
+      const level = entry?.level;
+      if (level === "warn" || level === "error") write(entry);
     }
   };
 }

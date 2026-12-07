@@ -28,6 +28,25 @@ Set it through `pluginConfigs: { analytics: { ... } }`. `project: ""` switches t
 | `transport` | Limits, each only lowered: `records`, `packetBytes`, `queuePackets`, `queueDays`, `storageBytes`, `packetsPerDay`, `requestMs`, `dev` (`"auto"`, `"log"`, `"send"`). |
 | `sessions` | `backgroundSeconds`: a longer background ends the session. |
 | `seams` | The outside world (`fetch`, `storage`, `now`, `ticks`, `random`, `verify`, `device`); `chaos(kind)` gives seams that all fail. |
+| `context` | The error context (below): `enabled`, `bytes`, `nodes`, `text`, `depth`, `inputs`, `logs`, `uiDepth`. Optional. |
+
+The `context` member with its defaults:
+
+```ts
+context: {
+  enabled: true, // false: an error is sent with no context and nothing is read from the engine
+  bytes: 24_000, // the whole context; at most 40 000
+  nodes: 4000, // values the walk visits; at most 10 000
+  text: 200, // characters of a string or a key: a longer one is cut to 199 and "…"
+  depth: 10, // levels of nesting
+  inputs: 10, // the last answers of the flow journal; 0 leaves the part out
+  logs: 30, // the last log lines; 0 leaves the part out
+  uiDepth: 4 // levels of the ui tree; 0 leaves the tree out and does not call ui.tree()
+}
+```
+
+A value that is not a finite number of 0 or more keeps its default. `bytes` and `nodes` above the
+ceilings are clamped to them: the server drops a context over 40 000 bytes or 10 000 values.
 
 ## API
 
@@ -45,10 +64,51 @@ ctx.require(analyticsPlugin).track(track.record("album.packOpened", { rarity: "r
 
 A name or field the schema does not know is dropped and counted in `status().dropped`.
 
+## Errors and their context
+
+The page's `error` and `unhandledrejection`, `flow:error` and a lost GPU become `error.*` records with
+the type, the message and the stack. At most 10 distinct errors a session; a repeat only counts.
+
+The first occurrence of each error carries `context`: the game state at that moment, read from what
+the engine already keeps, so nothing is added per frame, per edge or per log line.
+
+| Part | Read from | Holds |
+|---|---|---|
+| `flow` | `flow.state()`, and the `flow:error` event | `path`, `mode`, `stack` (the top frame with its `input`), `waiting`; for `error.flow` also `failed`, `rolledBackTo`, `retry` |
+| `inputs` | `flow.history()` | the last `inputs` answers, oldest first: `{ path, outcome, payload, next }` |
+| `perf` | `renderer.stats()`, `time.rate()`, the frame counts | `fps`, `frameMs`, `drawn`, `textureMb`, `views`, `slowShare`, `rate`, `ramGb` |
+| `screen` | `scenes.current()`, `ui.tree()` | `scene` and the tree to `uiDepth` levels: `{ key, type, state?, children? }`, no text, no values, no rects |
+| `logs` | `ctx.log.trace()` | the last `logs` lines but the plugin's own, oldest first: `{ level, event, t, data? }`; `data` only with the fields `schema.log` allows for the event |
+| `player`, `session` | `model.store.snapshot()` | the two save documents, trimmed |
+
+A part whose plugin is not in the app, or whose read throws, is left out and named in
+`context.missing`. The parts are trimmed by one bounded walk with the `context` bounds of the config;
+every cut leaves a marker `{ "…": n }`, and `context.cut` names the branches cut to fit the bytes.
+A packet over its bytes first reduces the contexts to `flow` and `perf`, oldest first, and removes
+them only after the ordinary records: an error is never lost for its context. A build that throws
+counts as one caught failure and switches the context off for the session; the error is still sent.
+
+Never sent, in any part:
+
+- a key containing `playerId`, `transactionId`, `token`, `proof`, `receipt`, `email`, `password` or
+  `purchase`, in any case. A key that only contains one goes too: a currency named `tokens` or a list
+  named `purchases` is not in the context. Rename such a field if the context should show it;
+- any string containing the player's analytics id;
+- the paths the game lists in `schema.context.exclude`, each a list of keys whose first is `player`,
+  `session`, `flow`, `inputs` or `logs` (at most 50). An array met on the way applies the rest of
+  the path to each element:
+
+```ts
+const schema = defineSchema({
+  version: "1-0-0",
+  context: { exclude: [["session", "sheet"], ["inputs", "payload", "code"]] }
+});
+```
+
 ## Consent
 
 The player's switch lives in the game's save, at the path `schema.consent`. Off means nothing is
-sent, the buffer, the queue and the trail are emptied, the session ends without a record, and
+sent, the buffer, the queue and the session note are emptied, the session ends without a record, and
 `status().player` is `null`. On again starts a new session with the stored player id. A schema
 without `consent` counts as on. `forget()` does not write this value: see "Forgetting a player".
 
@@ -59,7 +119,8 @@ sent and that `seams.verify` accepts the signature over `{project}.{nonce}.{now}
 (ECDSA P-256; the raw key in base64url, or the SPKI key in base64 that `project:create` prints). A
 time that fails the check, stalls past `transport.requestMs` or cannot be checked (no `timeKey`, no
 `crypto.subtle`) is no sample. At the first `flow:rest` of a start, when no packet is on its way and
-no sample came, the plugin asks `GET {endpoint}/v1/time/{project}?nonce=…` once.
+no sample came, the plugin asks `GET {endpoint}/v1/time/{project}?nonce=…` once. Without a `timeKey`
+it never asks: no answer could be checked.
 
 The game time is `serverNow + (ticks - atTicks)`. The source is `"server"` after a sample, `"counter"`
 after the next background (the tick counter kept running), and `"device"` when there is no sample or
@@ -81,7 +142,7 @@ nothing. It deletes the history of the **current player id**, on the phone at on
 soon as the server can be asked:
 
 - On the phone, in the call: the request is stored (key `forget`: the id, the day of the call, its own
-  pause and quiet time), the buffer, the queue and the trail are emptied, the session ends without a
+  pause and quiet time), the buffer, the queue and the session note are emptied, the session ends without a
   record, and the stored player id is removed. If the request cannot be stored (storage full or
   failing) nothing else is done and `analytics:forgotten { taken: false, reason: "storage" }` comes. A
   blown fuse does not stop this local part; it only stops sending.

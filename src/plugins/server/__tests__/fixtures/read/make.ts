@@ -21,7 +21,8 @@
 // 11 2026-12-04 P1     1.0.3 android UA   SM-A266B 4    (none)    -          -    -      -   -    -    clock "device"
 // 12 2026-12-05 P1     1.0.3 android UA   SM-A266B 4    1000      -          -    -      -   -    -    spend gold/shop 10
 // 13 2026-12-05 P2     1.0.3 android UA   SM-A266B 4    2000      -          -    -      -   -    -    -
-// Every end has peakMb 500. Install week of every packet 2026-W49. Player days: P1, P2 on 12-03;
+// The fps column is the `fps` of the packet's `perf.summary` (`sessions.fps` is fed by it). Install
+// week of every packet 2026-W49. Player days: P1, P2 on 12-03;
 // P1 to P8 on 12-04 (P3, P5 crashed; P1 to P6 paid); P1, P2 on 12-05; P9 android on 11-30; P10
 // android on 11-10. Counters: 12-04 packets.duplicate 3, packets.quarantined 4, receipts.valid 2,
 // receipts.unverified 1; 12-05 packets.counted 1. Quarantine rows on 12-04: unknown-name twice,
@@ -101,11 +102,7 @@ const start = (ms: number | undefined, clock = "server") =>
   record("session.start", ms === undefined ? { clock } : { firstScreenMs: ms, clock }, 0);
 const ending = (end: End) => [
   record("perf.summary", { fps: end.fps, slowShare: end.slow, textureMb: end.texture }, end.t),
-  record(
-    "session.end",
-    { status: end.status, screen: end.screen, fps: end.fps, peakMb: 500 },
-    end.t
-  )
+  record("session.end", { status: end.status, screen: end.screen }, end.t)
 ];
 const spend = (where: string, sum: number) =>
   record("economy.spend", { currency: "gold", where, sum });

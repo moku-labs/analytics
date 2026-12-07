@@ -4,7 +4,7 @@ import { keptAt } from "../../sample";
 import { base64url, sha256, utf8 } from "../../sign";
 import type { CheckResult, FieldValue, PacketRecord, Switches } from "../../types";
 import { checkPacket, defaultSwitches, isPacket } from "../../validate";
-import { packetOf, rawPacketOf, record, schema } from "./fixtures";
+import { packetOf, playerId, rawPacketOf, record, schema } from "./fixtures";
 
 const spend = (a: Record<string, FieldValue>): PacketRecord =>
   record("economy.spend", { currency: "crystals", sum: 25, where: "shop.deal", ...a });
@@ -101,21 +101,36 @@ describe("checkPacket: each of the nine steps", () => {
     });
   });
 
-  // Catches a trail that carries a bad record into storage, and a bad trail record that throws
-  // the whole error away.
-  it("8: a bad record inside a trail is dropped from the trail, and the trail keeps 50", () => {
-    const good = record("session.resume");
-    const nested = record("error.flow", { trail: [good] });
-    const trail = [good, { name: "session.resume" }, record("game.nope"), nested];
-    const error = { ...record("error.exception", { type: "TypeError" }), a: { trail } };
-    const kept = okOf(checkPacket(rawPacketOf([error]), schema, defaultSwitches));
-    expect(kept.packet.records[0]?.a.trail).toEqual([good, record("error.flow")]);
+  // The privacy rule on the server: catches a context stored with a never-sent key or the player
+  // id, and a context that is not an object stored or ending the pass.
+  it("8: a context is re-checked; one that fails is dropped and counted, the record kept", () => {
+    const context = {
+      player: { gold: 75, purchaseToken: "t-1", note: `id ${playerId}` },
+      missing: ["screen"]
+    };
+    const error = record("error.exception", { type: "TypeError", context });
+    const kept = okOf(checkPacket(packetOf([error]), schema, defaultSwitches));
+    expect(kept.packet.records[0]?.a.context).toEqual({
+      player: { gold: 75 },
+      missing: ["screen"]
+    });
 
-    const sixty = Array.from({ length: 60 }, (_, index) => record("session.resume", {}, index));
-    const cut = okOf(
-      checkPacket(packetOf([record("error.flow", { trail: sixty })]), schema, defaultSwitches)
-    );
-    expect(cut.packet.records[0]?.a.trail).toEqual(sixty.slice(10));
+    const bad = { ...record("error.exception"), a: { type: "TypeError", context: "the save" } };
+    const dropped = okOf(checkPacket(rawPacketOf([bad]), schema, defaultSwitches));
+    expect(dropped.packet.records[0]?.a).toEqual({ type: "TypeError" });
+    expect(dropped.droppedFields).toBe(1);
+  });
+
+  // Catches an older build's error trail stored as a field, or ending the pass of a whole packet
+  // when unknown fields quarantine.
+  it("8: the trail of an older build is dropped and counted, whatever the switches say", () => {
+    const old = { ...record("error.flow"), a: { trail: [record("session.resume")] } };
+    const strict: Switches = { ...defaultSwitches, unknownField: "quarantine" };
+    for (const switches of [defaultSwitches, strict]) {
+      const result = okOf(checkPacket(rawPacketOf([old]), schema, switches));
+      expect(result.packet.records[0]?.a).toEqual({});
+      expect(result.droppedFields).toBe(1);
+    }
   });
 
   // Catches facts computed from the raw body instead of the cleaned packet, and envelope keys the

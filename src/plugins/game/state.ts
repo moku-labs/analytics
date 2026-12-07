@@ -36,11 +36,12 @@ export function createState(): State {
     identity: { player: undefined },
     guard: { failures: 0, warned: new Set(), own: new WeakSet() },
     records: { buffer: [], watched: new Map() },
-    sessions: { session: undefined, backgroundAt: undefined, trailAt: 0 },
-    errors: { errors: new Map(), lastError: "" },
+    sessions: { session: undefined, backgroundAt: undefined },
+    errors: { errors: new Map(), lastError: "", contextOff: false },
     perf: { perf: { frames: 0, slow: 0, seconds: 0, screens: new Map(), current: undefined } },
     transport: {
       control: defaultControl(),
+      from: undefined,
       queue: [],
       network: {
         open: false,

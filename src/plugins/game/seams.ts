@@ -4,7 +4,15 @@
  * `chaos`, and the region of the device's settings (spec 04, "Region").
  */
 import { base64url, fromBase64url, limits, utf8 } from "../../protocol";
-import type { ChaosKind, Config, Device, Seams, Settings, TransportSettings } from "./types";
+import type {
+  ChaosKind,
+  Config,
+  ContextSettings,
+  Device,
+  Seams,
+  Settings,
+  TransportSettings
+} from "./types";
 
 /** Every key the plugin keeps on the phone starts with it. */
 const keyPrefix = "moku.analytics.";
@@ -287,21 +295,66 @@ function seamsOf(given: Partial<Seams>): Seams {
   };
 }
 
+/** The numeric context members, each defaulting to the protocol limit of the same name. */
+const contextKeys = ["bytes", "nodes", "text", "depth", "inputs", "logs", "uiDepth"] as const;
+
 /**
- * Fills every transport member and every seam the config left out from the defaults, and clamps a
- * transport number above the protocol limit down to it. The plugin reads `transport` and `seams`
- * only through it. Never throws: a config it cannot read gives the defaults.
+ * The context bounds of the default config: the protocol limits and `enabled: true`.
+ *
+ * @example
+ * defaultContext.nodes; // 4000
+ */
+export const defaultContext: ContextSettings = {
+  enabled: true,
+  bytes: limits.context.bytes,
+  nodes: limits.context.nodes,
+  text: limits.context.text,
+  depth: limits.context.depth,
+  inputs: limits.context.inputs,
+  logs: limits.context.logs,
+  uiDepth: limits.context.uiDepth
+};
+
+/**
+ * The context bounds of a config: each number the game set, finite and 0 or more, rounded down;
+ * `bytes` and `nodes` clamped to the protocol ceilings; the rest from the limits.
+ *
+ * @param given - `config.context`.
+ * @returns Every context bound.
+ */
+function contextOf(given: Partial<ContextSettings>): ContextSettings {
+  const filled: ContextSettings = { ...defaultContext };
+  for (const key of contextKeys) {
+    const value = given[key];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      filled[key] = Math.floor(value);
+    }
+  }
+  filled.bytes = Math.min(filled.bytes, limits.context.maxBytes);
+  filled.nodes = Math.min(filled.nodes, limits.context.maxNodes);
+  if (typeof given.enabled === "boolean") filled.enabled = given.enabled;
+  return filled;
+}
+
+/**
+ * Fills every transport member, every seam and every context bound the config left out from the
+ * defaults, and clamps a number above its protocol limit down to it. The plugin reads `transport`,
+ * `seams` and `context` only through it. Never throws: a config it cannot read gives the defaults.
  *
  * @param config - The plugin's config after the shallow merge.
- * @returns The transport and the seams.
+ * @returns The transport, the seams and the context bounds.
  * @example
  * settings({ ...config, transport: { dev: "log" } }).transport.records; // 300
  */
 export function settings(config: Readonly<Config>): Settings {
   try {
-    return { transport: transportOf(config.transport ?? {}), seams: seamsOf(config.seams ?? {}) };
+    return {
+      transport: transportOf(config.transport ?? {}),
+      seams: seamsOf(config.seams ?? {}),
+      context: contextOf(config.context ?? {})
+    };
   } catch {
-    return { transport: { ...defaultTransport }, seams: realSeams };
+    return { transport: { ...defaultTransport }, seams: realSeams, context: { ...defaultContext } };
   }
 }
 

@@ -1,8 +1,9 @@
 // `issues.list` and `audit.list` (stage 6): pages of 100 rows with a cursor, and what each filter
 // keeps. Both are called through the read routes and the fake guard of `harness.ts`.
 import { describe, expect, it } from "vitest";
+import { tracked } from "./calls-bench";
 import { bench, project } from "./harness";
-import { bodyOf, readHttp, statusOf } from "./read-bench";
+import { bodyOf, reader, readHttp, statusOf } from "./read-bench";
 
 const game = `/v1/read/projects/${project}`;
 const range = { from: "2026-12-03", to: "2026-12-05" };
@@ -20,16 +21,87 @@ type Seed = {
   day?: string;
 };
 
+/** The SQL of one `issues` row. */
+function issueStatement(test: Awaited<ReturnType<typeof bench>>, seed: Seed) {
+  return test.game.prepare(
+    `INSERT INTO issues (issue, fingerprint, type, message, frame, first_day, last_day, first_version, last_version, sessions, status, players) VALUES (${seed.issue}, 'f-${seed.issue}', 'TypeError', 'm-${seed.issue}', 'board.ts:1', '${seed.first}', '${seed.last}', '1.0.3', '1.0.3', ${seed.sessions}, '${seed.status ?? "open"}', ${seed.players ?? 1})`
+  );
+}
+
 /** The SQL of one issue and its one `issue_days` row. */
 function seedStatements(test: Awaited<ReturnType<typeof bench>>, seeds: Seed[]) {
   return seeds.flatMap(seed => [
-    test.game.prepare(
-      `INSERT INTO issues (issue, fingerprint, type, message, frame, first_day, last_day, first_version, last_version, sessions, status, players) VALUES (${seed.issue}, 'f-${seed.issue}', 'TypeError', 'm-${seed.issue}', 'board.ts:1', '${seed.first}', '${seed.last}', '1.0.3', '1.0.3', ${seed.sessions}, '${seed.status ?? "open"}', ${seed.players ?? 1})`
-    ),
+    issueStatement(test, seed),
     test.game.prepare(
       `INSERT INTO issue_days (issue, day, version, platform, device, screen, count) VALUES (${seed.issue}, '${seed.day ?? "2026-12-04"}', '${seed.version ?? "1.0.3"}', '${seed.platform ?? "android"}', 'SM-A266B', 'board', 2)`
     )
   ]);
+}
+
+/** One `issue_days` row of the screen tests: an issue, a day, a screen and its packets. */
+type Cell = {
+  issue: number;
+  day: string;
+  screen: string;
+  count: number;
+  version?: string;
+  device?: string;
+};
+
+/** The issues of the screen tests, one `issues` row and their `issue_days` rows. */
+function screenStatements(test: Awaited<ReturnType<typeof bench>>, cells: Cell[]) {
+  const issues = [...new Set(cells.map(cell => cell.issue))].map(issue =>
+    issueStatement(test, { issue, first: "2026-11-20", last: "2026-12-05", sessions: 5 })
+  );
+  const days = cells.map(cell =>
+    test.game
+      .prepare(
+        "INSERT INTO issue_days (issue, day, version, platform, device, screen, count) VALUES (?, ?, ?, 'android', ?, ?, ?)"
+      )
+      .bind(
+        cell.issue,
+        cell.day,
+        cell.version ?? "1.0.3",
+        cell.device ?? "SM-A266B",
+        cell.screen,
+        cell.count
+      )
+  );
+  return [...issues, ...days];
+}
+
+/** Eight issues, each a rule of `IssueRow.screen`; the range of the tests is 12-03 to 12-05. */
+const screenCells: Cell[] = [
+  // The most packets: shop 5 against board 3.
+  { issue: 1, day: "2026-12-04", screen: "board", count: 3 },
+  { issue: 1, day: "2026-12-04", screen: "shop", count: 5 },
+  // A tie on packets: the screen seen last.
+  { issue: 2, day: "2026-12-03", screen: "board", count: 2 },
+  { issue: 2, day: "2026-12-05", screen: "shop", count: 2 },
+  // A tie on packets and on the day: the smaller name.
+  { issue: 3, day: "2026-12-04", screen: "zeta", count: 2 },
+  { issue: 3, day: "2026-12-04", screen: "alpha", count: 2 },
+  // An empty screen never wins, however many packets it holds.
+  { issue: 4, day: "2026-12-04", screen: "", count: 9 },
+  { issue: 4, day: "2026-12-04", screen: "board", count: 1 },
+  // Only an empty screen: none.
+  { issue: 5, day: "2026-12-04", screen: "", count: 3 },
+  // Days outside the range are not read by the list: shop has 50 on 11-20, board 1 inside.
+  { issue: 6, day: "2026-12-04", screen: "board", count: 1 },
+  { issue: 6, day: "2026-11-20", screen: "shop", count: 50 },
+  // The rows of a screen add up (two phones, 2 + 2) against one row of 3.
+  { issue: 7, day: "2026-12-04", screen: "board", count: 2, device: "SM-A1" },
+  { issue: 7, day: "2026-12-04", screen: "board", count: 2, device: "SM-B2" },
+  { issue: 7, day: "2026-12-04", screen: "shop", count: 3 },
+  // The version filter of the list narrows the rows the screen is read from.
+  { issue: 8, day: "2026-12-04", screen: "board", count: 4, version: "1.0.2" },
+  { issue: 8, day: "2026-12-04", screen: "shop", count: 3, version: "1.0.3" }
+];
+
+/** The screen of each issue of a list answer, by id. */
+function screensOf(body: unknown): Record<string, string | null> {
+  const page = body as { rows: { id: string; screen: string | null }[] };
+  return Object.fromEntries(page.rows.map(row => [row.id, row.screen]));
 }
 
 /** The ids of a page, in the order they came. */
@@ -141,6 +213,68 @@ describe("issues.list", { timeout: 30_000 }, () => {
         playersCapped: byId[id]?.playersCapped
       });
     }
+  });
+
+  // Catches a screen taken from the wrong rows or in the wrong order: the largest single row
+  // instead of the sum of a screen, a tie broken by the first seen or by the larger name, an empty
+  // screen shown first, a day outside the range counted, and a filter the screen ignores.
+  it("each row carries its screen: most packets in the range and filters; a tie goes to the screen seen last, then the smaller name; an empty screen never wins; none is null", async () => {
+    const test = await bench();
+    await test.game.batch(screenStatements(test, screenCells));
+    const listed = await readHttp(test, "read", `${game}/issues`, { range, sort: "last" });
+    expect(screensOf(listed.body)).toEqual({
+      "1": "shop",
+      "2": "shop",
+      "3": "alpha",
+      "4": "board",
+      // oxlint-disable-next-line unicorn/no-null -- `null` is the wire value of a row with no screen
+      "5": null,
+      "6": "board",
+      "7": "board",
+      "8": "board"
+    });
+    const narrowed = await readHttp(test, "read", `${game}/issues`, {
+      range,
+      sort: "last",
+      filters: { version: "1.0.3" }
+    });
+    expect(screensOf(narrowed.body)["8"]).toBe("shop");
+  });
+
+  // Catches `issues.get` taking its screen over a range (it has none: the whole life of the issue)
+  // or by another rule than the list, and a list that adds a D1 call for each row instead of
+  // reading the screens in the batch it already runs.
+  it("issues.get gives the screen over the whole life by the same rule, and a page of eight rows makes the calls of a page of one", async () => {
+    const test = await bench();
+    await test.game.batch(screenStatements(test, screenCells));
+    const life = async (issue: number) => {
+      const got = await readHttp(test, "read", `${game}/issues/${issue}`);
+      return (got.body as { screen: string | null }).screen;
+    };
+    // 6: shop 50 on 11-20 against board 1 in the range; 2: the tie by the day seen last; 3: the tie
+    // by name; 7: two rows of board (2 + 2) against one of shop (3); 4: an empty one with 9.
+    const found: (string | null)[] = [];
+    for (const issue of [6, 2, 3, 7, 1, 4]) found.push(await life(issue));
+    expect(found).toEqual(["shop", "shop", "alpha", "board", "shop", "board"]);
+    // oxlint-disable-next-line unicorn/no-null -- `null` is the wire value of an issue with no screen
+    expect(await life(5)).toBeNull();
+
+    const list = async () => {
+      const { env, log } = tracked(test.env);
+      const answer = await test.app.analytics.read.issues.list(env, reader, {
+        project,
+        range,
+        sort: "last"
+      });
+      return { calls: log.calls, rows: answer.ok ? answer.value.rows.length : 0 };
+    };
+    await list();
+    const all = await list();
+    expect(all.rows).toBe(8);
+    await test.game.batch([test.game.prepare("DELETE FROM issue_days WHERE issue > 1")]);
+    const single = await list();
+    expect(single.rows).toBe(1);
+    expect(all.calls).toBe(single.calls);
   });
 });
 

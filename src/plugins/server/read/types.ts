@@ -243,7 +243,7 @@ export type StatusCounts = {
  * `players` and `playersWhy` only.
  *
  * @example
- * const row: HealthRow = { version: "1.0.3", sessions: 5210, status, crashFree: 0.974, firstScreenMs: 3100, fps: 57.8, peakMb: 604, players: 1210, playersWhy: null };
+ * const row: HealthRow = { version: "1.0.3", sessions: 5210, status, crashFree: 0.974, firstScreenMs: 3100, fps: 57.8, players: 1210, playersWhy: null };
  */
 export type HealthRow = {
   /** The day, with `by` of `day`. */
@@ -264,10 +264,8 @@ export type HealthRow = {
   crashFree?: number;
   /** Mean time to the first screen, ms. */
   firstScreenMs?: number;
-  /** Mean frames a second. */
+  /** Mean frames a second over the foreground stretches (one for each `perf.summary`), killed sessions included. */
   fps?: number;
-  /** Mean peak memory, MB. */
-  peakMb?: number;
   /** Share of slow frames, by `device` or `ramGb`. */
   slowShare?: number;
   /** Mean texture memory, MB, by `device` or `ramGb`. */
@@ -280,7 +278,7 @@ export type HealthRow = {
   firstScreenP50?: number | null;
   /** 90th percentile of the time to the first screen. */
   firstScreenP90?: number | null;
-  /** Median session length, seconds. */
+  /** Median session length, seconds; a killed session has no length and is left out. */
   lengthP50?: number | null;
   /** Players behind the row, or `null`. */
   players: number | null;
@@ -416,7 +414,7 @@ export type IssuesQuery = RangeInput & {
  * One row of `issues.list`. A view names its own key `id` (contract 10 §11, D16).
  *
  * @example
- * const row: IssueRow = { id: "41", type: "TypeError", message: "x is undefined", frame: "board.ts:88", mapped: true, firstDay: "2026-12-01", lastDay: "2026-12-05", firstVersion: "1.0.2", lastVersion: "1.0.3", sessions: 61, players: 40, playersCapped: false, status: "open", days: [{ day: "2026-12-05", count: 12 }] };
+ * const row: IssueRow = { id: "41", type: "TypeError", message: "x is undefined", frame: "board.ts:88", mapped: true, firstDay: "2026-12-01", lastDay: "2026-12-05", firstVersion: "1.0.2", lastVersion: "1.0.3", sessions: 61, players: 40, playersCapped: false, status: "open", screen: "board", days: [{ day: "2026-12-05", count: 12 }] };
  */
 export type IssueRow = {
   /** Issue id, the `{issue}` of `issues.get`. */
@@ -445,6 +443,12 @@ export type IssueRow = {
   playersCapped: boolean;
   /** The status. */
   status: IssueStatus;
+  /**
+   * The screen with the most packets of the issue, over the page's range and filters (over the
+   * whole life in `issues.get`); a tie goes to the screen seen last, then to the smaller name; an
+   * empty screen never wins; `null` when no packet named a screen.
+   */
+  screen: string | null;
   /** A count per day. */
   days: { day: string; count: number }[];
 };
@@ -480,7 +484,12 @@ export type IssueView = IssueRow & {
   phones: { device: string; count: number }[];
   /** Sessions by screen. */
   screens: { screen: string; count: number }[];
-  /** One sample: the error record and the records before it. */
+  /**
+   * One sample: the error record and the records before it in its packet. The record's
+   * `a.context` is the game state at the moment of the error as stored (the protocol's
+   * `ErrorContext`, trimmed on the phone and re-checked at ingest): it holds no player id and no
+   * path to a player. An error from an older build has no `a.context`.
+   */
   sample?: { record: PacketRecord; trail: PacketRecord[] };
 };
 
@@ -972,7 +981,9 @@ export type ReadIssuesApi = {
   /**
    * One issue with its phones, screens, source line and one sample with its trail. All roles.
    * `players` counts the players of the issue's last 13 months up to 1 000; at 1 000
-   * `playersCapped` is `true` and the value means "at least". The sample carries no player id.
+   * `playersCapped` is `true` and the value means "at least". The sample carries no player id; its
+   * record carries the error's `a.context` as stored. `screen` is the screen with the most packets
+   * over the issue's whole life (a tie: the one seen last, then the smaller name).
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.

@@ -3,7 +3,9 @@
  * others. They live at the root, with the state and the scope, because module directories do not
  * import from each other (spec 15, §2.5): a module that uses another reads its type from here.
  */
+import type { Flow } from "@moku-labs/game";
 import type { FieldValue, PacketRecord, Severity, SignedTime } from "../../protocol";
+import type { ErrorContext } from "../../protocol/context";
 import type { ClockSource, GameHooks, TrackInput } from "./types";
 
 /**
@@ -44,8 +46,15 @@ export type RecordsApi = {
   addFirst(name: string, sev: Severity, by: string, fields: { [field: string]: FieldValue }): void;
   /** Adds a record the game said with `track`: a free event or one of the four game families. */
   track(input: TrackInput): void;
-  /** The last 50 records of the buffer, each without a trail of its own: an error's `trail`. */
-  trail(): PacketRecord[];
+  /**
+   * The fields a record of this name would keep, cleaned as `add` cleans them, with no record, no
+   * drop and no count: the `data` of a log entry in an error context. `undefined` when the schema
+   * does not know the name.
+   */
+  fieldsOf(
+    name: string,
+    fields: { [field: string]: FieldValue }
+  ): { [field: string]: FieldValue } | undefined;
   /** Hands over every record of the buffer and leaves it empty: `transport` packs them. */
   take(): PacketRecord[];
   /** Empties the buffer: consent was switched off. */
@@ -83,8 +92,6 @@ export type PerfApi = {
    * again. Nothing without a frame.
    */
   summary(): void;
-  /** Frames over seconds in the foreground, for `session.end`; `null` without a frame. */
-  fps(): number | null;
 };
 
 /**
@@ -95,7 +102,7 @@ export type ClockApi = {
   sample(time: SignedTime, nonce: string): void;
   /**
    * Asks the time endpoint once, after the first `flow:rest`, when no packet is on its way and no
-   * sample came yet.
+   * sample came yet; never without a `timeKey`, which no answer could be checked against.
    */
   ask(): void;
   /** The game time: `serverNow + (ticks - atTicks)` with a sample, else the device clock. */
@@ -120,9 +127,10 @@ export type TransportApi = {
   load(): void;
   /**
    * Turns the buffer into a packet and puts it into the queue. Over `packetBytes` it is cut until
-   * it fits, each cut counted: the trails of all but the newest error down to 10 records; ordinary
-   * records, oldest first; the remaining trails down to 10; stacks down to 500 characters. Session
-   * records and the errors themselves are never cut.
+   * it fits: the error contexts reduced to `flow` and `perf`, oldest error first; ordinary records,
+   * oldest first, each counted; the contexts removed, oldest first; stacks down to 500 characters,
+   * each counted. Session records and the errors themselves are never cut. The `from` block is read
+   * at the first pack of a start.
    */
   pack(): void;
   /** Sends the oldest queued packet when the network is open and nothing is on its way. */
@@ -147,16 +155,16 @@ export type EndStatus = "ok" | "exited" | "unhandled" | "crashed" | "abnormal";
  */
 export type SessionsApi = {
   /**
-   * Starts a session: a trail left open first gets its `session.end`; then a random id, the
+   * Starts a session: a note left open first gets its `session.end`; then a random id, the
    * player id from `identity`, `sample` from `control.sample` and `kept` from `keptAt`. A session
-   * left out records and sends nothing but still writes its trail. No session while consent is
+   * left out records and sends nothing but still writes its note. No session while consent is
    * off, the fuse is blown or `control.collect` is false.
    */
   begin(): void;
-  /** Ends the open session with `session.end` of this status, `fps` and `screen` from `perf`. */
+  /** Ends the open session with `session.end` of this status and the `screen`. */
   end(status: EndStatus): void;
   /**
-   * Forgets the open session without a record, a packet or a trail write: consent went off or the
+   * Forgets the open session without a record, a packet or a note write: consent went off or the
    * player's data is deleted.
    */
   discard(): void;
@@ -168,14 +176,12 @@ export type SessionsApi = {
    */
   announce(): void;
   /**
-   * Background → `session.background`, the trail is written and a flush asked; resume within
+   * Background → `session.background`, the note is written and a flush asked; resume within
    * `backgroundSeconds` → `session.resume`, after it the old session ends `exited` and a new one
    * starts.
    */
   changed: GameHooks["lifecycle:changed"];
-  /** Writes the trail when the last write is 10 s old. */
-  touch(): void;
-  /** An error was seen: the trail says so at once. */
+  /** An error was seen: the note says so at once. */
   markError(): void;
 };
 
@@ -190,15 +196,36 @@ export type ErrorName = "error.exception" | "error.rejection" | "error.flow" | "
 export type ErrorsApi = {
   /**
    * Records one error: keyed by type, message and first stack line; a new key past 10 is counted
-   * in `dropped`. Marks the trail and, once the network is open, asks for a flush.
+   * in `dropped`. The first occurrence of a key carries the error context (`flowEvent` gives an
+   * `error.flow` its `failed`, `rolledBackTo` and `retry`). Marks the note and, once the network
+   * is open, asks for a flush.
    */
-  record(name: ErrorName, error: unknown, handled: boolean): void;
+  record(
+    name: ErrorName,
+    error: unknown,
+    handled: boolean,
+    flowEvent?: Flow.Events["flow:error"]
+  ): void;
   /**
    * Adds the `error` and `unhandledrejection` listeners on the page when it has them.
    *
    * @returns The remover.
    */
   listen(): () => void;
+};
+
+/**
+ * The context module.
+ */
+export type ContextApi = {
+  /**
+   * Reads the game state at this moment and trims it: `flow`, `inputs`, `perf`, `screen`, `logs`,
+   * `player` and `session`, each from the engine's public API when its plugin is in the app. A
+   * reader that throws leaves its part out and names it in `missing`, uncounted. May throw only
+   * from the trim, which the caller catches through `guard.read`. `undefined` when `enabled` is off:
+   * nothing is read.
+   */
+  build(flowEvent?: Flow.Events["flow:error"]): ErrorContext | undefined;
 };
 
 /**

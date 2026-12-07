@@ -55,6 +55,7 @@ const issueKeys = [
   "phones",
   "players",
   "playersCapped",
+  "screen",
   "screens",
   "sessions",
   "status",
@@ -209,7 +210,12 @@ const cases: Case[] = [
       expect(keysOf(row ?? {})).toEqual(
         issueKeys.filter(key => !["estimated", "phones", "screens"].includes(key))
       );
-      expect(row).toMatchObject({ id: "1", players: 2, days: [{ day: "2026-12-04", count: 2 }] });
+      expect(row).toMatchObject({
+        id: "1",
+        players: 2,
+        screen: "board",
+        days: [{ day: "2026-12-04", count: 2 }]
+      });
     }
   },
   {
@@ -223,6 +229,7 @@ const cases: Case[] = [
         players: 2,
         playersCapped: false,
         estimated: false,
+        screen: "board",
         days: [{ day: "2026-12-04", count: 2 }],
         phones: [{ device: "SM-A266B", count: 2 }],
         screens: [{ screen: "board", count: 2 }]

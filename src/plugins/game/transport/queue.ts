@@ -1,35 +1,35 @@
 /**
  * @file game plugin — the queue of unsent packets under `moku.analytics.queue`: JSON text with the
- * day each was made, at most `queuePackets`, `queueDays` and `storageBytes`; the oldest goes first.
+ * day each was made and its bytes, at most `queuePackets`, `queueDays` and `storageBytes`; the oldest
+ * goes first. The bytes of a packet are counted once, when it is queued or read from an older
+ * install's queue that did not store them.
  */
-import { utf8 } from "../../../protocol";
+import { utf8Length } from "../../../protocol/context";
 import { daysBetween } from "../calendar";
 import { isObject, readKey, writeKey } from "../store";
 import type { QueuedPacket, Scope, TransportSettings } from "../types";
 
 /**
- * The bytes of a text in UTF-8.
- *
- * @param text - The text.
- * @returns Its length in bytes.
- */
-export function byteLength(text: string): number {
-  return utf8(text).length;
-}
-
-/**
  * Reads the stored queue; an unreadable value is an empty queue, an unreadable entry is left out.
+ * An entry without a valid byte count (an older install) is measured once here.
  *
  * @param scope - The module scope.
- * @returns The stored queue, oldest first.
+ * @returns The stored queue, oldest first, each entry with its bytes.
  */
 export function readQueue(scope: Scope): QueuedPacket[] {
   const stored = readKey(scope, "queue");
   if (!Array.isArray(stored)) return [];
-  return stored.filter(
-    (entry): entry is QueuedPacket =>
-      isObject(entry) && typeof entry.day === "string" && typeof entry.body === "string"
-  );
+  const queue: QueuedPacket[] = [];
+  for (const entry of stored) {
+    if (!isObject(entry) || typeof entry.day !== "string" || typeof entry.body !== "string") {
+      continue;
+    }
+    const stated = entry.bytes;
+    const isCounted = typeof stated === "number" && Number.isInteger(stated) && stated >= 0;
+    const bytes = isCounted ? stated : utf8Length(entry.body);
+    queue.push({ day: entry.day, body: entry.body, bytes });
+  }
+  return queue;
 }
 
 /**
@@ -44,7 +44,8 @@ export function writeQueue(scope: Scope, queue: readonly QueuedPacket[]): void {
 
 /**
  * Cuts a queue to the limits, oldest first: packets older than `queueDays`, then past
- * `queuePackets`, then past `storageBytes`.
+ * `queuePackets`, then past `storageBytes`. The bytes of an entry are its `bytes`, counted from the
+ * body only when it has none; the kept entries are the same objects.
  *
  * @param queue - The queue, oldest first.
  * @param transport - The transport limits.
@@ -70,10 +71,11 @@ export function trimQueue(
 
   // Too big: drop the oldest until the bytes fit the storage limit.
   let bytes = 0;
-  for (const entry of counted) bytes += byteLength(entry.body);
+  const sizes = counted.map(entry => entry.bytes ?? utf8Length(entry.body));
+  for (const size of sizes) bytes += size;
   let first = 0;
   while (bytes > transport.storageBytes && first < counted.length) {
-    bytes -= byteLength(counted[first]?.body ?? "");
+    bytes -= sizes[first] ?? 0;
     first += 1;
   }
 

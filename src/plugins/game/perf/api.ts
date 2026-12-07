@@ -83,7 +83,7 @@ export function createPerfApi(scope: Scope, records: RecordsApi): PerfApi {
     state.perf.perf.current = created;
   };
 
-  const fps: PerfApi["fps"] = () => {
+  const fps = (): number | null => {
     const { frames, seconds } = state.perf.perf;
     // oxlint-disable-next-line unicorn/no-null -- `fps` is null on the wire when no frame was drawn
     return seconds > 0 ? Math.round((frames / seconds) * 10) / 10 : null;
@@ -120,5 +120,5 @@ export function createPerfApi(scope: Scope, records: RecordsApi): PerfApi {
     return host.require(timePlugin).onFrame("render", frame);
   };
 
-  return { listen, screen, frame, summary, fps };
+  return { listen, screen, frame, summary };
 }

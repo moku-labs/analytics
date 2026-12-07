@@ -15,8 +15,36 @@ export const limits = Object.freeze({
   packetBytes: 48_000,
   /** Distinct errors in a session (§2). */
   errors: 10,
-  /** Records attached to an error, its `trail` (§5). */
-  trail: 50,
+  /**
+   * The error context: the game state sent with the first occurrence of an error. `bytes` to
+   * `uiDepth` are the phone's defaults, which a game may change (`Config.context`); `maxBytes` and
+   * `maxNodes` are the ceilings the phone clamps to and the server drops above; `exclude` is the
+   * most paths of `schema.context.exclude`; `flowBytes` bounds the `flow` part.
+   */
+  context: Object.freeze({
+    /** Bytes of the whole context, UTF-8 of its JSON. */
+    bytes: 24_000,
+    /** Values the trimming walk visits; past them the rest is cut. */
+    nodes: 4000,
+    /** Characters of a string; a longer one is cut to 199 and `…`. */
+    text: 200,
+    /** Levels of nesting; a deeper object or array is cut. */
+    depth: 10,
+    /** Journal entries of the `inputs` part. */
+    inputs: 10,
+    /** Log entries of the `logs` part. */
+    logs: 30,
+    /** Levels of the ui tree of the `screen` part. */
+    uiDepth: 4,
+    /** Paths of `schema.context.exclude`. */
+    exclude: 50,
+    /** Bytes of the `flow` part. */
+    flowBytes: 2000,
+    /** The most bytes a game's config may reach, and over which the server drops a context. */
+    maxBytes: 40_000,
+    /** The most nodes a game's config may reach, and over which the server drops a context. */
+    maxNodes: 10_000
+  }),
   /** Packets waiting on the phone (§8). */
   queuePackets: 20,
   /** Days a waiting packet is kept on the phone (§8). */

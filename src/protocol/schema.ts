@@ -3,6 +3,7 @@
  * for the privacy policy, and the empty schema.
  */
 import { cleanInput } from "./clean";
+import { neverSent } from "./context";
 import { families } from "./families";
 import { isRecord, listValues, safely } from "./read";
 import type { FamilyFields, FamilyKind, FieldRow, Schema, SchemaData, SchemaInput } from "./types";
@@ -211,6 +212,27 @@ const envelopeRows: readonly FieldRow[] = [
   { where: "record", field: "by", kind: "a name from the code", note: "the part that wrote it" }
 ];
 
+/** The kind of the error context, as the privacy list reads it. */
+const contextKind =
+  "the game state at the moment of the error, trimmed, without the excluded fields";
+
+/**
+ * The note of the error context: what it holds, what is never sent and the game's exclude paths.
+ *
+ * @param schema - The schema that holds the exclude paths.
+ * @returns The note.
+ */
+function contextNote(schema: Schema): string {
+  const paths = schema.context?.exclude.map(path => path.join(".")) ?? [];
+  return [
+    "the game graph and its last inputs, the player and session documents of the save, the screen",
+    "(no text), performance readings and the last log lines, which may hold what the player typed",
+    `into the game; never sent: a key containing ${neverSent.join(", ")} in any case,`,
+    "and any text containing the player id;",
+    `excluded by the game: ${paths.length > 0 ? paths.join(", ") : "nothing"}`
+  ].join(" ");
+}
+
 /**
  * The kind of a field as text, and a note for a person.
  *
@@ -222,7 +244,7 @@ function described(kind: FamilyKind, schema: Schema): [kind: string, note: strin
   if (kind === "number") return ["number", "a number the game measured or counted"];
   if (kind === "boolean") return ["true or false", "a yes or no the game set"];
   if (kind === "identifier") return ["a name from the code", "a name from the game's code"];
-  if (kind === "trail") return ["records", "the last records before the error, at most 50"];
+  if (kind === "context") return [contextKind, contextNote(schema)];
   const listed = "a value the schema lists, never text a person typed";
   if ("list" in kind) {
     const values = listValues(schema, kind.list).join(", ");

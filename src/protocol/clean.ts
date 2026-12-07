@@ -2,6 +2,7 @@
  * @file The schema input as `defineSchema` and `schemaFrom` take it: every entry checked, the ones
  * that cannot be used left out and described in a problem list. Internal to the protocol.
  */
+import { limits } from "./limits";
 import { isIdentifier, isRecord } from "./read";
 import type { FieldKind, SchemaInput } from "./types";
 
@@ -222,6 +223,61 @@ function cleanSupport(
   return undefined;
 }
 
+/** The parts of an error context an exclude path may start with. */
+const excludeRoots: ReadonlySet<unknown> = new Set(["player", "session", "flow", "inputs", "logs"]);
+
+/** The most keys of one exclude path. */
+const excludeKeys = 10;
+
+/**
+ * One exclude path: 1 to 10 keys of 1 to 64 characters, the first a part of the context.
+ *
+ * @param raw - The path.
+ * @param label - Where it is, for the problem lines.
+ * @param problems - The problem list.
+ * @returns The path, or `undefined` when it cannot be used.
+ */
+function cleanExcludePath(raw: unknown, label: string, problems: Problems): string[] | undefined {
+  const isPath = Array.isArray(raw) && raw.length > 0 && raw.length <= excludeKeys;
+  const path = isPath ? cleanPath(raw, label, problems) : undefined;
+  if (!isPath) problems.push(`${label}: not a list of 1 to ${excludeKeys} keys`);
+  if (path === undefined) return undefined;
+  if (excludeRoots.has(path[0])) return path;
+  problems.push(`${label}: does not start with player, session, flow, inputs or logs`);
+  return undefined;
+}
+
+/**
+ * The error context entry: `exclude`, at most `limits.context.exclude` paths; the paths past it
+ * and the bad ones are left out and listed.
+ *
+ * @param raw - The entry.
+ * @param label - Where it is, for the problem lines.
+ * @param problems - The problem list.
+ * @returns The entry, or `undefined` when nothing of it can be used.
+ */
+function cleanContext(
+  raw: unknown,
+  label: string,
+  problems: Problems
+): { exclude: string[][] } | undefined {
+  const exclude = isRecord(raw) ? raw.exclude : undefined;
+  if (!Array.isArray(exclude)) {
+    problems.push(`${label}: not { exclude: [[...keys]] }`);
+    return undefined;
+  }
+  const most = limits.context.exclude;
+  if (exclude.length > most) {
+    problems.push(`${label}.exclude: ${exclude.length} paths; the first ${most} are used`);
+  }
+  const paths: string[][] = [];
+  for (const [index, path] of exclude.slice(0, most).entries()) {
+    const cleaned = cleanExcludePath(path, `${label}.exclude[${index}]`, problems);
+    if (cleaned !== undefined) paths.push(cleaned);
+  }
+  return paths.length > 0 ? { exclude: paths } : undefined;
+}
+
 const cleaners: { [K in Exclude<keyof SchemaInput, "version">]-?: Cleaner<SchemaInput[K]> } = {
   game: cleanGame,
   progress: table(cleanTrack),
@@ -232,7 +288,8 @@ const cleaners: { [K in Exclude<keyof SchemaInput, "version">]-?: Cleaner<Schema
   consent: cleanPath,
   support: cleanSupport,
   log: table(cleanFields),
-  events: table(cleanFields)
+  events: table(cleanFields),
+  context: cleanContext
 };
 
 /**

@@ -58,8 +58,10 @@ export function createClockApi(scope: Scope, guard: GuardApi): ClockApi {
     void check(time, nonce);
   };
 
-  // One time request a start, only on an open network, with no packet on the wire and no sample.
+  // One time request a start, only with a time key to check the answer, on an open network, with
+  // no packet on the wire and no sample.
   const cannotAsk = () =>
+    config.timeKey === "" ||
     !state.transport.network.open ||
     state.clock.timeAsked ||
     state.transport.sending ||

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PacketRecord } from "../../../../protocol";
 import { checkPacket, defaultSwitches, sign } from "../../../../protocol";
+import { createKit } from "../../kit";
 import { trimQueue } from "../../transport/queue";
 import type { State } from "../../types";
 import {
@@ -63,8 +64,30 @@ const ordinary = (t: number): PacketRecord => ({
   a: { offer: "starter", where: "other" }
 });
 
+/** The `flow` part of the contexts of the cut-order scenario: about 900 bytes. */
+const flowPart = {
+  path: "board/merge",
+  mode: "live",
+  stack: Array.from({ length: 5 }, (_, index) => ({
+    flow: "board",
+    node: `n${index}`.padEnd(150, "n")
+  })),
+  waiting: {}
+};
+
+/** The `perf` part of the contexts of the cut-order scenario. */
+const perfPart = { slowShare: 0.04, ramGb: 4 };
+
+/** A full context: `flow`, `perf` and a player document of about 3000 bytes. */
+const fullContext = { flow: flowPart, perf: perfPart, player: { album: "a".repeat(3000) } };
+
+/** What reducing a full context saves, in bytes. */
+const reduceSaves =
+  JSON.stringify(fullContext).length -
+  JSON.stringify({ flow: flowPart, perf: perfPart, cut: ["reduced"] }).length;
+
 /**
- * One error record with a 50-record trail and a 2000-character stack.
+ * One error record with a full context and a 2000-character stack.
  *
  * @param t - Its time.
  * @returns The record.
@@ -79,7 +102,7 @@ const error = (t: number): PacketRecord => ({
     message: `failure ${t}`,
     stack: "s".repeat(2000),
     handled: true,
-    trail: Array.from({ length: 50 }, (_, index) => ordinary(index))
+    context: structuredClone(fullContext)
   }
 });
 
@@ -103,7 +126,7 @@ const seed = (state: State) => {
  * Packs the seeded buffer under a byte limit and reads what the packet kept.
  *
  * @param packetBytes - The packet size limit.
- * @returns The body, the drop count, the kept times, the trail and stack sizes.
+ * @returns The body, the drop count, the kept times, what each context became and the stack sizes.
  */
 const cut = (packetBytes: number) => {
   const parts = started(fakeSeams(), { transport: { dev: "send", packetBytes } });
@@ -116,7 +139,7 @@ const cut = (packetBytes: number) => {
     body,
     dropped: parts.state.core.dropped,
     ordinary: records.filter(record => record.name === "offer.shown").map(record => record.t),
-    trails: errors.map(record => (record.a.trail as PacketRecord[]).length),
+    contexts: errors.map(record => (record.a.context as { cut?: string[] }).cut?.[0] ?? "full"),
     stacks: errors.map(record => String(record.a.stack).length),
     kept: records.filter(record => record.name !== "offer.shown").length
   };
@@ -157,33 +180,42 @@ describe("transport", () => {
     expect(kit.transport.queued()).toBe(0);
   });
 
-  // Bug: an oversized packet loses its errors or session records, or cuts in the wrong order.
+  // Bug: an oversized packet loses its errors or session records, cuts in the wrong order, counts
+  // a context cut as a lost record, or is dropped because of a context.
   it("transport: the pack cut order", () => {
     const base = cut(48_000);
-    expect(base.trails).toEqual([50, 50, 50]);
+    expect(base.contexts).toEqual(["full", "full", "full"]);
+    const ordinaryBytes = base.ordinary.length * (JSON.stringify(ordinary(100)).length + 1);
 
-    const oldTrails = cut(base.body.length - 50);
-    expect(oldTrails.trails).toEqual([10, 10, 50]);
-    expect(oldTrails.ordinary).toHaveLength(150);
+    const oldest = cut(base.body.length - 50);
+    expect(oldest.contexts).toEqual(["reduced", "full", "full"]);
+    expect(oldest.ordinary).toHaveLength(150);
+    expect(oldest.dropped).toBe(base.dropped);
 
-    const ordinaryToo = cut(base.body.length - 11_000);
-    expect(ordinaryToo.trails).toEqual([10, 10, 50]);
+    const ordinaryToo = cut(base.body.length - 3 * reduceSaves - 2000);
+    expect(ordinaryToo.contexts).toEqual(["reduced", "reduced", "reduced"]);
     expect(ordinaryToo.ordinary.length).toBeGreaterThan(0);
     expect(ordinaryToo.ordinary.length).toBeLessThan(150);
     expect(ordinaryToo.ordinary).toEqual(base.ordinary.slice(-ordinaryToo.ordinary.length));
+    expect(ordinaryToo.dropped - base.dropped).toBe(150 - ordinaryToo.ordinary.length);
 
-    const stacks = cut(8000);
-    expect(stacks.ordinary).toEqual([]);
-    expect(stacks.trails).toEqual([10, 10, 10]);
+    const removed = cut(base.body.length - 3 * reduceSaves - ordinaryBytes - 100);
+    expect(removed.ordinary).toEqual([]);
+    expect(removed.contexts).toEqual(["removed", "reduced", "reduced"]);
+    expect(removed.stacks).toEqual([2000, 2000, 2000]);
+    expect(removed.dropped - base.dropped).toBe(150);
+
+    const stacks = cut(5000);
+    expect(stacks.contexts).toEqual(["removed", "removed", "removed"]);
     expect(stacks.stacks).toEqual([500, 500, 500]);
+    expect(stacks.dropped - base.dropped).toBe(153);
 
-    for (const result of [oldTrails, ordinaryToo, stacks]) {
+    for (const result of [oldest, ordinaryToo, removed, stacks]) {
       expect(result.kept).toBe(4);
-      expect(result.dropped).toBeGreaterThan(0);
       expect(isOk(result.body)).toBe("ok");
     }
-    expect(oldTrails.body.length).toBeLessThanOrEqual(base.body.length - 50);
-    expect(stacks.body.length).toBeLessThanOrEqual(8000);
+    expect(oldest.body.length).toBeLessThanOrEqual(base.body.length - 50);
+    expect(stacks.body.length).toBeLessThanOrEqual(5000);
   });
 
   // Bug: a server that keeps failing is hammered at every start.
@@ -335,6 +367,80 @@ describe("transport", () => {
 
     const big = [packet("2026-12-05", 120_000), packet("2026-12-05", 90_000)];
     expect(trimQueue(big, limits, "2026-12-05").queue).toEqual([big[1]]);
+  });
+
+  // Bug: a stored byte count that is not a whole number of bytes (damaged storage) is trusted, so
+  // the queue's size is wrong for good.
+  it("a stored byte count that is negative, fractional or text is measured again", () => {
+    const fake = fakeSeams();
+    const body = JSON.stringify({ packet: "p-1" });
+    fake.stored.set(
+      "queue",
+      JSON.stringify([
+        { day: "2026-12-05", body, bytes: -5 },
+        { day: "2026-12-05", body, bytes: 1.5 },
+        { day: "2026-12-05", body, bytes: "9" },
+        { day: "2026-12-05", body, bytes: 7 }
+      ])
+    );
+    const loaded = setup(fake);
+    loaded.kit.transport.load();
+    expect(loaded.state.transport.queue.map(entry => entry.bytes)).toEqual([
+      body.length,
+      body.length,
+      body.length,
+      7
+    ]);
+  });
+
+  // Bug: an upgrade loses the queue an older install stored without byte counts, or measures the
+  // bodies again at every trim; or the byte count is not the bytes (Cyrillic is 2 bytes a letter).
+  it("a stored queue without lengths is read with its bytes, trimmed by them, and kept as is", () => {
+    const fake = fakeSeams();
+    const cyrillic = JSON.stringify({ packet: "p-1", note: "ж".repeat(60_000) });
+    const ascii = JSON.stringify({ packet: "p-2", note: "x".repeat(90_000) });
+    fake.stored.set(
+      "queue",
+      JSON.stringify([
+        { day: "2026-12-05", body: cyrillic },
+        { day: "2026-12-05", body: ascii }
+      ])
+    );
+    const loaded = setup(fake);
+    loaded.kit.transport.load();
+    // 120 000 bytes of Cyrillic and 90 000 of ASCII are over 200 000: the older one goes.
+    expect(loaded.state.transport.queue).toEqual([
+      { day: "2026-12-05", body: ascii, bytes: ascii.length }
+    ]);
+
+    const counted = [
+      { day: "2026-12-05", body: "{}", bytes: 150_000 },
+      packet("2026-12-05", 60_000)
+    ];
+    const kept = trimQueue(counted, loaded.scope.transport, "2026-12-05").queue;
+    expect(kept).toEqual([counted[1]]);
+    expect(kept[0]).toBe(counted[1]);
+  });
+
+  // Bug: the from block (and the device behind it) is rebuilt for every packet.
+  it("the device is read once a start, however many packets are made", () => {
+    const fake = fakeSeams();
+    const device = vi.spyOn(fake.seams, "device");
+    const parts = started(fake);
+    parts.kit.records.track(offerShown);
+    parts.kit.transport.pack();
+    const second = createKit(parts.scope);
+    second.records.track(offerShown);
+    second.transport.pack();
+    expect(parts.state.transport.queue).toHaveLength(2);
+    expect(device).toHaveBeenCalledTimes(1);
+    const froms = parts.state.transport.queue.map(entry => JSON.parse(entry.body).from);
+    expect(froms[1]).toEqual(froms[0]);
+
+    second.transport.load();
+    second.records.track(offerShown);
+    second.transport.pack();
+    expect(device).toHaveBeenCalledTimes(2);
   });
 
   // Bug: a dev build sends its test sessions to the real console.

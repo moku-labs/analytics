@@ -8,6 +8,7 @@ import type { Flow, Lifecycle, Model } from "@moku-labs/game";
 import type {
   Control,
   FieldKind,
+  PacketFrom,
   PacketRecord,
   Platform,
   Schema,
@@ -41,6 +42,34 @@ export type TransportSettings = {
   requestMs: number;
   /** `"auto"`: log instead of sending in a dev build or the editor; `"log"`; `"send"`. */
   dev: "auto" | "log" | "send";
+};
+
+/**
+ * The bounds of the error context, every member filled in: what `settings` makes of
+ * `Config.context`. `inputs`, `logs` or `uiDepth` at 0 leaves that part out.
+ *
+ * @example
+ * const context: ContextSettings = {
+ *   enabled: true, bytes: 24_000, nodes: 4000, text: 200, depth: 10, inputs: 10, logs: 30, uiDepth: 4
+ * };
+ */
+export type ContextSettings = {
+  /** `false`: an error is sent with no context and nothing is read from the engine. */
+  enabled: boolean;
+  /** Bytes of the whole context, at most `limits.context.maxBytes`. */
+  bytes: number;
+  /** Values the walk visits, at most `limits.context.maxNodes`. */
+  nodes: number;
+  /** Characters of a string or a key. */
+  text: number;
+  /** Levels of nesting below the context. */
+  depth: number;
+  /** Journal entries of the `inputs` part. */
+  inputs: number;
+  /** Log entries of the `logs` part. */
+  logs: number;
+  /** Levels of the ui tree of the `screen` part. */
+  uiDepth: number;
 };
 
 /**
@@ -134,16 +163,25 @@ export type Config = {
   sessions: { backgroundSeconds: number };
   /** The outside world; a member left out keeps its default. */
   seams: Partial<Seams>;
+  /**
+   * The error context: each member defaults to `limits.context`, `enabled` to `true`; a value that
+   * is not a finite number of 0 or more keeps its default; `bytes` and `nodes` are clamped to
+   * `limits.context.maxBytes` and `maxNodes`.
+   */
+  context?: Partial<ContextSettings>;
 };
 
 /**
- * The config with every transport member and every seam filled in: what `settings(config)` gives.
+ * The config with every transport member, every seam and every context bound filled in: what
+ * `settings(config)` gives.
  */
 export type Settings = {
   /** Every transport member, clamped to the protocol limits. */
   transport: TransportSettings;
   /** Every seam. */
   seams: Seams;
+  /** Every context bound, clamped to the protocol ceilings. */
+  context: ContextSettings;
 };
 
 /**
@@ -166,7 +204,7 @@ export type SessionState = {
   player: string;
   /** `seams.ticks()` at the start; record `t` counts from here. */
   startedTicks: number;
-  /** `seams.now()` at the start, for the trail. */
+  /** `seams.now()` at the start: the `t` of the context's log entries counts from here. */
   startedAt: number;
   /** `control.sample` at the start. */
   sample: number;
@@ -207,16 +245,18 @@ export type PerfState = {
 };
 
 /**
- * One unsent packet: the exact body text and the day it was made.
+ * One unsent packet: the exact body text, the day it was made and its bytes.
  *
  * @example
- * const queued: QueuedPacket = { day: "2026-12-05", body: '{"packet":"p-1"}' };
+ * const queued: QueuedPacket = { day: "2026-12-05", body: '{"packet":"p-1"}', bytes: 16 };
  */
 export type QueuedPacket = {
   /** The day the packet was made, `YYYY-MM-DD`. */
   day: string;
   /** The packet as the JSON text that is signed and sent. */
   body: string;
+  /** The UTF-8 bytes of `body`, counted once; absent in a queue an older install stored. */
+  bytes?: number;
 };
 
 /**
@@ -330,32 +370,32 @@ export type RecordsSlice = {
 };
 
 /**
- * The slice of `sessions/`: the open session, the moment of the background and of the last trail
- * write.
+ * The slice of `sessions/`: the open session and the moment of the background.
  *
  * @example
- * const sessions: SessionsSlice = { session: undefined, backgroundAt: undefined, trailAt: 0 };
+ * const sessions: SessionsSlice = { session: undefined, backgroundAt: undefined };
  */
 export type SessionsSlice = {
   /** The open session, if any. */
   session: SessionState | undefined;
   /** `seams.ticks()` when the app went to the background. */
   backgroundAt: number | undefined;
-  /** `seams.ticks()` of the last trail write. */
-  trailAt: number;
 };
 
 /**
- * The slice of `errors/`: the distinct errors of the session and the type of the last one.
+ * The slice of `errors/`: the distinct errors of the session, the type of the last one and whether
+ * the context is off for the rest of the session.
  *
  * @example
- * const errors: ErrorsSlice = { errors: new Map([["TypeError|x|at a", 2]]), lastError: "TypeError" };
+ * const errors: ErrorsSlice = { errors: new Map([["TypeError|x|at a", 2]]), lastError: "TypeError", contextOff: false };
  */
 export type ErrorsSlice = {
   /** Distinct error keys this session and how often each came, at most 10 keys. */
   errors: Map<string, number>;
   /** The type of the last error, for the support link. */
   lastError: string;
+  /** The context build threw once this session: errors are sent without a context. */
+  contextOff: boolean;
 };
 
 /**
@@ -379,12 +419,15 @@ export type PerfSlice = {
  *   queue: [],
  *   network: { open: false, held: false, quietUntil: 0, pause: { length: 0, left: 0 }, last: { day: "", sent: 0 } },
  *   sending: false,
- *   reported: 0
+ *   reported: 0,
+ *   from: undefined
  * };
  */
 export type TransportSlice = {
   /** The server's last word, remembered across starts. */
   control: Control;
+  /** The `from` block of the packets, read at the first pack of a start. */
+  from: PacketFrom | undefined;
   /** Unsent packets, oldest first, as stored under `queue`. */
   queue: QueuedPacket[];
   /** The network side of the transport. */
@@ -961,6 +1004,8 @@ export type Scope = {
   readonly seams: Seams;
   /** Every transport member, clamped by `settings`. */
   readonly transport: TransportSettings;
+  /** Every context bound, clamped by `settings`. */
+  readonly context: ContextSettings;
   /** `ctx.log`; `undefined` in `onStop`. */
   readonly log: LogApi | undefined;
   /** The plugin context, for `require`, `has` and `env`; `undefined` in `onStop`. */

@@ -20,13 +20,27 @@ export type Watcher = {
    * `economy.spend` with `sum` the absolute difference, `balance` the new value and `where` from
    * `schema.where["node/outcome"]`, else `"other"`. A progress track with `path` gives
    * `progress.complete` when the value there changes to one of its steps. The player save is read
-   * here unless the caller already holds it.
+   * here unless the caller already holds it. An edge that changed nothing in the save
+   * (`event.patches.doc` empty) returns at once.
    */
   edge(event: Parameters<GameHooks["flow:edge"]>[0], player?: unknown): void;
 };
 
 /** One watched save path. */
 type Watched = { key: string; path: readonly string[] };
+
+/**
+ * Whether an edge changed nothing in the save: its document patches are an empty list.
+ *
+ * @param event - The edge.
+ * @returns Whether the save is as it was.
+ * @example
+ * if (isSaveUnchanged(event)) return; // nothing to compare
+ */
+export function isSaveUnchanged(event: Parameters<GameHooks["flow:edge"]>[0]): boolean {
+  const doc: unknown = event.patches?.doc;
+  return Array.isArray(doc) && doc.length === 0;
+}
 
 /**
  * Builds the watcher.
@@ -38,14 +52,18 @@ type Watched = { key: string; path: readonly string[] };
  */
 export function createWatcher(scope: Scope, kit: Kit, readPlayer: PlayerReader): Watcher {
   const { state, config } = scope;
-  const currencies = Object.entries(config.schema.economy ?? {});
+  // The watch keys are built once here, not at every edge.
+  const currencies = Object.entries(config.schema.economy ?? {}).map(([currency, path]) => ({
+    currency,
+    path,
+    key: `economy:${currency}`
+  }));
   const tracks = Object.entries(config.schema.progress ?? {}).flatMap(([track, entry]) =>
-    entry.path === undefined ? [] : [{ track, steps: entry.steps, path: entry.path }]
+    entry.path === undefined
+      ? []
+      : [{ track, steps: entry.steps, path: entry.path, key: `progress:${track}` }]
   );
-  const watchedPaths: Watched[] = [
-    ...currencies.map(([currency, path]) => ({ key: `economy:${currency}`, path })),
-    ...tracks.map(({ track, path }) => ({ key: `progress:${track}`, path }))
-  ];
+  const watchedPaths: readonly Watched[] = [...currencies, ...tracks];
 
   /**
    * The value at a path now and the one seen before; the new one becomes the baseline.
@@ -71,8 +89,8 @@ export function createWatcher(scope: Scope, kit: Kit, readPlayer: PlayerReader):
   };
 
   const economy = (player: unknown, where: string) => {
-    for (const [currency, path] of currencies) {
-      const { before, after } = step(player, `economy:${currency}`, path);
+    for (const { currency, path, key } of currencies) {
+      const { before, after } = step(player, key, path);
       const isChange = typeof before === "number" && typeof after === "number" && before !== after;
       if (!isChange) continue;
       const name = after > before ? "economy.earn" : "economy.spend";
@@ -82,23 +100,26 @@ export function createWatcher(scope: Scope, kit: Kit, readPlayer: PlayerReader):
   };
 
   const progress = (player: unknown) => {
-    for (const { track, steps, path } of tracks) {
-      const { before, after } = step(player, `progress:${track}`, path);
+    for (const { track, steps, path, key } of tracks) {
+      const { before, after } = step(player, key, path);
       if (after === before || typeof after !== "string" || !steps.includes(after)) continue;
       kit.records.add("progress.complete", "info", "progress", { track, step: after });
     }
   };
 
-  const edge: Watcher["edge"] = (event, player = readPlayer()) => {
+  const edge: Watcher["edge"] = (event, player) => {
+    if (isSaveUnchanged(event)) return;
+    const save = player ?? readPlayer();
+
     // Collecting is off: the values only become the baseline.
     if (!state.core.on) {
-      takeBaseline(player);
+      takeBaseline(save);
       return;
     }
 
     // Compare the values with the ones seen before, and record what changed.
-    economy(player, config.schema.where?.[`${event.node}/${event.outcome}`] ?? "other");
-    progress(player);
+    economy(save, config.schema.where?.[`${event.node}/${event.outcome}`] ?? "other");
+    progress(save);
   };
 
   return { sync, edge };
