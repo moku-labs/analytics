@@ -1277,7 +1277,7 @@ export type PlayerFacts = {
   version: string;
   /** Platform. */
   platform: string;
-  /** `from.region`. */
+  /** The country of the request's IP address (`cf.country`), or `""`; never `from.region`. */
   country: string;
   /** `session.sample`. */
   sample: number;

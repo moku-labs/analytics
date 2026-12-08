@@ -111,6 +111,9 @@ deploy triggers. The config, the API, source maps, receipts and the forget endpo
 - A purchase proof is sent to the server and then forgotten: it is not stored and not logged.
 - The Google receipt check reads its service account from the secret `ANALYTICS_GOOGLE_SERVICE_ACCOUNT`.
   Nothing of the secret or of a token is logged or stored.
+- The country of a player is taken by the server from Cloudflare, by the request's IP address (with
+  a VPN it is the VPN's country). The phone's language region (`from.region`) is not stored as
+  country; the phone language stays in `packets.locale`. The address itself is not stored.
 - The player's analytics switch lives in the game's save. `forget()` is the "Delete my data" button.
 
 ## License

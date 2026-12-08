@@ -142,7 +142,7 @@ function factsOf(clean: Clean, passed: Passed): PlayerFacts {
     month: passed.day.slice(0, 7),
     version: from.version,
     platform: from.platform,
-    country: from.region,
+    country: passed.country,
     sample: session.sample,
     crashed: clean.flags.crashed,
     paid: clean.flags.paid

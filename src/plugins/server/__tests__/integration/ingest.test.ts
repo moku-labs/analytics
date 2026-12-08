@@ -27,6 +27,16 @@ async function dayWithPacket(): Promise<Bench> {
   return test;
 }
 
+/** The country of the one packet sent, as stored in packets, players and player_days. */
+async function storedCountries(test: Bench): Promise<string[]> {
+  const stored = [
+    ...(await rows(test.game, "SELECT country FROM packets")),
+    ...(await rows(test.game, "SELECT country FROM players")),
+    ...(await rows(test.game, "SELECT country FROM player_days"))
+  ];
+  return stored.map(row => (row as { country: string }).country);
+}
+
 // Every case but the last starts on a day that already has a packet (`dayWithPacket`).
 describe("ingest rows", () => {
   it("a new player's first packet writes 4", async () => {
@@ -133,21 +143,31 @@ describe("ingest", () => {
     ]);
   });
 
-  it("country is from.region and a request with cf.country set stores no other value", async () => {
+  it("country is the request's cf.country, not the phone's from.region, in packets, players and player_days", async () => {
     const test = await bench();
     at("2026-12-05T10:00:00Z");
-    const request = { cf: { country: "DE" }, headers: { "cf-ipcountry": "DE" } };
-    await send(test, packet("p-a-1", playerA), request);
-    const noRegion = packet("p-b-1", playerB);
-    noRegion.from.region = "";
-    await send(test, noRegion, request);
-    const stored = [
-      ...(await rows(test.game, "SELECT country FROM packets ORDER BY id")),
-      ...(await rows(test.game, "SELECT country FROM players ORDER BY first_day, player")),
-      ...(await rows(test.game, "SELECT country FROM player_days ORDER BY player"))
-    ];
-    const countries = stored.map(row => (row as { country: string }).country).toSorted();
-    expect(countries).toEqual(["", "", "", "UA", "UA", "UA"]);
+    const spain = packet("p-a-1", playerA);
+    spain.from.region = "GB";
+    await send(test, spain, { cf: { country: "ES" }, headers: { "cf-ipcountry": "DE" } });
+    expect(await storedCountries(test)).toEqual(["ES", "ES", "ES"]);
+    const [kept] = await rows<{ locale: string }>(test.game, "SELECT locale FROM packets");
+    expect(kept?.locale).toBe("ru");
+  });
+
+  it.each([
+    ["Cloudflare's unknown XX", { country: "XX" }],
+    ["Tor T1", { country: "T1" }],
+    ["lowercase letters", { country: "es" }],
+    ["three letters", { country: "ESP" }],
+    ["a number", { country: 42 }],
+    ["a cf without country", { colo: "WAW" }],
+    ["no cf at all", undefined]
+  ])("country is empty for %s and never falls back to from.region", async (_name, cf) => {
+    const test = await bench();
+    at("2026-12-05T10:00:00Z");
+    const answer = await send(test, packet("p-a-1", playerA), cf ? { cf } : {});
+    expect(answer.body.status).toBe("accepted");
+    expect(await storedCountries(test)).toEqual(["", "", ""]);
   });
 
   it("packets.steps holds the packet's steps and costs no extra row", async () => {

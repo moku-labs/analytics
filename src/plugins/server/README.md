@@ -52,6 +52,17 @@ A project row is cached in the isolate for 60 s, and so is a configured project 
 project the CLI creates is seen by a running isolate at most 60 seconds later. A D1 failure is not
 remembered.
 
+## Country
+
+`country` (in `packets`, `players`, `player_days` and, through them, `metrics_detail`) is the
+country Cloudflare gives for the request's IP address, read at ingest from `request.cf.country`;
+with a VPN it is the VPN's country. Only two capital letters count; Cloudflare's `XX` (unknown),
+Tor's `T1`, a malformed value and a request with no `cf` (a non-Cloudflare runtime, a test) give
+`""`. It never falls back to the packet's `from.region`, which is the region of the phone's
+language setting and is not stored as country; the phone language stays in `packets.locale`. Rows
+stored before this rule keep the language region. The address itself is not stored; it is also
+the key of the rate limit.
+
 ## API
 
 `app.analytics` in the console's worker app, `ctx.require(analyticsPlugin)` inside an endpoint:

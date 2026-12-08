@@ -23,7 +23,7 @@ import type {
  * A request that passed every layer: its body, its project and today's step.
  *
  * @example
- * const passed: Passed = { found, bytes, now: 1796472000000, day: "2026-12-05", step: "full" };
+ * const passed: Passed = { found, bytes, now: 1796472000000, day: "2026-12-05", step: "full", country: "ES" };
  */
 export type Passed = {
   /** The cached project row and its schemas. */
@@ -36,10 +36,32 @@ export type Passed = {
   day: string;
   /** Today's step, never `closed`. */
   step: BudgetStep;
+  /**
+   * The country Cloudflare gives for the request's IP address (with a VPN, the VPN's country):
+   * two capital letters, or `""` when unknown (`XX`, Tor `T1`, malformed, no `cf`). Never the
+   * phone's `from.region`.
+   */
+  country: string;
 };
 
 /** Today's budget picture of a project. */
 type Today = { day: string; used: number; step: BudgetStep };
+
+/**
+ * The country of the request's IP address, from `request.cf.country`. Only two capital letters
+ * count: Tor's `T1` fails that already, Cloudflare's `XX` (unknown) is refused by name, and
+ * anything else is unknown too.
+ *
+ * @param request - The request.
+ * @returns Two capital letters, or `""`.
+ * @example
+ * countryOf(new Request("https://example.test")); // ""
+ */
+export function countryOf(request: Request): string {
+  const country = (request as { cf?: { country?: unknown } }).cf?.country;
+  if (typeof country !== "string" || !/^[A-Z]{2}$/.test(country) || country === "XX") return "";
+  return country;
+}
 
 /**
  * A refusal with an error code.
@@ -145,5 +167,5 @@ export async function passLayers(
   }
   const today = await todayOf(ctx, projects, env, found.row, now);
   if (today.step === "closed") return tooMany(found.row, "closed", now);
-  return { found, bytes, now, day: today.day, step: today.step };
+  return { found, bytes, now, day: today.day, step: today.step, country: countryOf(request) };
 }

@@ -31,7 +31,8 @@ export type PacketInput = {
 
 /**
  * The insert of the packet row. `install_week` is the player's first week when the player is
- * known, else this week; `country` is `from.region`.
+ * known, else this week; `country` is the one
+ * Cloudflare gives for the request's IP address (`facts.country`), not the phone's `from.region`.
  *
  * @param database - The game database.
  * @param input - The packet.
@@ -56,7 +57,7 @@ function packetStatement(database: D1Database, input: PacketInput): D1PreparedSt
       from.device,
       from.ramGb,
       from.locale,
-      from.region,
+      facts.country,
       facts.player,
       facts.player,
       facts.week,
