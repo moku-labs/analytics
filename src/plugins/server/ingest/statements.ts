@@ -16,9 +16,6 @@ type Clean = Extract<CheckResult, { verdict: "ok" }>;
 
 /**
  * What the batch of one accepted packet needs besides the database.
- *
- * @example
- * const input: PacketInput = { clean, facts, pending: undefined };
  */
 export type PacketInput = {
   /** The `ok` verdict: the clean packet, its cells, errors, steps and flags. */
@@ -31,7 +28,8 @@ export type PacketInput = {
 
 /**
  * The insert of the packet row. `install_week` is the player's first week when the player is
- * known, else this week; `country` is `from.region`.
+ * known, else this week; `country` is the one Cloudflare gives for the request's IP address
+ * (`facts.country`), not the phone's `from.region`.
  *
  * @param database - The game database.
  * @param input - The packet.
@@ -56,7 +54,7 @@ function packetStatement(database: D1Database, input: PacketInput): D1PreparedSt
       from.device,
       from.ramGb,
       from.locale,
-      from.region,
+      facts.country,
       facts.player,
       facts.player,
       facts.week,
@@ -79,8 +77,6 @@ function packetStatement(database: D1Database, input: PacketInput): D1PreparedSt
  * @param database - The game database.
  * @param input - The packet, its facts and the pending counters.
  * @returns The statements.
- * @example
- * const results = await database.batch(packetStatements(database, { clean, facts, pending }));
  */
 export function packetStatements(database: D1Database, input: PacketInput): D1PreparedStatement[] {
   const { facts, pending } = input;
@@ -116,9 +112,6 @@ export const quarantineBodyChars = 4000;
 
 /**
  * What one quarantine row holds besides the body.
- *
- * @example
- * const row: QuarantineInput = { day: "2026-12-05", receivedAt: 1796472000000, reason: "unknown-name", detail: "shop.opened", schema: "1-0-0", version: "1.0.3", build: 31, platform: "android", text, size: 3100 };
  */
 export type QuarantineInput = {
   /** Server UTC day. */
@@ -149,8 +142,6 @@ export type QuarantineInput = {
  * @param database - The game database.
  * @param row - The row.
  * @returns The statement.
- * @example
- * await database.batch([quarantineStatement(database, row)]);
  */
 export function quarantineStatement(
   database: D1Database,

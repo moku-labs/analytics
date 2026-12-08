@@ -23,9 +23,6 @@ import { packetStatements, quarantineStatement } from "./statements";
 
 /**
  * The modules ingest works with.
- *
- * @example
- * const modules: IngestModules = { projects, time };
  */
 export type IngestModules = {
   /** The project rows and the databases. */
@@ -101,8 +98,11 @@ export async function quarantine(
   result: Quarantined,
   envelope: Packet | undefined
 ): Promise<Response> {
+  // Gather the project and the stored envelope fields.
   const { found, now, day, bytes, step } = passed;
   const project = found.row.project;
+
+  // Under the isolate's cap: write one capped row; over it: only count it as pending.
   if (takeQuarantineRow(ctx.state, project, day, found.row.limits.quarantineRows)) {
     const database = modules.projects.db(project);
     const row = quarantineStatement(database.prepare(env), {
@@ -121,6 +121,8 @@ export async function quarantine(
   } else {
     addPending(ctx.state, project, day, "packets.quarantined");
   }
+
+  // Answer quarantined.
   return answered(modules, passed, "quarantined", step, envelope?.packet ?? "");
 }
 
@@ -142,7 +144,7 @@ function factsOf(clean: Clean, passed: Passed): PlayerFacts {
     month: passed.day.slice(0, 7),
     version: from.version,
     platform: from.platform,
-    country: from.region,
+    country: passed.country,
     sample: session.sample,
     crashed: clean.flags.crashed,
     paid: clean.flags.paid

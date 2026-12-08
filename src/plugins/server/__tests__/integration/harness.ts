@@ -403,7 +403,8 @@ export type SendOptions = {
   sig?: string;
   path?: string;
   headers?: Record<string, string>;
-  cf?: Record<string, string>;
+  /** The `request.cf` Cloudflare sets; `country` is where ingest takes the country from. */
+  cf?: Record<string, unknown>;
 };
 
 /** An ingest request for a packet or a raw body. */
