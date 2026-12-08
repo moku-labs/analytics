@@ -21,9 +21,6 @@ import type {
 
 /**
  * A request that passed every layer: its body, its project and today's step.
- *
- * @example
- * const passed: Passed = { found, bytes, now: 1796472000000, day: "2026-12-05", step: "full", country: "ES" };
  */
 export type Passed = {
   /** The cached project row and its schemas. */
@@ -47,6 +44,21 @@ export type Passed = {
 /** Today's budget picture of a project. */
 type Today = { day: string; used: number; step: BudgetStep };
 
+// Cloudflare's code for an unknown country.
+const unknownCountry = "XX";
+
+/**
+ * Whether a value is a known country code: two capital letters, not Cloudflare's unknown.
+ *
+ * @param value - The value to test.
+ * @returns `true` for a known country code.
+ * @example
+ * isCountryCode("ES"); // true
+ */
+function isCountryCode(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Z]{2}$/.test(value) && value !== unknownCountry;
+}
+
 /**
  * The country of the request's IP address, from `request.cf.country`. Only two capital letters
  * count: Tor's `T1` fails that already, Cloudflare's `XX` (unknown) is refused by name, and
@@ -59,8 +71,7 @@ type Today = { day: string; used: number; step: BudgetStep };
  */
 export function countryOf(request: Request): string {
   const country = (request as { cf?: { country?: unknown } }).cf?.country;
-  if (typeof country !== "string" || !/^[A-Z]{2}$/.test(country) || country === "XX") return "";
-  return country;
+  return isCountryCode(country) ? country : "";
 }
 
 /**
@@ -107,8 +118,11 @@ async function todayOf(
   row: ProjectRow,
   now: number
 ): Promise<Today> {
+  // The isolate already knows today.
   const known = ctx.state.budget.get(row.project);
   if (known?.day === dayOf(now)) return known;
+
+  // One read of the game database, then remember the day.
   const count = await projects
     .db(row.project)
     .first<{ first: number | null; last: number | null }>(
@@ -154,17 +168,22 @@ export async function passLayers(
   request: Request,
   project: string
 ): Promise<Passed | { refused: Response }> {
+  // Cheap refusals first: body size, project, signature.
   const bytes = await readCapped(request, limits.packetBytes);
   if (!bytes) return refused(413, "too-large");
   const found = await projects.lookup(env, project);
   if (!found || found.row.status === "paused") return refused(404, "unknown-project");
   const sig = new URL(request.url).searchParams.get("sig") ?? "";
   if (!(await signedByProject(bytes, sig, found.row.keys))) return refused(401, "bad-signature");
+
+  // Rate limit: refuse with the step the isolate last saw.
   const now = receivedAt(ctx.state);
   if (await overRateLimit(env, ctx.config.rateLimit, project, request)) {
     const step = ctx.state.budget.get(project)?.step ?? "full";
     return tooMany(found.row, step, now, { "retry-after": String(rateLimitSeconds) });
   }
+
+  // Today's budget step: a closed day refuses, else the request passes.
   const today = await todayOf(ctx, projects, env, found.row, now);
   if (today.step === "closed") return tooMany(found.row, "closed", now);
   return { found, bytes, now, day: today.day, step: today.step, country: countryOf(request) };

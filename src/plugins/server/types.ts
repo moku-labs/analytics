@@ -376,7 +376,10 @@ export type Filters = {
   version?: string | string[];
   /** Platform, one or a list. */
   platform?: Platform | Platform[];
-  /** Region of the phone's settings, one or a list. */
+  /**
+   * Country of the request's IP address, from Cloudflare (`cf.country`), or `""`. Rows stored
+   * before 2026-12-08 hold the phone's language region. One or a list.
+   */
   country?: string | string[];
   /** ISO week of the install, `"YYYY-Www"`. */
   installWeek?: string;
@@ -439,7 +442,10 @@ export type UniqueQuery = ProjectInput & {
     paid?: true;
     crashed?: true;
   };
-  /** One group, or none. */
+  /**
+   * One group, or none. `country` is the country of the request's IP address, from Cloudflare
+   * (`cf.country`), or `""`. Rows stored before 2026-12-08 hold the phone's language region.
+   */
   by?: "platform" | "country";
 };
 
@@ -493,7 +499,10 @@ export type PlayerRow = {
   version: string;
   /** Platform. */
   platform: Platform;
-  /** Region of the phone's settings, or `""`. */
+  /**
+   * Country of the request's IP address, from Cloudflare (`cf.country`), or `""`. Rows stored
+   * before 2026-12-08 hold the phone's language region.
+   */
   country: string;
 };
 
