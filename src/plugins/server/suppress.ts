@@ -86,28 +86,26 @@ export const debugSuffix = "-dev";
 
 /**
  * The SQL test that a version is a debug version (it ends with `debugSuffix`: `"0.1.0-dev"` is
- * one, `"0.1.0"` and `"0.1.0-devel"` are not): 1 or 0.
+ * one, `"0.1.0"` and `"0.1.0-devel"` are not): 1 or 0. It reads the `version` column.
  *
- * @param column - The column of the version.
  * @returns The expression.
  * @example
  * database.prepare(`SELECT player, MAX(${devSql()}) AS dev FROM player_days GROUP BY player`);
  */
-export function devSql(column = "version"): string {
-  return `(substr(${column}, -${debugSuffix.length}) = '${debugSuffix}')`;
+export function devSql(): string {
+  return `(substr(version, -${debugSuffix.length}) = '${debugSuffix}')`;
 }
 
 /**
  * The SQL aggregate that is 1 when every row of a group has a debug version, else 0. A group
  * always holds at least one row, so a group with no row cannot be called debug.
  *
- * @param column - The column of the version.
  * @returns The aggregate, for a `SELECT` list.
  * @example
  * database.prepare(`SELECT day, ${debugSql()} AS debug FROM metrics GROUP BY day`);
  */
-export function debugSql(column = "version"): string {
-  return `MIN(${devSql(column)})`;
+export function debugSql(): string {
+  return `MIN(${devSql()})`;
 }
 
 /**

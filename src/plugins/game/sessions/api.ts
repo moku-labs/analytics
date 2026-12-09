@@ -161,9 +161,12 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
   const end: SessionsApi["end"] = status => {
     const session = state.sessions.session;
     if (session === undefined) return;
+
+    // Write the record of the end, when collecting is on.
     if (state.core.on) {
       announceLate();
       perf.summary();
+
       // The length stops at the background when the session ends in it.
       const screen = state.core.screen === "" ? {} : { screen: state.core.screen };
       const seconds = foregroundSeconds(session, lengthTicks(session));
@@ -171,6 +174,8 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
     }
     transport.pack();
     clearTrail(scope);
+
+    // Reset the session state: no open session, no background to count away time from.
     state.sessions.session = undefined;
     state.sessions.backgroundAt = undefined;
     state.sessions.backgroundNow = undefined;

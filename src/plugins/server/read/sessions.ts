@@ -173,7 +173,7 @@ function isByTime(by: HealthBy): by is "day" | "version" {
  * status counts.
  *
  * @param metric - The cell's metric.
- * @returns True for `sessions.count`, `sessions.fps` and the like.
+ * @returns True for `sessions.loadDevice`, `sessions.fps` and the like.
  */
 function isMeanMetric(metric: string): boolean {
   return metric.startsWith("sessions.") && metric !== "sessions.status";
@@ -793,12 +793,16 @@ function cellsStatement(database: D1Database, query: HealthQuery): D1PreparedSta
   const metrics = byTime ? timeMetrics : [kinds[by].status, ...phoneMetrics];
   const dayColumns = byTime ? "day, version" : "'' AS day, '' AS version";
   const groupKey = byTime ? "''" : "k2";
-  const group = byTime ? "day, version, metric, k1" : "metric, k1, k2";
+
+  // By time a load time cell has one row per model; a row by time folds them into one mean, so the
+  // statement drops the model and returns one row per day, version and metric.
+  const key = byTime ? "IIF(metric = 'sessions.loadDevice', '', k1)" : "k1";
+  const group = byTime ? `day, version, metric, ${key}` : "metric, k1, k2";
   // ?1 to ?3 are the range and the metrics, so the filters start at ?4.
   const where = whereOf(query.filters, ["version", "platform"], 4);
   return database
     .prepare(
-      `SELECT ${dayColumns}, metric, k1, ${groupKey} AS k2,
+      `SELECT ${dayColumns}, metric, ${key} AS k1, ${groupKey} AS k2,
            SUM(count) AS count, SUM(sum) AS sum, SUM(sessions) AS sessions, ${realSql("SUM")} AS real,
            ${debugSql()} AS debug
          FROM metrics WHERE day >= ?1 AND day <= ?2 AND metric IN (SELECT value FROM json_each(?3))${where.sql}

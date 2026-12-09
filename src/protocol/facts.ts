@@ -83,16 +83,21 @@ const endCells: Cells = (record, context) => {
   const status = keyOf(a.status);
   const screen = keyOf(a.screen);
   const { put, device, ram } = context;
+
+  // The status counts by group: all sessions, by phone model, by memory and by screen.
   put("sessions.status", status, "", 1, 0);
   put("sessions.byDevice", status, device, 1, 0);
   put("sessions.byRam", status, ram, 1, 0);
   put("sessions.byScreen", status, screen, 1, 0);
+
   // The length cells, whenever the length is known: also for a late end.
   const seconds = lengthOf(record);
   if (seconds !== undefined) {
     put("sessions.length", "", "", 1, seconds);
     put("dist.length", String(bucketOf(seconds, 2)), "", 1, 0);
   }
+
+  // The crash cells, for a status that is a crash.
   if (!isCrash(status)) return;
   put("sessions.crashDevice", device, "", 1, 0);
   put("sessions.crashRam", ram, "", 1, 0);

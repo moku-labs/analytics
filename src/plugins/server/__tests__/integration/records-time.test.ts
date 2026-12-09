@@ -1,8 +1,8 @@
 /* oxlint-disable unicorn/no-null -- `held: null` is the wire value under test */
 // The time of a record in the read answers (delta T4): `records.search` rows carry `receivedAt`,
 // `sentAfter`, `held`, `at` and `atExact`; `records.session` and the packets of `players.export`
-// carry `receivedAt`. `held` reaches a stored body through ingest only with the protocol's change,
-// so the test writes it into `packets.body` itself.
+// carry `receivedAt`. Ingest keeps a valid `held` in the stored body; some tests below send it
+// through ingest, the others write it into `packets.body` to set an exact value.
 import { describe, expect, it } from "vitest";
 import type { Actor } from "../../types";
 import { errorRecord } from "./errors-kit";

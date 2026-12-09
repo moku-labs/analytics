@@ -17,7 +17,7 @@ const logEventChars = 64;
  * logEventPattern.test("renderer: no texture for asset key"); // true
  * logEventPattern.test("{ secret }"); // false
  */
-export const logEventPattern = /^[\w :.,-]{1,64}$/;
+export const logEventPattern = new RegExp(`^[\\w :.,-]{1,${logEventChars}}$`);
 
 const progressFields = Object.freeze<FamilyFields>({
   track: { list: "track" },

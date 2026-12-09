@@ -78,14 +78,15 @@ function matchesOf(packet: StoredPacket, query: RecordsQuery): StoredPacket["rec
 
 /**
  * The packet's `held`: the seconds it waited on the phone before it was sent, when its stored body
- * has one (a client of 0.0.6 or later). Read from the parsed body as a record, so the read does not
- * hang on the protocol's `Packet` type.
+ * has one (a client of 0.0.6 or later). The type says `number`, but the body is stored JSON, so the
+ * value is checked at run time: a body that holds anything else, a negative number or one that is
+ * not finite counts as having none.
  *
  * @param packet - The stored packet.
  * @returns The seconds, or `null`.
  */
 function heldOf(packet: StoredPacket): number | null {
-  const { held } = packet as { held?: unknown };
+  const { held } = packet;
   return typeof held === "number" && Number.isFinite(held) && held >= 0 ? held : none;
 }
 

@@ -16,7 +16,7 @@ import { isCount, isObject, readKey, writeKey } from "../store";
 import type { QueuedPacket, Scope, SessionState } from "../types";
 import { ingestUrl, maxTextChars, post } from "../wire";
 import { createForgetSender } from "./forget";
-import { fitPacket } from "./pack";
+import { fitPacket, packetIdOf, sentBody } from "./pack";
 import { readQueue, trimQueue, writeQueue } from "./queue";
 import { isControl, outcomeOf, quietHoursOf, readAnswer, type SendOutcome } from "./send";
 
@@ -112,58 +112,6 @@ function buildPacket(
     records,
     dropped: 0
   };
-}
-
-/**
- * A queued body read back as an object, or `undefined` when it is not JSON of an object.
- *
- * @param body - The packet's JSON text.
- * @returns Its members.
- */
-function parsedBody(body: string): Record<string, unknown> | undefined {
-  try {
-    const packet: unknown = JSON.parse(body);
-    return isObject(packet) ? packet : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * The id of a queued packet: the nonce the signed time of its answer must carry.
- *
- * @param body - The packet's JSON text.
- * @returns The id, or `""` for a body that is not a packet.
- */
-function packetIdOf(body: string): string {
-  const packet = parsedBody(body);
-  return typeof packet?.packet === "string" ? packet.packet : "";
-}
-
-/**
- * The text a send signs and posts: the entry's body with `held`, the seconds since its packing
- * with millisecond precision. The body as it is for an entry an older install queued (no `at`), a
- * device clock that went back, a body that is not a packet, and a body that `held` would push over
- * `packetBytes`. The entry is not changed: a retry works `held` out again.
- *
- * @param entry - The queued packet.
- * @param now - `seams.now()` of this send.
- * @param packetBytes - The byte cap of a body.
- * @returns The text to sign and post.
- */
-function sentBody(entry: QueuedPacket, now: number, packetBytes: number): string {
-  // No wait to report: an entry of an older install, or a device clock that went back.
-  const { at, body } = entry;
-  if (at === undefined || now < at) return body;
-
-  // A body that is no packet goes as it is.
-  const packet = parsedBody(body);
-  if (packet === undefined) return body;
-
-  // The body with `held`, unless it would pass the cap.
-  const held = Math.round(now - at) / secondMs;
-  const text = JSON.stringify({ ...packet, held });
-  return utf8Length(text) <= packetBytes ? text : body;
 }
 
 /**
