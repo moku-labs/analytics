@@ -1,7 +1,10 @@
 /**
  * @file game plugin — `sessions`: closes a session the note (`trail.ts`) left open, starts a session with a
- * random id, the player id and the sampling of `control`, and follows background and resume.
+ * random id, the player id and the sampling of `control`, and follows background and resume. A
+ * session's length is its time in the foreground: the ticks since its start less those in the
+ * background, sent as `seconds` on `session.end` and kept in the note while in the background.
  */
+import type { FieldValue } from "../../../protocol";
 import { keptAt } from "../../../protocol";
 import { defaultBackgroundSeconds, secondMs } from "../calendar";
 import { blown } from "../fuse";
@@ -24,17 +27,51 @@ type SessionsDeps = {
 const sessionIdPrefix = "s-";
 
 /**
- * The note of a session that a restart reads: its id and what it counted.
+ * The seconds of a session in the foreground up to a tick: the ticks since its start less those
+ * spent in the background, never below 0, rounded to milliseconds.
+ *
+ * @param session - The session.
+ * @param ticks - The tick to measure at.
+ * @returns The seconds.
+ */
+function foregroundSeconds(session: SessionState, ticks: number): number {
+  return Math.round(Math.max(0, ticks - session.startedTicks - session.awayTicks)) / secondMs;
+}
+
+/**
+ * The note of a session that a restart reads: its id, what it counted, the screen when there is
+ * one and, written in the background, its seconds in the foreground.
  *
  * @param session - The running session.
+ * @param screen - The current flow node, `""` for none.
+ * @param seconds - The foreground seconds at the background, `undefined` in the foreground.
  * @returns The note.
  */
-function trailOf(session: SessionState): Trail {
+function trailOf(session: SessionState, screen: string, seconds: number | undefined): Trail {
   return {
     id: session.id,
     background: session.background,
     error: session.error,
-    kept: session.kept
+    kept: session.kept,
+    ...(seconds === undefined ? {} : { seconds }),
+    ...(screen === "" ? {} : { screen })
+  };
+}
+
+/**
+ * The fields of the late `session.end` of a session the note left open: its status and id, the
+ * screen when the note has it, and its seconds when it was killed in the background.
+ *
+ * @param previous - The note.
+ * @returns The fields of the record.
+ */
+function lateEndOf(previous: Trail): { [field: string]: FieldValue } {
+  const { screen, seconds } = previous;
+  return {
+    status: endStatusOf(previous),
+    session: previous.id,
+    ...(screen === undefined ? {} : { screen }),
+    ...(previous.background && seconds !== undefined ? { seconds } : {})
   };
 }
 
@@ -49,9 +86,17 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
   const { state, seams, config } = scope;
   const { records, identity, perf, transport } = deps;
 
+  // The tick a session's length is read at: its background's while it is in the background.
+  const lengthTicks = (session: SessionState): number =>
+    session.background ? (state.sessions.backgroundAt ?? seams.ticks()) : seams.ticks();
+
   const save = () => {
-    if (state.sessions.session === undefined) return;
-    writeTrail(scope, trailOf(state.sessions.session));
+    const session = state.sessions.session;
+    if (session === undefined) return;
+    const seconds = session.background
+      ? foregroundSeconds(session, lengthTicks(session))
+      : undefined;
+    writeTrail(scope, trailOf(session, state.core.screen, seconds));
   };
 
   const announce = (firstScreen: boolean, put: RecordsApi["add"] = records.add) => {
@@ -75,6 +120,7 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
       id: `${sessionIdPrefix}${seams.random()}`.replaceAll(/[^\w-]/g, "").slice(0, maxTextChars),
       player,
       startedTicks: seams.ticks(),
+      awayTicks: 0,
       startedAt: seams.now(),
       sample,
       kept: keptAt(player, sample),
@@ -89,10 +135,7 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
 
     // Close the session the trail left open, when both sessions are sampled in.
     if (previous?.kept && session.kept) {
-      records.add("session.end", "info", "session", {
-        status: endStatusOf(previous),
-        session: previous.id
-      });
+      records.add("session.end", "info", "session", lateEndOf(previous));
     }
 
     // Announce the start once the network is open, and write the trail.
@@ -116,22 +159,33 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
   };
 
   const end: SessionsApi["end"] = status => {
-    if (state.sessions.session === undefined) return;
+    const session = state.sessions.session;
+    if (session === undefined) return;
+
+    // Write the record of the end, when collecting is on.
     if (state.core.on) {
       announceLate();
       perf.summary();
+
+      // The length stops at the background when the session ends in it.
       const screen = state.core.screen === "" ? {} : { screen: state.core.screen };
-      records.add("session.end", "info", "session", { status, ...screen });
+      const seconds = foregroundSeconds(session, lengthTicks(session));
+      records.add("session.end", "info", "session", { status, ...screen, seconds });
     }
     transport.pack();
     clearTrail(scope);
+
+    // Reset the session state: no open session, no background to count away time from.
     state.sessions.session = undefined;
+    state.sessions.backgroundAt = undefined;
+    state.sessions.backgroundNow = undefined;
   };
 
   const background = (session: SessionState) => {
     if (session.background) return;
     session.background = true;
     state.sessions.backgroundAt = seams.ticks();
+    state.sessions.backgroundNow = seams.now();
     announceLate();
     records.add("session.background", "info", "session", {});
     perf.summary();
@@ -141,16 +195,29 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
 
   const resume = (session: SessionState) => {
     if (!session.background) return;
-    session.background = false;
-    const away = seams.ticks() - (state.sessions.backgroundAt ?? seams.ticks());
-    state.sessions.backgroundAt = undefined;
-    if (away <= (config.sessions?.backgroundSeconds ?? defaultBackgroundSeconds) * secondMs) {
-      records.add("session.resume", "info", "session", {});
-      save();
+
+    // Away: the larger of the tick and the device-clock differences; a clock that went back is no
+    // time away, and a tick counter that stood still while the phone slept is caught by the clock.
+    const ticks = seams.ticks();
+    const ticksAway = Math.max(0, ticks - (state.sessions.backgroundAt ?? ticks));
+    const now = seams.now();
+    const clockAway = Math.max(0, now - (state.sessions.backgroundNow ?? now));
+    const limit = (config.sessions?.backgroundSeconds ?? defaultBackgroundSeconds) * secondMs;
+
+    // Away too long: the session ended at its background, and a new one begins.
+    if (Math.max(ticksAway, clockAway) > limit) {
+      end("exited");
+      begin();
       return;
     }
-    end("exited");
-    begin();
+
+    // Back in time: the time away leaves the length, and the session goes on.
+    session.background = false;
+    session.awayTicks += ticksAway;
+    state.sessions.backgroundAt = undefined;
+    state.sessions.backgroundNow = undefined;
+    records.add("session.resume", "info", "session", {});
+    save();
   };
 
   const changed: SessionsApi["changed"] = event => {

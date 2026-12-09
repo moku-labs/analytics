@@ -7,7 +7,7 @@
 import { addDeleteRows, playerDaysKept } from "../bounds";
 import { rowsOf, whereOf } from "../sql";
 import { dropPlayer, type IdRange, packetsOf, playerCallIds, playerPackets } from "../store";
-import { isSmall, none } from "../suppress";
+import { debugKey, devSql, isHidden, none } from "../suppress";
 import type {
   IssuePair,
   PlayerDay,
@@ -33,8 +33,18 @@ const dayMs = 86_400_000;
 /** The number of the first bound parameter after `?1` (from) and `?2` (to) in the unique query. */
 const firstFilterParameter = 3;
 
-/** One group of `players.unique` as the query returns it. */
-type UniqueGroup = { g: string; players: number; behind: number; top: number };
+/**
+ * One group of `players.unique` as the query returns it; `debug` is 1 when every `player_days` row
+ * counted has a debug version, `real` the players none of whose counted rows has one.
+ */
+type UniqueGroup = {
+  g: string;
+  players: number;
+  behind: number;
+  real: number;
+  top: number;
+  debug: number;
+};
 
 /** The place filters of `players.unique`, columns of `player_days`. */
 const uniquePlaces = ["version", "platform", "country"] as const;
@@ -86,17 +96,20 @@ function isPlatform(value: string): value is PlayerRow["platform"] {
 
 /**
  * One row of the `players.unique` answer: the players of a group, or `null` with `"few"` for a
- * group of fewer than 5, with the group's `platform` or `country` when the query groups by one.
+ * group of fewer than 5 real players that is not a debug group (delta P1), with the group's
+ * `platform` or `country` when the query groups by one, and `debug: true` on a debug group.
  *
  * @param found - The group as the query returns it.
  * @param by - What the query groups by, if anything.
  * @returns The row.
  */
 function uniqueRowOf(found: UniqueGroup, by: UniqueQuery["by"]): UniqueAnswer["rows"][number] {
-  const few = isSmall(found.behind);
+  const debug = found.debug === 1;
+  const few = isHidden({ debug, real: found.real });
   const value = {
     players: few ? none : found.players,
-    playersWhy: few ? ("few" as const) : none
+    playersWhy: few ? ("few" as const) : none,
+    ...debugKey(debug)
   };
   if (by === "platform" && isPlatform(found.g)) return { platform: found.g, ...value };
   if (by === "country") return { country: found.g, ...value };
@@ -106,7 +119,10 @@ function uniqueRowOf(found: UniqueGroup, by: UniqueQuery["by"]): UniqueAnswer["r
 /**
  * `players.unique` from `player_days` at query time: each player once over the range (the largest
  * `sample` of the player, so a sampled player counts as the players it stands for), by `platform`,
- * by `country` or as one row; a group of fewer than 5 players is `null` with `"few"`.
+ * by `country` or as one row; a group of fewer than 5 real players (none of whose rows counted is
+ * of a debug build) is `null` with `"few"` unless every row counted is of a debug build (then it
+ * carries `debug: true`). Counting a player seen in a debug build too as not real keeps the
+ * players a debug group shows from being taken off a mixed one to give fewer than 5.
  *
  * @param database - The game database.
  * @param query - The checked query.
@@ -126,9 +142,10 @@ export async function uniquePlayers(
   const group = by ?? "''";
   const result = await database
     .prepare(
-      `SELECT g, SUM(s) AS players, COUNT(*) AS behind, MAX(s) AS top FROM (
-         SELECT ${group} AS g, player, MAX(sample) AS s FROM player_days
-         WHERE day >= ?1 AND day <= ?2${where.sql}${flags} GROUP BY g, player)
+      `SELECT g, SUM(s) AS players, COUNT(*) AS behind, SUM(1 - e) AS real, MAX(s) AS top,
+         MIN(d) AS debug FROM (
+         SELECT ${group} AS g, player, MAX(sample) AS s, MIN(${devSql()}) AS d, MAX(${devSql()}) AS e
+         FROM player_days WHERE day >= ?1 AND day <= ?2${where.sql}${flags} GROUP BY g, player)
        GROUP BY g ORDER BY g`
     )
     .bind(query.from, query.to, ...where.values)
@@ -136,7 +153,9 @@ export async function uniquePlayers(
 
   // An ungrouped range with no player still answers one row of zero.
   const groups = result.results;
-  if (!by && groups.length === 0) groups.push({ g: "", players: 0, behind: 0, top: 0 });
+  if (!by && groups.length === 0) {
+    groups.push({ g: "", players: 0, behind: 0, real: 0, top: 0, debug: 0 });
+  }
 
   // Answer each group, hiding a small one.
   return {

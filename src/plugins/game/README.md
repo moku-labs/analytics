@@ -64,6 +64,44 @@ ctx.require(analyticsPlugin).track(track.record("album.packOpened", { rarity: "r
 
 A name or field the schema does not know is dropped and counted in `status().dropped`.
 
+## Sessions
+
+A session begins when the save is loaded with the player's switch on. Its length is its time in the
+foreground: `session.end` carries `seconds`, the tick time since the start less the time spent in the
+background, rounded to milliseconds. A background of at most `sessions.backgroundSeconds` is followed
+by `session.resume` and leaves the length; a longer one ends the session `exited` with `seconds` taken
+at the moment of the background, and a new session begins. The time away is the larger of the tick
+difference and the device-clock difference (a clock that went back counts as 0), so a tick counter
+that stands still while the phone sleeps cannot keep a session going for hours. `end` called while the
+app is in the background also stops the length at the background.
+
+The session note (key `trail`) is written at the start, at every background and resume, and at an
+error. It carries the current screen at every write, and `seconds` only when written in the
+background. A session the system killed is closed by the next start with a late `session.end`:
+`status`, its `session` id, `screen` when the note has it, and `seconds` when it was killed in the
+background. A session killed in the foreground has no length. The late end takes the day and the
+version of the next start's packet.
+
+## Sending
+
+A packet is packed with `sentAfter`, the seconds from the session start to the packing, and waits in
+the queue with the device time of its packing. Every send adds `held`, the seconds it waited, with
+millisecond precision, to the text that is signed and posted; the queued entry never changes, so a
+retry works `held` out again. A packet is fitted to `packetBytes` less 24 bytes, the room `held` needs.
+The body goes as it was queued (no `held`) when the entry comes from an older install, the device
+clock went back, the body is no packet, or `held` would push it over `packetBytes`. The server works
+out the time of a record as `received - held - (sentAfter - t)`.
+
+## Logs
+
+Warnings and errors of `ctx.log` become records. An event the schema lists under `log` is
+`log.<event>` with the fields the schema allows. Any other event is `log.unknown` with its level and
+`event`, the entry's event, when it is 1 to 64 characters of `[A-Za-z0-9_ :.,-]` (the engine writes
+`assets: texture is not loaded yet`); otherwise without `event`. The entry's data is never sent. At
+most 5 `log.unknown` records of one event a session; entries with no usable event share one count,
+and so does every event past the 32nd distinct one. The entries past the cap are not recorded and not
+counted in `dropped`. The plugin's own entries (`analytics:*`) are never taken.
+
 ## Errors and their context
 
 The page's `error` and `unhandledrejection`, `flow:error` and a lost GPU become `error.*` records with

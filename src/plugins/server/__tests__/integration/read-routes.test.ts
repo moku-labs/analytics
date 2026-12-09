@@ -256,11 +256,17 @@ const cases: Case[] = [
       const page = body as { rows: Record<string, unknown>[]; more: boolean };
       expect(page.more).toBe(false);
       expect(page.rows).toHaveLength(1);
+      // The row carries the time of its record (delta T4).
       expect(keysOf(page.rows[0] ?? {})).toEqual([
+        "at",
+        "atExact",
         "day",
         "device",
+        "held",
         "packet",
+        "receivedAt",
         "record",
+        "sentAfter",
         "session",
         "version"
       ]);

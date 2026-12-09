@@ -144,6 +144,20 @@ describe("factsOf: one case per row of the cells table, the three crash cells of
     const lengths = facts.filter(([metric]) => ["sessions.length", "dist.length"].includes(metric));
     expect(lengths).toEqual([]);
   });
+
+  // Catches the late end of a session killed in the background left without the length it
+  // carries, and an own end whose length is read from `t` (the background in it) when it carries
+  // its foreground `seconds`.
+  it("the length is a.seconds when the end carries it, late or own; t only without it", () => {
+    const late = record("session.end", { status: "exited", session: "s-old", seconds: 40 }, 0.4);
+    const facts = factsFrom([late, start]);
+    expect(facts).toContainEqual(["sessions.length", "", "", 1, 40]);
+    expect(facts).toContainEqual(["dist.length", String(bucketOf(40, 2)), "", 1, 0]);
+
+    const own = factsFrom([end("ok", { seconds: 150 })]);
+    expect(own).toContainEqual(["sessions.length", "", "", 1, 150]);
+    expect(own).toContainEqual(["dist.length", String(bucketOf(150, 2)), "", 1, 0]);
+  });
 });
 
 describe("factsOf: makes no players.* cell", () => {

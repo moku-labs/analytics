@@ -17,6 +17,8 @@ type Cell = {
   count: number;
   sum: number;
   sessions: number;
+  real: number;
+  debug: number;
 };
 type PlayerCell = {
   day: string;
@@ -35,9 +37,16 @@ type DayRow = {
   dist: string | null;
 };
 
-/** One summed cell; the fields a test does not name are zero or empty. */
+/**
+ * One summed cell; the fields a test does not name are zero or empty. Its plain `sessions` is its
+ * `count` (a sample of 1) unless the test names it, and `real` and `debug` follow its version the
+ * way the SQL gives them, unless the test names them (a cell summed over versions).
+ */
 function cell(day: string, metric: string, k1: string, patch: Partial<Cell> = {}): Cell {
-  return { day, version: "1.0.3", metric, k1, k2: "", count: 0, sum: 0, sessions: 0, ...patch };
+  const base = { day, version: "1.0.3", metric, k1, k2: "", count: 0, sum: 0, ...patch };
+  const sessions = patch.sessions ?? base.count;
+  const isDebug = base.version.endsWith("-dev");
+  return { ...base, sessions, real: isDebug ? 0 : sessions, debug: isDebug ? 1 : 0, ...patch };
 }
 
 /** One stored players cell. */
@@ -114,11 +123,13 @@ describe("sessions.health by time", () => {
       status("2026-12-03", "crashed", 2),
       status("2026-12-03", "abnormal", 1),
       status("2026-12-03", "weird", 1),
-      cell("2026-12-03", "sessions.count", "", { count: 10, sum: 21_000, sessions: 10 }),
+      // The load time is read from the starts that carry one (delta R5).
+      cell("2026-12-03", "sessions.loadDevice", "SM-A1", { count: 10, sum: 21_000, sessions: 10 }),
       cell("2026-12-03", "sessions.fps", "", { count: 10, sum: 580, sessions: 10 }),
       // A cell an older build stored: the read no longer shows it.
       cell("2026-12-03", "sessions.peakMb", "", { count: 3, sum: 1500, sessions: 3 }),
-      cell("2026-12-03", "players.active", "", { count: 6 }),
+      // Its `sessions` is the plain number of active players the player shares need (delta R4).
+      cell("2026-12-03", "players.active", "", { count: 6, sessions: 6 }),
       cell("2026-12-03", "players.crashed", "", { count: 2 }),
       cell("2026-12-03", "dist.load", "20", { count: 8 }),
       cell("2026-12-03", "dist.load", "21", { count: 2 }),
@@ -192,7 +203,9 @@ describe("sessions.health by time", () => {
 
   // Catches `fps` divided by the sessions that ended (it is a mean over the foreground stretches,
   // one cell count each, killed sessions included), and a length percentile that counts the
-  // sessions with no length: a killed session adds its status but no `dist.length` bucket.
+  // sessions with no length: a session killed in the foreground adds its status but no
+  // `dist.length` bucket (one killed in the background has a length when its client is 0.0.6 or
+  // later).
   it("fps is the mean over the stretches, and a killed session counts as a session but not in the length percentile", async () => {
     const day = "2026-12-03";
     const lengths = [cell(day, "dist.length", "30", { count: 5 }), status(day, "ok", 5)];
@@ -307,10 +320,13 @@ describe("sessions.health by phone, memory and screen", () => {
       cell(day, "sessions.loadDevice", "SM-A1", { k2: "6", count: 2, sum: 5000 }),
       cell(day, "perf.fps", "SM-A1", { count: 6, sum: 300 }),
       cell(day, "perf.slowShare", "SM-A1", { count: 6, sum: 3 }),
-      cell(day, "perf.textureMb", "SM-A1", { count: 2, sum: 96 }),
+      // Five values: a mean of fewer is left out (delta R3).
+      cell(day, "perf.textureMb", "SM-A1", { count: 5, sum: 240 }),
       cell(day, "sessions.loadDevice", "SM-Z9", { k2: "2", count: 9, sum: 100 }),
       cell(day, "sessions.loadDevice", "SM-C3", { k2: "8", count: 1, sum: 10 }),
-      cell(day, "sessions.loadDevice", "SM-C3", { k2: "2", count: 1, sum: 10 })
+      cell(day, "sessions.loadDevice", "SM-C3", { k2: "2", count: 1, sum: 10 }),
+      // The day's active players, which the crashed players of a phone need (delta R4).
+      cell(day, "players.active", "", { count: 9, sessions: 9 })
     ];
     const players = [
       playersCell(day, "sessions.crashDevice\u001FSM-A1", { players: 1, behind: 1 })
@@ -375,7 +391,9 @@ describe("sessions.health by phone, memory and screen", () => {
       cell(day, "sessions.byScreen", "ok", { k2: "menu", count: 5, sessions: 5 }),
       cell(day, "perf.fps", "board", { count: 8, sum: 400 }),
       cell(day, "sessions.byRam", "ok", { k2: "4", count: 5, sessions: 5 }),
-      cell(day, "perf.fps", "x", { k2: "4", count: 5, sum: 150 })
+      cell(day, "perf.fps", "x", { k2: "4", count: 5, sum: 150 }),
+      // The day's active players, which the crashed players of a memory size need (delta R4).
+      cell(day, "players.active", "", { count: 5, sessions: 5 })
     ];
     const players = [
       playersCell(day, "sessions.crashScreen\u001Fboard", { players: 2, behind: 2 }),
@@ -489,5 +507,247 @@ describe("sessions.health reads the stored players only where a row can use them
       ["2026-12-02", null],
       ["2026-12-03", null]
     ]);
+  });
+});
+
+describe("sessions.health: each value has its own under-5 rule (delta R3 to R5)", () => {
+  const day = "2026-12-03";
+  const range = { from: day, to: day };
+
+  /** The first row of a query over these cells on one counted day. */
+  async function rowOf(cells: Cell[], by: HealthQuery["by"], players: PlayerCell[] = []) {
+    const answer = await queryHealth(
+      fakeDatabase({ cells, players, days: [dayRow(day)] }),
+      { project: "mm7k2", range, by },
+      now
+    );
+    return answer.rows[0];
+  }
+
+  // Catches percentiles and a mean of the load time given from 4 loads because 6 sessions ended
+  // (the rule read the ended sessions only), and a length median from 4 lengths.
+  it("R3: with 6 ended sessions and 4 loads the load percentiles are null and the mean is absent; 5 loads give them", async () => {
+    const ended = status(day, "ok", 6);
+    const lengths = cell(day, "dist.length", "30", { count: 4 });
+    const loads = (count: number) => [
+      cell(day, "sessions.loadDevice", "SM-A1", { k2: "4", count, sum: count * 1000 }),
+      cell(day, "dist.load", "20", { count })
+    ];
+
+    const four = await rowOf([ended, lengths, ...loads(4)], ["day"]);
+    expect(four).toMatchObject({
+      sessions: 6,
+      firstScreenP50: null,
+      firstScreenP90: null,
+      lengthP50: null
+    });
+    expect(four).not.toHaveProperty("firstScreenMs");
+
+    const five = await rowOf([ended, lengths, ...loads(5)], ["day"]);
+    expect(five?.firstScreenMs).toBe(1000);
+    expect(five?.firstScreenP50).toBeGreaterThan(0);
+    expect(five?.firstScreenP90).toBeGreaterThan(0);
+    expect(five?.lengthP50).toBeNull();
+  });
+
+  // Catches a phone mean given from fewer than 5 values because the phone's row has 6 sessions.
+  it("R3: a row by device with 6 ended sessions and 4 fps values has no fps; 5 slow-share values are given", async () => {
+    const row = await rowOf(
+      [
+        cell(day, "sessions.byDevice", "ok", { k2: "SM-A1", count: 6, sessions: 6 }),
+        cell(day, "perf.fps", "SM-A1", { k2: "4", count: 4, sum: 200 }),
+        cell(day, "perf.slowShare", "SM-A1", { k2: "4", count: 5, sum: 1 })
+      ],
+      ["device"]
+    );
+    expect(row).toMatchObject({ device: "SM-A1", sessions: 6, slowShare: 0.2 });
+    expect(row).not.toHaveProperty("fps");
+  });
+
+  // Catches the R3 rule read from `count`, which the rollup multiplies by the sample: one load of
+  // a phone sampled at 10 is `count: 10` but one value, and the mean and percentiles of that one
+  // load would give it away.
+  it("R3 (review F3): one load cell of count 10 and sessions 1 gives no firstScreenMs and null percentiles", async () => {
+    const row = await rowOf(
+      [
+        status(day, "ok", 6),
+        cell(day, "sessions.loadDevice", "SM-A1", { k2: "4", count: 10, sum: 10_000, sessions: 1 }),
+        cell(day, "dist.load", "20", { count: 10, sessions: 1 }),
+        cell(day, "dist.length", "30", { count: 10, sessions: 1 })
+      ],
+      ["day"]
+    );
+    expect(row).toMatchObject({
+      sessions: 6,
+      firstScreenP50: null,
+      firstScreenP90: null,
+      lengthP50: null
+    });
+    expect(row).not.toHaveProperty("firstScreenMs");
+  });
+
+  // Catches the player shares given with fewer than 5 active players (who crashed can be worked
+  // out), and the rule read from the scaled `count` of the active cell instead of its plain
+  // `sessions`.
+  it("R4: crashFreePlayers and crashedPlayers are null with 4 active players, numbers with 5", async () => {
+    const cells = (active: number) => [
+      status(day, "ok", 6),
+      cell(day, "players.crashed", "", { count: 1, sessions: 1 }),
+      cell(day, "players.active", "", { count: 8, sessions: active })
+    ];
+    expect(await rowOf(cells(4), ["day"])).toMatchObject({
+      sessions: 6,
+      crashedPlayers: null,
+      crashFreePlayers: null
+    });
+    expect(await rowOf(cells(5), ["day"])).toMatchObject({
+      crashedPlayers: 1,
+      crashFreePlayers: 1 - 1 / 8
+    });
+
+    const crashCell = playersCell(day, "sessions.crashDevice\u001FSM-A1", {
+      players: 1,
+      behind: 1
+    });
+    const phone = (active: number) => [
+      cell(day, "sessions.byDevice", "ok", { k2: "SM-A1", count: 6, sessions: 6 }),
+      cell(day, "players.active", "", { count: 8, sessions: active })
+    ];
+    expect(await rowOf(phone(4), ["device"], [crashCell])).toMatchObject({
+      device: "SM-A1",
+      crashedPlayers: null
+    });
+    expect(await rowOf(phone(5), ["device"], [crashCell])).toMatchObject({ crashedPlayers: 1 });
+  });
+
+  // Catches a row by screen that shows who crashed with fewer than 5 active players in the range
+  // (the rule was applied to rows by time, device and memory only).
+  it("R4: a row by screen has crashedPlayers null with 4 active players, the number with 5", async () => {
+    const crashCell = playersCell(day, "sessions.crashScreen\u001Fboard", {
+      players: 1,
+      behind: 1
+    });
+    const screen = (active: number) => [
+      cell(day, "sessions.byScreen", "ok", { k2: "board", count: 6, sessions: 6 }),
+      cell(day, "players.active", "", { count: 8, sessions: active })
+    ];
+    expect(await rowOf(screen(4), ["screen"], [crashCell])).toMatchObject({
+      screen: "board",
+      sessions: 6,
+      crashedPlayers: null
+    });
+    expect(await rowOf(screen(5), ["screen"], [crashCell])).toMatchObject({
+      screen: "board",
+      crashedPlayers: 1
+    });
+  });
+
+  // Catches the mean load time divided by every start (534.5 ms on the live data) instead of the
+  // starts that carry a load time.
+  it("R5: 17 starts, 7 of them with a load time summing 9087 ms, give a mean of 1298.14 ms", async () => {
+    const row = await rowOf(
+      [
+        status(day, "ok", 17),
+        cell(day, "sessions.count", "", { count: 17, sum: 9087, sessions: 17 }),
+        cell(day, "sessions.loadDevice", "SM-A1", { k2: "4", count: 4, sum: 5000 }),
+        cell(day, "sessions.loadDevice", "SM-B2", { k2: "6", count: 3, sum: 4087 })
+      ],
+      ["day"]
+    );
+    expect(row?.firstScreenMs).toBeCloseTo(9087 / 7, 6);
+    expect(row?.firstScreenMs).toBeCloseTo(1298.14, 2);
+  });
+});
+
+describe("sessions.health judges a mixed row by its real part (review F2)", () => {
+  const day = "2026-12-03";
+  const range = { from: day, to: day };
+  const dev = "0.1.0-dev";
+  const hidden = { value: null, suppressed: true };
+  const noPlayers = { players: null, playersWhy: "few" };
+
+  /** The rows of a query over these cells and stored players on one counted day. */
+  async function rowsOf(cells: Cell[], by: HealthQuery["by"], players: PlayerCell[] = []) {
+    const answer = await queryHealth(
+      fakeDatabase({ cells, players, days: [dayRow(day)] }),
+      { project: "mm7k2", range, by },
+      now
+    );
+    return answer.rows;
+  }
+
+  // Catches a mixed row judged by its total: the dev row by version is shown as a number, so a day
+  // of 5 shown beside it gives the 2 real sessions away (5 - 3). By device the cell is summed over
+  // versions, so its `real` is what the SQL gives.
+  it("3 dev + 2 real sessions are hidden although 5, the dev row by version is shown with debug; 3 dev + 5 real show 8", async () => {
+    const devEnded = cell(day, "sessions.status", "ok", { count: 3, version: dev });
+    const [mixed] = await rowsOf([status(day, "ok", 2), devEnded], ["day"]);
+    expect(mixed).toEqual({ day, sessions: hidden, players: null, playersWhy: "filter" });
+
+    const byVersion = await rowsOf([status(day, "ok", 2), devEnded], ["version"]);
+    expect(byVersion.map(row => [row.version, row.sessions, row.debug])).toEqual([
+      [dev, 3, true],
+      ["1.0.3", hidden, undefined]
+    ]);
+
+    const [shownRow] = await rowsOf([status(day, "ok", 5), devEnded], ["day"]);
+    expect(shownRow).toMatchObject({ day, sessions: 8 });
+    expect(shownRow).not.toHaveProperty("debug");
+
+    const phone = cell(day, "sessions.byDevice", "ok", { k2: "SM-A1", count: 5, real: 2 });
+    const [device] = await rowsOf([phone], ["device"]);
+    expect(device).toMatchObject({ device: "SM-A1", sessions: hidden });
+  });
+
+  // Catches the means, percentiles and player shares of a mixed row read from all its cells: each
+  // has 5 behind it, 3 of them dev, so the dev rows would give the 2 real ones away.
+  it("a mean, the load percentiles and the player shares of 3 dev + 2 real values are hidden", async () => {
+    const both = (metric: string, k1: string, patch: Partial<Cell>) => [
+      cell(day, metric, k1, { ...patch, count: 3, version: dev }),
+      cell(day, metric, k1, { ...patch, count: 2 })
+    ];
+    const [row] = await rowsOf(
+      [
+        status(day, "ok", 6),
+        ...both("sessions.loadDevice", "SM-A1", { k2: "4", sum: 5000 }),
+        ...both("dist.load", "20", {}),
+        ...both("players.active", "", {}),
+        cell(day, "players.crashed", "", { count: 1 })
+      ],
+      ["day"]
+    );
+    expect(row).toMatchObject({
+      sessions: 6,
+      firstScreenP50: null,
+      firstScreenP90: null,
+      crashedPlayers: null,
+      crashFreePlayers: null
+    });
+    expect(row).not.toHaveProperty("firstScreenMs");
+    expect(row).not.toHaveProperty("debug");
+  });
+
+  // Catches the player value of a mixed row tested on all its players: the dev version's stored
+  // row is shown on its own (a debug row), so 5 - 3 would give 2 real players away; and a mixed
+  // row whose dev part was never stored shown as if it had none.
+  it("the player value of a mixed day is tested on its players less the dev version's: 5 - 3 hidden, 9 - 3 shown", async () => {
+    const cells = [
+      status(day, "ok", 6),
+      cell(day, "sessions.status", "ok", { count: 3, version: dev })
+    ];
+    const stored = (total: number, devPlayers?: number) => [
+      storedCount(day, "*", "*", total),
+      ...(devPlayers === undefined ? [] : [storedCount(day, dev, "*", devPlayers)])
+    ];
+    const [few] = await rowsOf(cells, ["day"], stored(5, 3));
+    expect(few).toMatchObject({ sessions: 9, ...noPlayers });
+    const [many] = await rowsOf(cells, ["day"], stored(9, 3));
+    expect(many).toMatchObject({ sessions: 9, players: 9, playersWhy: null });
+    const [unstored] = await rowsOf(cells, ["day"], stored(9));
+    expect(unstored).toMatchObject(noPlayers);
+
+    // A row with no dev cell reads the stored row as before.
+    const [real] = await rowsOf([status(day, "ok", 6)], ["day"], stored(5));
+    expect(real).toMatchObject({ players: 5, playersWhy: null });
   });
 });

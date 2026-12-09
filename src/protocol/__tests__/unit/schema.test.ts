@@ -220,6 +220,27 @@ describe("fieldsOf", () => {
     const plain = fieldsOf(schema).find(row => row.field === "context");
     expect(plain?.note).toContain("excluded by the game: nothing");
   });
+
+  // Catches `held` leaving the phone without a line in the privacy list, `sentAfter` still
+  // described as the time of the send, and the event of `log.unknown` described as an error's text.
+  it("lists held, sentAfter as the time to packing, and the event of log.unknown as a log name", () => {
+    const rows = fieldsOf(schema);
+    const row = (where: string, field: string) =>
+      rows.find(listed => listed.where === where && listed.field === field);
+    expect(row("packet", "held")).toEqual({
+      where: "packet",
+      field: "held",
+      kind: "number",
+      note: "seconds the packet waited on the phone before this send"
+    });
+    expect(row("packet", "sentAfter")?.note).toBe("seconds from the start to packing");
+    expect(row("log.unknown", "event")).toEqual({
+      where: "log.unknown",
+      field: "event",
+      kind: "text from code, at most 64 characters",
+      note: "the name of a log event in the game's or the engine's code, never its data"
+    });
+  });
 });
 
 describe("defineSchema: context.exclude", () => {

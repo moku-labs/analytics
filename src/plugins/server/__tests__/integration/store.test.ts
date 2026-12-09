@@ -9,7 +9,9 @@ describe("store", () => {
     const sent = [1, 2, 3, 4].map(index => packet(`p-${index}`, playerA));
     for (const each of sent) await send(test, each);
 
-    const { player, ...withoutPlayer } = sent[0] ?? packet("p-1");
+    // The stored packet comes with the server time it was received (delta T4).
+    const { player, ...body } = sent[0] ?? packet("p-1");
+    const withoutPlayer = { ...body, receivedAt: Date.parse("2026-12-05T10:00:00Z") };
     expect(await readStored(test.game, 1)).toEqual(withoutPlayer);
     expect(await readStored(test.game, 1, "Zz9y8x7w6v5u4t3s2r1q0A")).toEqual(withoutPlayer);
     expect(await readStored(test.game, 1, playerA)).toEqual({ ...withoutPlayer, player });

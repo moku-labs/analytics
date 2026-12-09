@@ -1,11 +1,13 @@
 /**
  * @file The `records` group of the read API (build stage 6): records of level warn and above from
  * the held packets, through the `store` seam, and one whole packet by its own id. A packet comes
- * without its `player` block unless the call named that very id (`player` filter, body only).
+ * without its `player` block unless the call named that very id (`player` filter, body only), and
+ * with `receivedAt`; a records row also carries the time of its record (delta T4).
  */
-import type { Severity } from "../../../protocol";
+import type { PacketRecord, Severity } from "../../../protocol";
 import { rowsOf, whereOf } from "../sql";
 import { type IdRange, readPacket, searchPackets, searchPagePackets } from "../store";
+import { none } from "../suppress";
 import type { Page, ReadResult, StoredPacket } from "../types";
 import { ok, type ReadScope, refused } from "./guard";
 import type { PacketInput, RecordRow, RecordsQuery } from "./types";
@@ -75,9 +77,49 @@ function matchesOf(packet: StoredPacket, query: RecordsQuery): StoredPacket["rec
 }
 
 /**
+ * The packet's `held`: the seconds it waited on the phone before it was sent, when its stored body
+ * has one (a client of 0.0.6 or later). The type says `number`, but the body is stored JSON, so the
+ * value is checked at run time: a body that holds anything else, a negative number or one that is
+ * not finite counts as having none.
+ *
+ * @param packet - The stored packet.
+ * @returns The seconds, or `null`.
+ */
+function heldOf(packet: StoredPacket): number | null {
+  const { held } = packet;
+  return typeof held === "number" && Number.isFinite(held) && held >= 0 ? held : none;
+}
+
+/**
+ * The time fields of a `records.search` row (delta T4): the packet's received time, `sentAfter`
+ * and `held`, and the record's server time worked out from them. Without `held` the wait on the
+ * phone is not known, so `at` leaves it out and is approximate.
+ *
+ * @param packet - The stored packet.
+ * @param record - One of its records.
+ * @returns The fields.
+ */
+function timeOf(
+  packet: StoredPacket,
+  record: PacketRecord
+): Pick<RecordRow, "receivedAt" | "sentAfter" | "held" | "at" | "atExact"> {
+  const held = heldOf(packet);
+  const waited = Math.round((held ?? 0) * 1000);
+  const before = Math.round((packet.sentAfter - record.t) * 1000);
+  return {
+    receivedAt: packet.receivedAt,
+    sentAfter: packet.sentAfter,
+    held,
+    at: packet.receivedAt - waited - before,
+    atExact: held !== none
+  };
+}
+
+/**
  * `records.search`: one page of the records of a range, newest packet first. A page scans one
  * window of at most `searchPagePackets` packet ids; `more` and `cursor` (the first id past the next
- * window) while ids of the range are left. `400` `bad-input` for a cursor of another range.
+ * window) while ids of the range are left. `400` `bad-input` for a cursor of another range. Each
+ * row carries the time of its record (`timeOf`).
  *
  * @param query - The checked query.
  * @param scope - The game database.
@@ -115,7 +157,7 @@ export async function searchRecords(
   const rows: RecordRow[] = [];
   for (const { packet, ...columns } of found) {
     for (const record of matchesOf(packet, query)) {
-      rows.push({ ...columns, packet: packet.packet, record });
+      rows.push({ ...columns, packet: packet.packet, ...timeOf(packet, record), record });
     }
   }
 

@@ -135,14 +135,20 @@ export type TransportApi = {
    */
   load(): void;
   /**
-   * Turns the buffer into a packet and puts it into the queue. Over `packetBytes` it is cut until
-   * it fits: the error contexts reduced to `flow` and `perf`, oldest error first; ordinary records,
-   * oldest first, each counted; the contexts removed, oldest first; stacks down to 500 characters,
-   * each counted. Session records and the errors themselves are never cut. The `from` block is read
-   * at the first pack of a start.
+   * Turns the buffer into a packet and puts it into the queue with the device time of the packing
+   * (`at`). Over `packetBytes` less 24 bytes kept for `held` it is cut until it fits: the error
+   * contexts reduced to `flow` and `perf`, oldest error first; ordinary records, oldest first, each
+   * counted; the contexts removed, oldest first; stacks down to 500 characters, each counted.
+   * Session records and the errors themselves are never cut. The `from` block is read at the first
+   * pack of a start.
    */
   pack(): void;
-  /** Sends the oldest queued packet when the network is open and nothing is on its way. */
+  /**
+   * Sends the oldest queued packet when the network is open and nothing is on its way, with
+   * `held`, the seconds since its packing, added to the text that is signed and posted. Without
+   * `at`, with a device clock that went back, or for a body that is no packet, the body goes as it
+   * was queued. The queued entry never changes.
+   */
   send(): void;
   /** A `flow:rest`: the first one opens the network; later ones send when something waits. */
   rest(): void;
@@ -164,13 +170,17 @@ export type EndStatus = "ok" | "exited" | "unhandled" | "crashed" | "abnormal";
  */
 export type SessionsApi = {
   /**
-   * Starts a session: a note left open first gets its `session.end`; then a random id, the
-   * player id from `identity`, `sample` from `control.sample` and `kept` from `keptAt`. A session
-   * left out records and sends nothing but still writes its note. No session while consent is
-   * off, the fuse is blown or `control.collect` is false.
+   * Starts a session: a note left open first gets its `session.end` with the note's `screen` and,
+   * for a session killed in the background, its `seconds`; then a random id, the player id from
+   * `identity`, `sample` from `control.sample` and `kept` from `keptAt`. A session left out
+   * records and sends nothing but still writes its note. No session while consent is off, the fuse
+   * is blown or `control.collect` is false.
    */
   begin(): void;
-  /** Ends the open session with `session.end` of this status and the `screen`. */
+  /**
+   * Ends the open session with `session.end` of this status, the `screen` and `seconds`, its time
+   * in the foreground: up to now, or up to the background when it ends in the background.
+   */
   end(status: EndStatus): void;
   /**
    * Forgets the open session without a record, a packet or a note write: consent went off or the
@@ -185,9 +195,12 @@ export type SessionsApi = {
    */
   announce(): void;
   /**
-   * Background → `session.background`, the note is written and a flush asked; resume within
-   * `backgroundSeconds` → `session.resume`, after it the old session ends `exited` and a new one
-   * starts.
+   * Background → `session.background`, the note is written with the foreground seconds and a
+   * flush asked; resume within `backgroundSeconds` → `session.resume` and the time away leaves the
+   * length; after it the old session ends `exited` with its seconds at the background, and a new
+   * one starts. The time away is the larger of the tick and the device-clock differences (a clock
+   * that went back counts as 0), so a tick counter that stood still while the phone slept cannot
+   * keep a session going.
    */
   changed: GameHooks["lifecycle:changed"];
   /** An error was seen: the note says so at once. */

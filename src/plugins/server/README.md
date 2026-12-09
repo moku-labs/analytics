@@ -93,6 +93,82 @@ the key of the rate limit.
 - `audit`: `record(env, actor, method, project, detail)` writes one audit row and never throws;
   `list(env, actor, input)` pages the log, admin only.
 
+## Read answers
+
+### The time of a record
+
+A `records.search` row carries, beside the record:
+
+| Key | Meaning |
+|---|---|
+| `receivedAt` | Server time the packet was received, ms (`packets.received_at`). |
+| `sentAfter` | The packet's: seconds from the session start to the packing of the packet. |
+| `held` | The packet's: seconds it waited on the phone before it was sent; `null` for a packet of a client before 0.0.6, which does not send it. |
+| `at` | Server time of the record, ms: `receivedAt - round((held ?? 0) * 1000) - round((sentAfter - record.t) * 1000)`. |
+| `atExact` | `true` when the packet has `held`; `false`: `at` leaves out the wait on the phone and is approximate. |
+
+`records.session` and the packets of `players.export` carry `receivedAt`; a packet's `held` comes
+with its stored body. The read adds the `received_at` column of the rows it already reads: no
+other row is read.
+
+### The under-5 rule
+
+A value built from fewer than 5 sessions, or a player value of fewer than 5 players, is not
+returned as a number: `{ value: null, suppressed: true }`, or `players: null` with
+`playersWhy: "few"`. Inside a row each value has its own count:
+
+- `metrics.query`: a row that sums cells over a key of the metric it is not grouped by (`k1`,
+  `k2`) takes, per day, version, platform (and country and install week on the detail table), the
+  largest `sessions` of those cells, then the sum of these: one packet can be in several of them,
+  so the returned `sessions` is "at least". `perPlayer` is hidden also when fewer than 5 players
+  are active in its group (the plain `sessions` of the `players.active` cell, not its scaled
+  `count`).
+- `sessions.health`: a mean (`firstScreenMs`, `fps`, `slowShare`, `textureMb`) is left out with
+  fewer than 5 values behind it; `firstScreenP50`, `firstScreenP90` and `lengthP50` are `null` with
+  fewer than 5 counts in their buckets, each by the plain number (the `sessions` of the cells, not
+  their `count`, which the sample multiplies); `crashedPlayers` and `crashFreePlayers` are `null` with
+  fewer than 5 active players, in rows by time and by device, memory or screen (for those the
+  active players of the range and filters). `firstScreenMs` by time is the mean over the starts that carry
+  a load time (`sessions.loadDevice`), not over every start.
+
+**Debug builds.** A row whose every summed cell has a version ending in `-dev` (for
+`players.unique`, every `player_days` row counted) is a debug row: every value is a number, also
+under 5 and for the counts above, and the row carries `debug: true`. Any other row has no `debug`
+key and keeps the rule. `debug` is a reserved row key. It applies to `metrics.query` over cells,
+`sessions.health`, the distributions, `players.retention` and `players.unique`. It never applies
+where no version is stored or the value spans versions: `progress.cohort` (`funnel_players`), the
+"All games" card, the windows `week` and `month` of `players.active`, and `players.get`, `export`,
+`delete`.
+
+**A mixed row is judged by its real part.** Since a debug row is shown as numbers, a row that
+mixes debug and real cells could give its real part away: a dev row of 3 by version beside a day of
+5 tells 2 real sessions. So every under-5 test of a row that is not a debug row reads only the
+sessions (or players) of real versions; the values it returns, `sessions` among them, stay the
+totals. A row with no debug cell is unchanged.
+
+- Sessions, means, sums, buckets and active players: the `sessions` of the cells whose version is
+  not a debug version (over keys, the same largest-per-place sum over those cells).
+- A player value of `metric_players`: the `behind` of the row read less the `behind` of the debug
+  versions' rows of the same day, keys and platform level, a lower bound (a player seen in two
+  versions is taken off twice, which only hides more). When those rows were not stored, a mixed
+  row's player value is `null` with `"few"`.
+- `players.unique`: the players none of whose counted rows is of a debug version.
+- `perPlayer` is shown under the debug path only when the row and its `players.active` cells are
+  all debug; otherwise the rule above applies to both.
+- The windows of `players.active` keep the rule on their total.
+
+In code the debug case is its own path (`shown`, `playersShown`, `isHidden` of `suppress.ts`, each
+taking a `RowPart` with `debug` and `real` and no default); `suppress`, `playersOf` and `isSmall`
+keep the rule for every caller.
+
+The debug verdict and the real part are aggregates (`MIN(…)`, `SUM(IIF(…))`) over the cells each
+query already reads, and the debug versions' player rows come from the statement that already reads
+every stored player row of the metric and range; the `sessions` of a row over keys is a nested
+`GROUP BY` over the same cells. `sessions.health` by time
+reads the `sessions.loadDevice` cells of the range in place of `sessions.count`, and by phone the
+`players.active` cells of the range besides its own. No read scans more than the cells of its
+metrics and range.
+
 ## Events
 
 None. The plugin emits no events.

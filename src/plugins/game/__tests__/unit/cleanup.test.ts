@@ -62,7 +62,7 @@ describe("cleanup of the collector", () => {
     const records = JSON.parse(state.transport.queue.at(-1)?.body ?? "{}")
       .records as PacketRecord[];
     const end = records.find(record => record.name === "session.end");
-    expect(end?.a).toEqual({ status: "ok" });
+    expect(end?.a).toEqual({ status: "ok", seconds: 0 });
     const summary = records.find(record => record.name === "perf.summary");
     expect(summary?.a.fps).toBeGreaterThan(0);
   });

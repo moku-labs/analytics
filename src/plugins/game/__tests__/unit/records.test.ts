@@ -118,7 +118,7 @@ describe("records", () => {
 
     expect(state.records.buffer.map(({ name, sev, a }) => ({ name, sev, a }))).toEqual([
       { name: "log.save.failed", sev: "warn", a: { code: 3 } },
-      { name: "log.unknown", sev: "error", a: {} }
+      { name: "log.unknown", sev: "error", a: { event: "render:boom" } }
     ]);
   });
 });

@@ -4,12 +4,14 @@
  * first; the contexts removed, oldest first; stacks down to 500 characters. Session records and the
  * errors themselves are never cut, and a packet is never dropped because of a context. Ordinary
  * records and stacks cut are counted; a context reduced or removed counts nothing, its `cut` says
- * so.
+ * so. The body of a queued packet is read here too: its id, and the text of a send with `held`.
  */
 import type { Packet, PacketRecord } from "../../../protocol";
 import { utf8Length } from "../../../protocol/context";
+import { secondMs } from "../calendar";
 import { isLasting } from "../lasting";
 import { isObject } from "../store";
+import type { QueuedPacket } from "../types";
 
 /** A stack cut keeps this many characters. */
 const shortStack = 500;
@@ -156,4 +158,56 @@ export function fitPacket(packet: Packet, limit: number, base: number): Fitted |
   // Cut 4: the stacks, down to the short stack; the last one, so the packet may still not fit.
   for (const record of errors) cuts += cutStack(record, shortStack);
   return measure();
+}
+
+/**
+ * A queued body read back as an object, or `undefined` when it is not JSON of an object.
+ *
+ * @param body - The packet's JSON text.
+ * @returns Its members.
+ */
+function parsedBody(body: string): Record<string, unknown> | undefined {
+  try {
+    const packet: unknown = JSON.parse(body);
+    return isObject(packet) ? packet : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The id of a queued packet: the nonce the signed time of its answer must carry.
+ *
+ * @param body - The packet's JSON text.
+ * @returns The id, or `""` for a body that is not a packet.
+ */
+export function packetIdOf(body: string): string {
+  const packet = parsedBody(body);
+  return typeof packet?.packet === "string" ? packet.packet : "";
+}
+
+/**
+ * The text a send signs and posts: the entry's body with `held`, the seconds since its packing
+ * with millisecond precision. The body as it is for an entry an older install queued (no `at`), a
+ * device clock that went back, a body that is not a packet, and a body that `held` would push over
+ * `packetBytes`. The entry is not changed: a retry works `held` out again.
+ *
+ * @param entry - The queued packet.
+ * @param now - `seams.now()` of this send.
+ * @param packetBytes - The byte cap of a body.
+ * @returns The text to sign and post.
+ */
+export function sentBody(entry: QueuedPacket, now: number, packetBytes: number): string {
+  // No wait to report: an entry of an older install, or a device clock that went back.
+  const { at, body } = entry;
+  if (at === undefined || now < at) return body;
+
+  // A body that is no packet goes as it is.
+  const packet = parsedBody(body);
+  if (packet === undefined) return body;
+
+  // The body with `held`, unless it would pass the cap.
+  const held = Math.round(now - at) / secondMs;
+  const text = JSON.stringify({ ...packet, held });
+  return utf8Length(text) <= packetBytes ? text : body;
 }

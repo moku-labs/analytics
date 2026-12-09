@@ -1,6 +1,7 @@
 /**
  * @file game plugin — `transport`: packs the buffer into a packet of contract 01, keeps the queue,
- * and sends one request at a time after the first `flow:rest`, at most `packetsPerDay` a day. In
+ * and sends one request at a time after the first `flow:rest`, at most `packetsPerDay` a day, each
+ * with `held`, the seconds it waited since its packing, signed with the body. In
  * `dev` mode a packet is one `ctx.log.info` line and is not sent. The server's word (`control`, a
  * quiet period, the pause after failed sends) is kept under `control`, the day count under `last`.
  */
@@ -15,7 +16,7 @@ import { isCount, isObject, readKey, writeKey } from "../store";
 import type { QueuedPacket, Scope, SessionState } from "../types";
 import { ingestUrl, maxTextChars, post } from "../wire";
 import { createForgetSender } from "./forget";
-import { fitPacket } from "./pack";
+import { fitPacket, packetIdOf, sentBody } from "./pack";
 import { readQueue, trimQueue, writeQueue } from "./queue";
 import { isControl, outcomeOf, quietHoursOf, readAnswer, type SendOutcome } from "./send";
 
@@ -24,6 +25,12 @@ const platforms: ReadonlySet<string> = new Set<Platform>(["android", "ios", "web
 
 /** The id of a packet is this prefix and the random text of the seam; it is the nonce of the answer. */
 const packetIdPrefix = "p-";
+
+/**
+ * The bytes a packet keeps free under `packetBytes` for `held`: the text `,"held":` and a number of
+ * at most 15 characters, rounded up. A packet is fitted to `packetBytes - heldReserveBytes`.
+ */
+const heldReserveBytes = 24;
 
 /**
  * Envelope text of contract 01: at most `maxTextChars` characters of `[A-Za-z0-9 ._+/()-]`.
@@ -79,8 +86,8 @@ function fromOf(scope: Scope): PacketFrom {
 }
 
 /**
- * The packet of a session: its id, the schema version, the seconds since the session began, who and
- * what sent it, and the records.
+ * The packet of a session: its id, the schema version, the seconds from the session start to this
+ * packing (`sentAfter`), who and what sent it, and the records. `held` is added at each send.
  *
  * @param scope - The module scope.
  * @param session - The open session.
@@ -105,21 +112,6 @@ function buildPacket(
     records,
     dropped: 0
   };
-}
-
-/**
- * The id of a queued packet: the nonce the signed time of its answer must carry.
- *
- * @param body - The packet's JSON text.
- * @returns The id, or `""` for a body that is not a packet.
- */
-function packetIdOf(body: string): string {
-  try {
-    const packet: unknown = JSON.parse(body);
-    return isObject(packet) && typeof packet.packet === "string" ? packet.packet : "";
-  } catch {
-    return "";
-  }
 }
 
 /**
@@ -216,10 +208,10 @@ export function createTransportApi(
     const from = state.transport.from;
     const taken = records.take();
 
-    // Build the packet and cut it under the byte cap.
+    // Build the packet and cut it under the byte cap, with room for the `held` of its send.
     const packet = buildPacket(scope, session, from, taken);
     const unreported = state.core.dropped - state.transport.reported;
-    const fitted = fitPacket(packet, transport.packetBytes, unreported);
+    const fitted = fitPacket(packet, transport.packetBytes - heldReserveBytes, unreported);
     if (fitted === undefined) {
       drop(state, taken.length);
       return;
@@ -227,12 +219,13 @@ export function createTransportApi(
     drop(state, fitted.cuts);
     state.transport.reported = state.core.dropped;
 
-    // A dev page logs the packet; any other page queues it.
+    // A dev page logs the packet; any other page queues it with the device time of its packing.
     if (devLog()) {
       scope.log?.info("analytics:packet", fitted.body);
       return;
     }
-    const entry = { day: today(), body: fitted.body, bytes: utf8Length(fitted.body) };
+    const at = seams.now();
+    const entry = { day: dayOf(at), body: fitted.body, bytes: utf8Length(fitted.body), at };
     keep([...state.transport.queue, entry]);
   };
 
@@ -313,12 +306,13 @@ export function createTransportApi(
     const sent = network.last.day === day ? network.last.sent : 0;
     if (sent >= transport.packetsPerDay) return;
 
-    // Count the send, then post the packet signed with the project key.
+    // Count the send, then post the packet with its wait, signed with the project key.
     network.last = { day, sent: sent + 1 };
     writeKey(scope, "last", network.last);
     state.transport.sending = true;
-    const url = ingestUrl(config.endpoint, config.project, sign(config.key, entry.body));
-    post(scope, guard, { url, body: entry.body, done: answer => settle(entry, answer) });
+    const body = sentBody(entry, now, transport.packetBytes);
+    const url = ingestUrl(config.endpoint, config.project, sign(config.key, body));
+    post(scope, guard, { url, body, done: answer => settle(entry, answer) });
   };
 
   return {
