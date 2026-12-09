@@ -5,6 +5,20 @@ import type { FamilyFields } from "./types";
 
 const noFields = Object.freeze<FamilyFields>({});
 
+/** The most characters of the `event` of `log.unknown`. */
+const logEventChars = 64;
+
+/**
+ * The `event` of `log.unknown`: the event of a log entry the schema does not know, as code and the
+ * engine write it (`assets: texture is not loaded yet`), 1 to 64 characters of
+ * `[A-Za-z0-9_ :.,-]`. Anything else is left out on the phone and dropped as a field on the server.
+ *
+ * @example
+ * logEventPattern.test("renderer: no texture for asset key"); // true
+ * logEventPattern.test("{ secret }"); // false
+ */
+export const logEventPattern = /^[\w :.,-]{1,64}$/;
+
 const progressFields = Object.freeze<FamilyFields>({
   track: { list: "track" },
   step: { list: "step" },
@@ -49,8 +63,9 @@ const perfFields = Object.freeze<FamilyFields>({
  * The family table: framework record name -> its fields and kinds. A `{ list }` kind takes a value
  * from the schema's list, a `{ text }` kind is text from code cut to that many characters (N6), an
  * `"identifier"` is at most 64 characters of `[A-Za-z0-9._/-]`, a `"context"` is the trimmed game
- * state of an error (`ErrorContext`). `log.<event>` names other than
- * `log.unknown` and the free `game.*` events come from the schema.
+ * state of an error (`ErrorContext`). `session.end.seconds` is the session's time in the
+ * foreground; `log.unknown.event` the name of the log event, never its data. `log.<event>` names
+ * other than `log.unknown` and the free `game.*` events come from the schema.
  *
  * @example
  * families["error.exception"]?.message; // { text: 300 }
@@ -63,7 +78,8 @@ export const families: Readonly<Record<string, FamilyFields>> = Object.freeze({
   "session.end": Object.freeze({
     status: ["ok", "exited", "unhandled", "crashed", "abnormal"],
     screen: "identifier",
-    session: "identifier"
+    session: "identifier",
+    seconds: "number"
   }),
   "session.background": noFields,
   "session.resume": noFields,
@@ -84,7 +100,7 @@ export const families: Readonly<Record<string, FamilyFields>> = Object.freeze({
   "error.rejection": errorFields,
   "error.flow": errorFields,
   "error.gpu-lost": errorFields,
-  "log.unknown": noFields,
+  "log.unknown": Object.freeze({ event: { text: logEventChars } }),
   "perf.summary": perfFields,
   "perf.slow-screen": perfFields,
   "support.opened": noFields

@@ -171,7 +171,13 @@ const envelopeRows: readonly FieldRow[] = [
     where: "packet",
     field: "sentAfter",
     kind: "number",
-    note: "seconds from the start to sending"
+    note: "seconds from the start to packing"
+  },
+  {
+    where: "packet",
+    field: "held",
+    kind: "number",
+    note: "seconds the packet waited on the phone before this send"
   },
   { where: "packet", field: "dropped", kind: "number", note: "records left out by the limits" },
   { where: "from", field: "game", kind: "text", note: "the game's name" },
@@ -256,6 +262,9 @@ function described(kind: FamilyKind, schema: Schema): [kind: string, note: strin
   return [`one of: ${kind.join(", ")}`, listed];
 }
 
+/** The note of the `event` of `log.unknown`: text from code, but the name of a log event. */
+const logEventNote = "the name of a log event in the game's or the engine's code, never its data";
+
 /**
  * The rows of every field of every record name of a schema.
  *
@@ -266,7 +275,8 @@ function recordRows(source: Schema): FieldRow[] {
   return Object.entries(source.fields).flatMap(([name, kinds]) =>
     Object.entries(kinds).map(([field, kind]): FieldRow => {
       const [kindText, note] = described(kind, source);
-      return { where: name, field, kind: kindText, note };
+      const isLogEvent = name === "log.unknown" && field === "event";
+      return { where: name, field, kind: kindText, note: isLogEvent ? logEventNote : note };
     })
   );
 }

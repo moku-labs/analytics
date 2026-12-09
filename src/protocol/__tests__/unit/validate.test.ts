@@ -317,6 +317,62 @@ describe("flags: a crashed end and a purchase", () => {
   });
 });
 
+describe("held, the event of log.unknown, and an old server", () => {
+  // Catches a server that refuses the packets of a client without `held` or of one with it, stores
+  // a `held` that is no time, or refuses a whole packet for a bad `held`.
+  it("isPacket takes a packet with or without held; checkPacket keeps 12.5 and leaves out a bad one", () => {
+    expect(isPacket(packetOf([], { held: 12.5 }))).toBe(true);
+    expect(isPacket(packetOf([]))).toBe(true);
+    const kept = okOf(checkPacket(packetOf([], { held: 12.5 }), schema, defaultSwitches));
+    expect(kept.packet.held).toBe(12.5);
+
+    for (const held of [-1, "x", Number.POSITIVE_INFINITY]) {
+      const raw = { ...rawPacketOf(), held };
+      const result = okOf(checkPacket(raw, schema, defaultSwitches));
+      expect(result.packet, String(held)).not.toHaveProperty("held");
+    }
+  });
+
+  // The privacy rule on the server: catches a forged or an older `log.unknown` that carries free
+  // text or the player id in `event` into storage, and a bad event that ends the pass.
+  it("drops a log.unknown event with a { or the player id as a field and keeps the record", () => {
+    const clean = record("log.unknown", { event: "assets: texture is not loaded yet" });
+    const brace = record("log.unknown", { event: "render {secret}" });
+    const leak = record("log.unknown", { event: `profile ${playerId}` });
+    const result = okOf(checkPacket(packetOf([clean, brace, leak]), schema, defaultSwitches));
+    expect(result.packet.records.map(({ a }) => a)).toEqual([
+      { event: "assets: texture is not loaded yet" },
+      {},
+      {}
+    ]);
+    expect(result.droppedFields).toBe(2);
+  });
+
+  // Catches a packet of the new client refused or quarantined by a server whose schema does not
+  // know `session.end.seconds` and `log.unknown.event` yet (packages 0.0.2 to 0.0.5).
+  it("a schema without seconds and event accepts a packet with held, seconds and event", () => {
+    const old = {
+      ...schema,
+      fields: {
+        ...schema.fields,
+        "session.end": {
+          status: ["ok", "exited", "unhandled", "crashed", "abnormal"],
+          screen: "identifier",
+          session: "identifier"
+        },
+        "log.unknown": {}
+      }
+    } as const;
+    const records = [
+      record("session.end", { status: "ok", seconds: 150 }),
+      record("log.unknown", { event: "assets: texture is not loaded yet" })
+    ];
+    const result = okOf(checkPacket(packetOf(records, { held: 7200 }), old, defaultSwitches));
+    expect(result.packet.records.map(({ a }) => a)).toEqual([{ status: "ok" }, {}]);
+    expect(result.droppedFields).toBe(2);
+  });
+});
+
 describe("isPacket: a three-letter region is not-a-packet", () => {
   // Catches a region check that takes any text: a region is two capital letters or nothing.
   it.each([

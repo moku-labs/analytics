@@ -62,8 +62,15 @@ ctx.require(analyticsPlugin).track(track.record("album.packOpened", { rarity: "r
 ```
 
 `project: ""` switches the plugin off. The API is `track`, `flush`, `status`, `receipts.check`,
-`support.mailto` and `forget`. The config keys, the error context, consent, the server time, receipts
-and forgetting a player are in [the game plugin README](src/plugins/game/README.md).
+`support.mailto` and `forget`. The config keys, sessions, sending, logs, the error context, consent,
+the server time, receipts and forgetting a player are in
+[the game plugin README](src/plugins/game/README.md).
+
+A session's length is its time in the foreground: `session.end` carries `seconds`, also the late end
+of a session the system killed in the background. A packet carries `sentAfter`, the seconds from the
+session start to its packing, and `held`, the seconds it waited on the phone before the send, so the
+server can work out when each record happened. A log warning or error the schema does not know is
+`log.unknown` with the name of its event (never its data), at most 5 of one event a session.
 
 ## Server side
 
@@ -108,6 +115,9 @@ deploy triggers. The config, the API, source maps, receipts and the forget endpo
   `transactionId`, `token`, `proof`, `receipt`, `email`, `password` or `purchase`, and any string
   containing the player's analytics id, are never sent.
 - A game can list more paths to leave out with `schema.context.exclude`.
+- A log entry the schema does not know sends only the name of its event, 1 to 64 characters of
+  `[A-Za-z0-9_ :.,-]`, and never its data; the server drops a name with other characters or the
+  player's analytics id.
 - A purchase proof is sent to the server and then forgotten: it is not stored and not logged.
 - The Google receipt check reads its service account from the secret `ANALYTICS_GOOGLE_SERVICE_ACCOUNT`.
   Nothing of the secret or of a token is logged or stored.

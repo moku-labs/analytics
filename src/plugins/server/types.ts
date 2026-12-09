@@ -413,14 +413,19 @@ export type ProjectInput = {
 };
 
 /**
- * A stored packet as the read API returns it: `player` only when the call named that id.
+ * A stored packet as the read API returns it (`records.session`, the packets of `players.export`):
+ * the packet's body as stored, `player` only when the call named that id, and `receivedAt`, the
+ * server time the packet was received. A packet of a client of 0.0.6 or later also carries `held`
+ * in its body: the seconds it waited on the phone before it was sent.
  *
  * @example
- * const stored: StoredPacket = { packet: "p-7f3a", schema: "1-0-0", sentAfter: 541.2, from, session: { id: "s-91c2", sample: 1 }, records: [], dropped: 0 };
+ * const stored: StoredPacket = { packet: "p-7f3a", schema: "1-0-0", sentAfter: 541.2, from, session: { id: "s-91c2", sample: 1 }, records: [], dropped: 0, receivedAt: 1_765_000_000_000 };
  */
 export type StoredPacket = Omit<Packet, "player"> & {
   /** The player block, only when the call named the id. */
   player?: { id: string };
+  /** Server time the packet was received, ms. */
+  receivedAt: number;
 };
 
 /**
@@ -450,7 +455,9 @@ export type UniqueQuery = ProjectInput & {
 };
 
 /**
- * The answer of `players.unique`.
+ * The answer of `players.unique`. A group whose every `player_days` row counted has a version
+ * ending in `-dev` is a debug row: its players are a number also under 5, and it carries
+ * `debug: true`.
  *
  * @example
  * const answer: UniqueAnswer = { estimated: false, rows: [{ platform: "android", players: 2210, playersWhy: null }] };
@@ -464,6 +471,8 @@ export type UniqueAnswer = {
     country?: string;
     players: number | null;
     playersWhy: "few" | null;
+    /** `true` on a debug row; absent otherwise. */
+    debug?: true;
   }[];
 };
 

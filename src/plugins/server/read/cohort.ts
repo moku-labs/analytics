@@ -4,11 +4,23 @@
  * after the week began; an estimate when the night counted part of the players); and
  * `players.retention`, `cohort` and `returned` of each install week and day N from
  * `metrics_detail`. The weeks are those of the range's days; a row's `day` is its week's Monday.
+ * A `players.retention` row whose every cell (returned and cohort) is of a debug build is shown
+ * with `debug: true` (delta P1); any other row is judged by the players of its cells of real
+ * versions. `funnel_players` holds no version, so `progress.cohort` keeps the rule for every row.
  */
 import { funnelDays } from "../bounds";
 import { addDays, dayOf, isoWeek } from "../calendar";
 import { rowsOf, whereOf } from "../sql";
-import { missing, none, type PlayersValue, playersOf, suppress } from "../suppress";
+import {
+  debugKey,
+  debugSql,
+  missing,
+  none,
+  type PlayersValue,
+  playersOf,
+  realSql,
+  shown
+} from "../suppress";
 import { ignoredOf } from "./cells";
 import { dayStatements, daysOf, detailOf, sampled } from "./days";
 import type { MetricRow, MetricsAnswer, MetricsQuery } from "./types";
@@ -26,8 +38,18 @@ type FunnelCell = {
 /** The last night the funnel was counted, and how. */
 type FunnelNight = { day: string; funnel: string };
 
-/** One summed cell of `metrics_detail` by install week (and day N). */
-type WeekCell = { week: string; dayN: string; count: number; sessions: number };
+/**
+ * One summed cell of `metrics_detail` by install week (and day N); `debug` is 1 when every cell
+ * summed has a debug version, `real` the `sessions` (players) of the cells of real versions.
+ */
+type WeekCell = {
+  week: string;
+  dayN: string;
+  count: number;
+  sessions: number;
+  real: number;
+  debug: number;
+};
 
 /**
  * The Monday of an ISO week.
@@ -173,7 +195,7 @@ export async function queryCohort(
  * Answers `players.retention` from `metrics_detail`: per install week and day N, `cohort` (the
  * week's `players.new`) and `returned` (its `players.retention` cells of day N). Each player is
  * new once and returns on day N once, so both add up over the days; the under-5 rule reads the
- * players behind each.
+ * players of real versions behind each, unless every cell of the row is of a debug build.
  *
  * @param database - The game database.
  * @param query - A checked query of `players.retention`.
@@ -190,7 +212,8 @@ export async function queryRetention(
   const sums = (metric: string, dayN: string) =>
     database
       .prepare(
-        `SELECT install_week AS week, ${dayN} AS dayN, SUM(count) AS count, SUM(sessions) AS sessions
+        `SELECT install_week AS week, ${dayN} AS dayN, SUM(count) AS count, SUM(sessions) AS sessions,
+           ${realSql("SUM")} AS real, ${debugSql()} AS debug
          FROM metrics_detail WHERE metric = '${metric}' AND install_week >= ?1 AND install_week <= ?2${where.sql}
          GROUP BY 1, 2 ORDER BY 1, CAST(dayN AS INTEGER)`
       )
@@ -203,14 +226,16 @@ export async function queryRetention(
   const cohortOf = new Map(rowsOf<WeekCell>(cohorts).map(cell => [cell.week, cell]));
   const rows = rowsOf<WeekCell>(returned).map(cell => {
     const cohort = cohortOf.get(cell.week);
+    const debug = cell.debug === 1 && (cohort === undefined || cohort.debug === 1);
     return {
       day: mondayOf(cell.week),
       installWeek: cell.week,
       dayN: cell.dayN,
-      cohort: cohort ? suppress(cohort.count, cohort.sessions) : 0,
-      returned: suppress(cell.count, cell.sessions),
-      sessions: suppress(cell.sessions, cell.sessions),
-      ...missing("filter")
+      cohort: cohort ? shown(cohort.count, { debug, real: cohort.real }) : 0,
+      returned: shown(cell.count, { debug, real: cell.real }),
+      sessions: shown(cell.sessions, { debug, real: cell.real }),
+      ...missing("filter"),
+      ...debugKey(debug)
     };
   });
   const known = daysOf(days, through);

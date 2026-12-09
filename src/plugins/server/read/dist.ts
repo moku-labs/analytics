@@ -5,11 +5,13 @@
  * `count`. Bucket counts add up over days, versions and platforms; the percentile is the
  * geometric middle of the bucket that holds the rank, within a quarter of the value at 2 buckets
  * per doubling and within a half at 1. The days of the range left out are named in
- * `detail.folded`, the last counted day is `detail.through`.
+ * `detail.folded`, the last counted day is `detail.through`. A row whose every bucket cell is of
+ * a debug build is shown with `debug: true` (delta P1); any other row is judged by the sessions of
+ * its bucket cells of real versions, and shows its total.
  */
 import { edgeOf } from "../../../protocol";
 import { rowsOf, whereOf } from "../sql";
-import { missing, suppress } from "../suppress";
+import { debugKey, debugSql, missing, realSql, shown } from "../suppress";
 import { type Group, groupsOf, ignoredOf } from "./cells";
 import { dayStatements, daysOf, sampled } from "./days";
 import type { MetricShape } from "./roles";
@@ -24,11 +26,26 @@ type BucketCell = {
   bucket: number;
   count: number;
   sessions: number;
+  /** The `sessions` of the stored cells of the bucket whose version is not a debug version. */
+  real: number;
+  /** 1 when every stored cell of the bucket has a debug version. */
+  debug?: number;
   [group: `g${number}`]: string;
 };
 
-/** The buckets of one row being summed. */
-type Summed = { day: string; values: string[]; counts: number[]; total: number; sessions: number };
+/**
+ * The buckets of one row being summed; `debug` while every cell summed is of a debug build, `real`
+ * the sessions of the cells of real versions.
+ */
+type Summed = {
+  day: string;
+  values: string[];
+  counts: number[];
+  total: number;
+  sessions: number;
+  real: number;
+  debug: boolean;
+};
 
 /**
  * A percentile from summed bucket counts: the bucket that holds the rank (the nearest rank,
@@ -105,7 +122,7 @@ function bucketStatement(
   return database
     .prepare(
       `SELECT day, ${columns}CAST(${shape.buckets?.column ?? "k1"} AS INTEGER) AS bucket,
-         SUM(count) AS count, SUM(sessions) AS sessions
+         SUM(count) AS count, SUM(sessions) AS sessions, ${realSql("SUM")} AS real, ${debugSql()} AS debug
        FROM metrics WHERE metric = ?1 AND day >= ?2 AND day <= ?3
          AND day IN (SELECT day FROM days WHERE dist = 'full')${where.sql}
        GROUP BY ${order} ORDER BY ${order}`
@@ -131,19 +148,23 @@ function summed(cells: readonly BucketCell[], groups: readonly Group[], byDay: b
       values,
       counts: emptyBuckets(),
       total: 0,
-      sessions: 0
+      sessions: 0,
+      real: 0,
+      debug: true
     };
     addBucket(row.counts, cell.bucket, cell.count);
     row.total += cell.count;
     row.sessions += cell.sessions;
+    row.real += cell.real;
+    row.debug &&= cell.debug === 1;
     rows.set(key, row);
   }
   return [...rows.entries()].toSorted(([a], [b]) => (a < b ? -1 : 1)).map(([, row]) => row);
 }
 
 /**
- * One answer row: `day` when grouped by it, the groups, `p50`, `p90`, `count`, `sessions` and no
- * player value (a distribution is over sessions).
+ * One answer row: `day` when grouped by it, the groups, `p50`, `p90`, `count`, `sessions`, no
+ * player value (a distribution is over sessions) and, on a debug row, `debug: true`.
  *
  * @param row - The summed row.
  * @param groups - The groups.
@@ -159,14 +180,15 @@ function rowOf(
 ): MetricRow {
   const out: MetricRow = byDay ? { day: row.day } : {};
   for (const [index, group] of groups.entries()) out[group.name] = row.values[index] ?? "";
-  const shown = (value: number) => suppress(value, row.sessions);
+  const given = (value: number) => shown(value, { debug: row.debug, real: row.real });
   return {
     ...out,
-    p50: shown(percentile(row.counts, 50, perDoubling)),
-    p90: shown(percentile(row.counts, 90, perDoubling)),
-    count: shown(row.total),
-    sessions: shown(row.sessions),
-    ...missing("filter")
+    p50: given(percentile(row.counts, 50, perDoubling)),
+    p90: given(percentile(row.counts, 90, perDoubling)),
+    count: given(row.total),
+    sessions: given(row.sessions),
+    ...missing("filter"),
+    ...debugKey(row.debug)
   };
 }
 

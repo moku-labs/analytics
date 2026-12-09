@@ -37,6 +37,12 @@ export function storeColumn(body: string): string {
   return body;
 }
 
+/** The columns a stored packet is built from: the body and the time it was received. */
+type StoredRow = { body: string; received: number };
+
+/** The `SELECT` list of a `StoredRow`. */
+const storedColumns = "body, received_at AS received";
+
 /**
  * The stored packet by row id, or `undefined` when it is gone. The `player` block is removed
  * unless the call named that very id.
@@ -44,9 +50,9 @@ export function storeColumn(body: string): string {
  * @param database - The game database.
  * @param packetId - The packet's row id.
  * @param player - The exact player id the call named, if any.
- * @returns The packet as stored.
+ * @returns The packet as stored, with `receivedAt`.
  * @example
- * await readStored(database, 41_230); // { packet: "p-7f3a", session: { … }, records: [ … ], … } without `player`
+ * await readStored(database, 41_230); // { packet: "p-7f3a", session: { … }, records: [ … ], receivedAt: 1_765_000_000_000, … } without `player`
  */
 export async function readStored(
   database: D1Database,
@@ -54,25 +60,26 @@ export async function readStored(
   player?: string
 ): Promise<StoredPacket | undefined> {
   const row = await database
-    .prepare("SELECT body FROM packets WHERE id = ?")
+    .prepare(`SELECT ${storedColumns} FROM packets WHERE id = ?`)
     .bind(packetId)
-    .first<{ body: string }>();
+    .first<StoredRow>();
   if (!row || row.body === "") return undefined;
-  return storedOf(row.body, player);
+  return storedOf(row, player);
 }
 
 /**
- * A stored packet with the `player` block removed unless the call named that very id.
+ * A stored packet with its received time, and with the `player` block removed unless the call
+ * named that very id.
  *
- * @param body - The `body` column.
+ * @param row - The `body` and `received_at` columns.
  * @param player - The exact player id the call named, if any.
  * @returns The packet as the read API returns it.
  */
-function storedOf(body: string, player?: string): StoredPacket {
-  const stored: Packet = JSON.parse(body);
-  if (stored.player.id === player) return stored;
+function storedOf(row: StoredRow, player?: string): StoredPacket {
+  const stored: Packet = JSON.parse(row.body);
+  if (stored.player.id === player) return { ...stored, receivedAt: row.received };
   const { player: _player, ...withoutPlayer } = stored;
-  return withoutPlayer;
+  return { ...withoutPlayer, receivedAt: row.received };
 }
 
 /**
@@ -82,19 +89,19 @@ function storedOf(body: string, player?: string): StoredPacket {
  *
  * @param database - The game database.
  * @param packet - The packet's own id.
- * @returns The packet as stored, without `player`.
+ * @returns The packet as stored, without `player`, with `receivedAt`.
  * @example
- * await readPacket(database, "p-7f3a"); // { packet: "p-7f3a", session: { … }, records: [ … ], … }
+ * await readPacket(database, "p-7f3a"); // { packet: "p-7f3a", session: { … }, records: [ … ], receivedAt: 1_765_000_000_000, … }
  */
 export async function readPacket(
   database: D1Database,
   packet: string
 ): Promise<StoredPacket | undefined> {
   const row = await database
-    .prepare("SELECT body FROM packets WHERE packet = ?")
+    .prepare(`SELECT ${storedColumns} FROM packets WHERE packet = ?`)
     .bind(packet)
-    .first<{ body: string }>();
-  return row && row.body !== "" ? storedOf(row.body) : undefined;
+    .first<StoredRow>();
+  return row && row.body !== "" ? storedOf(row) : undefined;
 }
 
 /**
@@ -140,13 +147,13 @@ export async function searchPackets(
   const byPlayer = player === undefined ? "" : ` AND player = ?${3 + values.length}`;
   const result = await database
     .prepare(
-      `SELECT day, version, device, session, body FROM packets WHERE id >= ?1 AND id < ?2 AND body <> ''${where}${byPlayer} ORDER BY id DESC`
+      `SELECT day, version, device, session, ${storedColumns} FROM packets WHERE id >= ?1 AND id < ?2 AND body <> ''${where}${byPlayer} ORDER BY id DESC`
     )
     .bind(window.from, window.to, ...values, ...(player === undefined ? [] : [player]))
-    .all<Omit<Found, "packet"> & { body: string }>();
-  return result.results.map(({ body, ...columns }) => ({
+    .all<Omit<Found, "packet"> & StoredRow>();
+  return result.results.map(({ body, received, ...columns }) => ({
     ...columns,
-    packet: storedOf(body, player)
+    packet: storedOf({ body, received }, player)
   }));
 }
 
@@ -180,19 +187,22 @@ export function playerPackets(
   range: IdRange
 ): D1PreparedStatement {
   return database
-    .prepare("SELECT body FROM packets WHERE id >= ? AND id < ? AND player = ? ORDER BY id")
+    .prepare(
+      `SELECT ${storedColumns} FROM packets WHERE id >= ? AND id < ? AND player = ? ORDER BY id`
+    )
     .bind(range.from, range.to, player);
 }
 
 /**
- * The packets of a `playerPackets` result, with the `player` block of that id kept.
+ * The packets of a `playerPackets` result, with the `player` block of that id kept and the time
+ * each was received.
  *
  * @param result - The statement's result.
  * @param player - The exact player id the call named.
  * @returns The packets.
  */
 export function packetsOf(result: D1Result | undefined, player: string): StoredPacket[] {
-  return rowsOf<{ body: string }>(result).map(row => storedOf(row.body, player));
+  return rowsOf<StoredRow>(result).map(row => storedOf(row, player));
 }
 
 /**

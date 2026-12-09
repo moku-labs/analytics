@@ -95,12 +95,14 @@ export type PacketRecord = {
 };
 
 /**
- * One packet as the game sends it (contract 01, as changed by spec 04: `player`, `session`).
+ * One packet as the game sends it (contract 01, as changed by spec 04: `player`, `session`; and by
+ * 0.9.0: `held`). A record happened at about `received - held - (sentAfter - t)` seconds; without
+ * `held` (a client before 0.0.6) the wait in the queue is unknown.
  *
  * @example
  * const packet: Packet = {
- *   packet: "p-7f3a", schema: "1-0-0", sentAfter: 541.2, from, player: { id: "Qm3x0c1bq7yJfT2aV9dKzA" },
- *   session: { id: "s-91c2", sample: 1 }, records: [], dropped: 0
+ *   packet: "p-7f3a", schema: "1-0-0", sentAfter: 541.2, held: 7200, from,
+ *   player: { id: "Qm3x0c1bq7yJfT2aV9dKzA" }, session: { id: "s-91c2", sample: 1 }, records: [], dropped: 0
  * };
  */
 export type Packet = {
@@ -108,8 +110,14 @@ export type Packet = {
   packet: string;
   /** Schema version, `"MODEL-REVISION-ADDITION"`. */
   schema: string;
-  /** Seconds from the session start to the moment of sending. */
+  /** Seconds from the session start to the packing of the packet; it keeps this value in the queue. */
   sentAfter: number;
+  /**
+   * Seconds the packet waited on the phone between its packing and this send, with millisecond
+   * precision, `>= 0`. Worked out again at every send and signed with the body; absent from a
+   * client before 0.0.6, from a packet an older install queued, and when the device clock went back.
+   */
+  held?: number;
   /** Where the packet comes from. */
   from: PacketFrom;
   /** The random player id: 22 characters of `[A-Za-z0-9_-]`. */

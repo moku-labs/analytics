@@ -128,9 +128,10 @@ export type ProjectView = {
 };
 
 /**
- * A value of a metric row: a group key, a number, a hidden number, or `null`. No boolean
- * (contract 10 §11, N14). The `sums` of a `game.<name>` row is a field -> sum object, each sum
- * `null` when the row is small (contract 0.6.2).
+ * A value of a metric row: a group key, a number, a hidden number, or `null`. The `sums` of a
+ * `game.<name>` row is a field -> sum object, each sum `null` when the row is small (contract
+ * 0.6.2). The one boolean is `true` of the reserved key `debug` (delta P1): no group can be named
+ * so, the group names are fixed by the metric shapes.
  *
  * @example
  * const value: CellValue = { value: null, suppressed: true };
@@ -138,18 +139,30 @@ export type ProjectView = {
 export type CellValue =
   | string
   | number
+  | true
   | null
   | Suppressed
   | Readonly<Record<string, number | null>>;
 
 /**
- * One row of `metrics.query`: `day`, the group keys of `by`, the metric's values, `sessions`
- * (packets behind the cell), `players` and `playersWhy`. A `dist.*` row asked with a `by` without
- * `"day"` covers the whole range and has no `day`. The keys of each metric are listed in contract
- * 10 §12, generated from `read/roles.ts`.
+ * One row of `metrics.query`: `day`, the group keys of `by`, the metric's values, `sessions`,
+ * `players` and `playersWhy`. A `dist.*` row asked with a `by` without `"day"` covers the whole
+ * range and has no `day`. The keys of each metric are listed in contract 10 §12, generated from
+ * `read/roles.ts`.
+ *
+ * `sessions` is the packets behind the row, at least: a row that sums cells over a key it is not
+ * grouped by (`k1` or `k2`) takes, per day, version, platform (and country and install week on the
+ * detail table), the largest `sessions` of those cells, then the sum of these, since one packet can
+ * be in several of them. The under-5 rule reads that number; `perPlayer` is hidden also when fewer
+ * than 5 players are active in its group.
+ *
+ * A debug row, every cell of it from a version ending in `-dev`, carries every value as a number
+ * and `debug: true`; any other row has no `debug` key and keeps the rule. The windows of
+ * `players.active` (`week`, `month`) and `progress.cohort` keep the rule for every row.
  *
  * @example
  * const row: MetricRow = { day: "2026-12-01", currency: "crystals", where: "starBank", count: 412, sum: 10_300, sessions: 380, players: 210, playersWhy: null };
+ * const debugRow: MetricRow = { day: "2026-12-08", count: 2, perPlayer: 1, sessions: 2, players: 2, playersWhy: null, debug: true };
  */
 export type MetricRow = Record<string, CellValue>;
 
@@ -240,7 +253,10 @@ export type StatusCounts = {
  * `status`, `firstScreenMs`, `fps`, `slowShare`, `textureMb` and `crashedPlayers`, and a `device`
  * row also the `ramGb` most of its sessions reported; rows by `screen` carry `status` and
  * `crashedPlayers`. A row of fewer than 5 sessions has its group keys, `sessions` hidden,
- * `players` and `playersWhy` only.
+ * `players` and `playersWhy` only. Inside a row each value has its own under-5 rule: a mean is left
+ * out with fewer than 5 values behind it, a percentile is `null` with fewer than 5 counts, and the
+ * player shares are `null` with fewer than 5 active players. A debug row (every cell from a
+ * version ending in `-dev`) carries every value and `debug: true`.
  *
  * @example
  * const row: HealthRow = { version: "1.0.3", sessions: 5210, status, crashFree: 0.974, firstScreenMs: 3100, fps: 57.8, players: 1210, playersWhy: null };
@@ -262,28 +278,42 @@ export type HealthRow = {
   status?: StatusCounts;
   /** Share of sessions that ended neither `crashed` nor `abnormal`. */
   crashFree?: number;
-  /** Mean time to the first screen, ms. */
+  /**
+   * Mean time to the first screen, ms, over the starts that carry a load time (the
+   * `sessions.loadDevice` cells); left out with fewer than 5 of them.
+   */
   firstScreenMs?: number;
-  /** Mean frames a second over the foreground stretches (one for each `perf.summary`), killed sessions included. */
+  /**
+   * Mean frames a second over the foreground stretches (one for each `perf.summary`), killed
+   * sessions included; left out with fewer than 5 stretches.
+   */
   fps?: number;
-  /** Share of slow frames, by `device` or `ramGb`. */
+  /** Share of slow frames, by `device` or `ramGb`; left out with fewer than 5 values. */
   slowShare?: number;
-  /** Mean texture memory, MB, by `device` or `ramGb`. */
+  /** Mean texture memory, MB, by `device` or `ramGb`; left out with fewer than 5 values. */
   textureMb?: number;
-  /** Players with a crash. */
+  /**
+   * Players with a crash; `null` with fewer than 5 active players (by time, device, memory or screen).
+   */
   crashedPlayers?: number | null;
-  /** Share of players with no crash, 0 to 1, by `day` or `version`. */
+  /** Share of players with no crash, 0 to 1, by `day` or `version`; `null` with fewer than 5 active players. */
   crashFreePlayers?: number | null;
-  /** Median time to the first screen; `null` for a day not yet counted. */
+  /** Median time to the first screen; `null` for a day not yet counted and with fewer than 5 loads. */
   firstScreenP50?: number | null;
-  /** 90th percentile of the time to the first screen. */
+  /** 90th percentile of the time to the first screen; `null` like `firstScreenP50`. */
   firstScreenP90?: number | null;
-  /** Median session length, seconds; a killed session has no length and is left out. */
+  /**
+   * Median session length, seconds; `null` with fewer than 5 lengths. A session killed in the
+   * foreground has no length and is left out; one killed in the background has one when its
+   * client is 0.0.6 or later.
+   */
   lengthP50?: number | null;
   /** Players behind the row, or `null`. */
   players: number | null;
   /** Why `players` is `null`. */
   playersWhy: PlayersWhy | null;
+  /** `true` on a debug row: every cell of it from a version ending in `-dev`; absent otherwise. */
+  debug?: true;
 };
 
 /**
@@ -546,10 +576,13 @@ export type RecordsQuery = RangeInput & {
 
 /**
  * One row of `records.search`. A packet is referenced by its string packet id (contract 10 §11,
- * D17, D18).
+ * D17, D18). The row carries the time of its record (delta T4): `at`, worked out on the server
+ * from the time the packet was received, how long it waited on the phone (`held`, clients of 0.0.6
+ * and later) and the record's place in the session (`sentAfter - record.t`). A packet of an older
+ * client has no `held`: `at` then leaves the wait out and `atExact` is `false`.
  *
  * @example
- * const row: RecordRow = { day: "2026-12-05", version: "1.0.3", device: "SM-A266B", session: "s-91c2", packet: "p-7f3a", record };
+ * const row: RecordRow = { day: "2026-12-05", version: "1.0.3", device: "SM-A266B", session: "s-91c2", packet: "p-7f3a", receivedAt: 1_765_000_000_000, sentAfter: 100, held: 7200, at: 1_764_992_740_000, atExact: true, record };
  */
 export type RecordRow = {
   /** UTC day. */
@@ -562,6 +595,19 @@ export type RecordRow = {
   session: string;
   /** The packet's own id, the `{packet}` of `records.session`. */
   packet: string;
+  /** Server time the packet was received, ms. */
+  receivedAt: number;
+  /** The packet's `sentAfter`: seconds from the session start to the packing of the packet. */
+  sentAfter: number;
+  /** The packet's `held`: seconds it waited on the phone before it was sent; `null` when it has none. */
+  held: number | null;
+  /**
+   * Server time of the record, ms:
+   * `receivedAt - round((held ?? 0) * 1000) - round((sentAfter - record.t) * 1000)`.
+   */
+  at: number;
+  /** `true` when the packet has `held`, so `at` counts the wait; `false`: `at` is approximate. */
+  atExact: boolean;
   /** The record. */
   record: PacketRecord;
 };
@@ -1034,7 +1080,8 @@ export type ReadIssuesApi = {
 export type ReadRecordsApi = {
   /**
    * Records of level warn and above that match, at most 200 packets a page. Returned packets carry
-   * no player id unless the `player` filter named it.
+   * no player id unless the `player` filter named it. Each row carries the record's time `at`,
+   * exact (`atExact: true`) when the packet reports how long it waited on the phone.
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
@@ -1043,12 +1090,13 @@ export type ReadRecordsApi = {
    * @example
    * ```ts
    * const found = await app.analytics.read.records.search(env, dev, { project: "mm7k2", range: { from: "2026-12-04", to: "2026-12-05" }, sev: "error" });
-   * found; // { ok: true, value: { rows: [{ day: "2026-12-05", version: "1.0.3", record: { name: "error.uncaught", … }, … }], more: true, cursor: "41230" } }
+   * found; // { ok: true, value: { rows: [{ day: "2026-12-05", version: "1.0.3", held: 7200, at: 1_764_992_740_000, atExact: true, record: { name: "error.uncaught", … }, … }], more: true, cursor: "41230" } }
    * ```
    */
   search(env: WorkerEnv, actor: Actor, input: RecordsQuery): Promise<ReadResult<Page<RecordRow>>>;
   /**
-   * One whole stored packet, without the player id.
+   * One whole stored packet, without the player id, with `receivedAt`, the server time it was
+   * received.
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
@@ -1057,7 +1105,7 @@ export type ReadRecordsApi = {
    * @example
    * ```ts
    * const packet = await app.analytics.read.records.session(env, dev, { project: "mm7k2", packet: "p-7f3a" });
-   * packet; // { ok: true, value: { packet: "p-7f3a", session: { id: "s-91c2", sample: 1 }, records: [ … ], … } }
+   * packet; // { ok: true, value: { packet: "p-7f3a", receivedAt: 1_765_000_000_000, session: { id: "s-91c2", sample: 1 }, records: [ … ], … } }
    * ```
    */
   session(env: WorkerEnv, actor: Actor, input: PacketInput): Promise<ReadResult<StoredPacket>>;

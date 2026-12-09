@@ -63,7 +63,23 @@ const startCells: Cells = ({ a }, context) => {
   context.put("dist.load", String(bucketOf(ms, 2)), "", 1, 0);
 };
 
-const endCells: Cells = ({ a, t }, context) => {
+/**
+ * The length of a session from its `session.end`: `seconds`, its time in the foreground (0.0.6
+ * on); else `t` for an own end of an older client; else none, for the late end of a killed session,
+ * which carries the next session's `t`.
+ *
+ * @param record - The `session.end` record.
+ * @returns The seconds, or `undefined` when the length is not known.
+ */
+function lengthOf(record: PacketRecord): number | undefined {
+  const { a, t } = record;
+  if (isNumber(a.seconds)) return a.seconds;
+  if (typeof a.session === "string") return undefined;
+  return isNumber(t) ? t : 0;
+}
+
+const endCells: Cells = (record, context) => {
+  const { a } = record;
   const status = keyOf(a.status);
   const screen = keyOf(a.screen);
   const { put, device, ram } = context;
@@ -71,9 +87,9 @@ const endCells: Cells = ({ a, t }, context) => {
   put("sessions.byDevice", status, device, 1, 0);
   put("sessions.byRam", status, ram, 1, 0);
   put("sessions.byScreen", status, screen, 1, 0);
-  // The late end of a killed session carries its id and the next session's `t`: no length.
-  if (typeof a.session !== "string") {
-    const seconds = isNumber(t) ? t : 0;
+  // The length cells, whenever the length is known: also for a late end.
+  const seconds = lengthOf(record);
+  if (seconds !== undefined) {
     put("sessions.length", "", "", 1, seconds);
     put("dist.length", String(bucketOf(seconds, 2)), "", 1, 0);
   }

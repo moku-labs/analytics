@@ -4,10 +4,32 @@
  * one grouped `SELECT` per call, the under-5 rule on every value, and a player value only where a
  * row is exactly one stored row of `metric_players`. Unique counts are never added up: any other
  * row is `null` with `"filter"`.
+ *
+ * The `sessions` of a row that sums cells over a key it is not grouped by (`k1`, `k2`) is a lower
+ * bound (delta R1): one packet can be in several of those cells, so per day, version, platform
+ * (and country and install week on the detail table) the largest `sessions` is taken, then summed.
+ * `perPlayer` is also hidden with fewer than 5 active players (delta R2). A row whose every cell is
+ * of a debug build is shown with `debug: true` (delta P1), except the windows of `players.active`.
+ * Any other row is judged by its real part: the sessions of its cells of real versions, and for
+ * its player value the players of the stored row less those of the debug versions' stored rows of
+ * the same key and platform level (a lower bound). A window of `players.active` keeps the rule on
+ * its total.
  */
 import type { Schema } from "../../../protocol";
 import { listOf, placeColumns, rowsOf, whereOf } from "../sql";
-import { isSmall, missing, none, type PlayersValue, playersOf, suppress } from "../suppress";
+import {
+  debugKey,
+  debugSql,
+  debugSuffix,
+  isHidden,
+  missing,
+  none,
+  type PlayersValue,
+  playersShown,
+  type RowPart,
+  realSql,
+  shown
+} from "../suppress";
 import type { Filters, PlayersWhy } from "../types";
 import { type DayState, dayStatements, daysOf, dayWhy, detailOf, sampled, scaleOf } from "./days";
 import type { MetricShape } from "./roles";
@@ -26,14 +48,27 @@ export type Group = {
   column: string;
 };
 
-/** A grouped cell: the day, the group values `g0`, `g1`, … and the sums. */
+/**
+ * A grouped cell: the day, the group values `g0`, `g1`, … and the sums; `debug` is 1 when every
+ * stored cell summed into it has a debug version, `mixed` 1 when some do and some do not, `real`
+ * the `sessions` of the cells of real versions.
+ */
 type Grouped = {
   day: string;
   count: number;
   sum: number;
   sessions: number;
+  real: number;
+  debug?: number;
+  mixed?: number;
   [group: `g${number}`]: string;
 };
+
+/**
+ * The active players of a group: as counted, the plain number of those of real versions, and
+ * whether every `players.active` cell of the group has a debug version.
+ */
+type Active = { count: number; real: number; debug: boolean };
 
 /** One row of `metric_players`. */
 type PlayerCell = {
@@ -94,8 +129,19 @@ export function ignoredOf(
   return names.filter(name => listOf(filters?.[name]).length > 0);
 }
 
+/** The columns of a stored cell besides the day and the keys: a packet has one value of each. */
+const placeOf = {
+  metrics: "version, platform",
+  detail: "version, platform, country, install_week"
+};
+
 /**
- * The grouped `SELECT` of one metric's cells over the range.
+ * The grouped `SELECT` of one metric's cells over the range. The inner query sums the cells of one
+ * day, group and place (version, platform, and country and install week on the detail table),
+ * taking the largest `sessions` of the cells it folds over `k1` or `k2`; the outer one adds the
+ * places up. Version is a place, so an inner group is of one version: its `real` is its
+ * `sessions`, or 0 for a debug version. It reads the same cells as one plain grouped `SELECT` of
+ * the metric and the range.
  *
  * @param database - The game database.
  * @param source - The table, the stored metric name and the filters to apply.
@@ -115,10 +161,15 @@ function cellsStatement(
   const where = whereOf(query.filters, source.applied, 4);
   const columns = groups.map((group, index) => `${group.column} AS g${index}, `).join("");
   const order = ["day", ...groups.map((_group, index) => `g${index}`)].join(", ");
+  const places = source.table === "metrics" ? placeOf.metrics : placeOf.detail;
   return database
     .prepare(
-      `SELECT day, ${columns}SUM(count) AS count, SUM(sum) AS sum, SUM(sessions) AS sessions
-       FROM ${source.table} WHERE metric = ?1 AND day >= ?2 AND day <= ?3${where.sql}
+      `SELECT ${order}, SUM(count) AS count, SUM(sum) AS sum, SUM(sessions) AS sessions,
+         SUM(real) AS real, MIN(debug) AS debug, MAX(debug) > MIN(debug) AS mixed
+       FROM (SELECT day, ${columns}SUM(count) AS count, SUM(sum) AS sum, MAX(sessions) AS sessions,
+           ${realSql("MAX")} AS real, ${debugSql()} AS debug
+         FROM ${source.table} WHERE metric = ?1 AND day >= ?2 AND day <= ?3${where.sql}
+         GROUP BY ${order}, ${places})
        GROUP BY ${order} ORDER BY ${order}`
     )
     .bind(source.metric, query.range.from, query.range.to, ...where.values);
@@ -249,21 +300,61 @@ function playerKeysOf(
 }
 
 /**
- * The player value of one row.
+ * The key of the debug versions' stored rows that a stored row at the version level `'*'` holds:
+ * its day, platform level and keys.
+ *
+ * @param cell - A stored `metric_players` row.
+ * @returns The key.
+ */
+function levelKey(cell: PlayerCell): string {
+  return [cell.day, cell.platform, cell.k1, cell.k2].join(unitSeparator);
+}
+
+/**
+ * The plain number of real players behind a row's stored row: its `behind`, or for a mixed row
+ * its `behind` less the `behind` of the debug versions' stored rows of the same day, keys and
+ * platform level. That is a lower bound (a player seen in two versions is taken off twice, which
+ * only hides more). A mixed row is never at one version level, so its stored row is the `'*'` one.
  *
  * @param context - What the rows share.
  * @param cell - The row's cell.
+ * @param stored - The row's stored row.
+ * @returns The number, or `undefined` for a mixed row whose debug versions have no stored row.
+ */
+function realPlayersOf(context: RowContext, cell: Grouped, stored: PlayerCell): number | undefined {
+  if (context.windowed || cell.mixed !== 1) return stored.behind;
+  const debugBehind = context.debugBehind.get(levelKey(stored));
+  return debugBehind === undefined ? undefined : stored.behind - debugBehind;
+}
+
+/**
+ * The player value of one row; a debug row's value is a number also under 5, any other row's is
+ * judged by its real players.
+ *
+ * @param context - What the rows share.
+ * @param cell - The row's cell.
+ * @param debug - Whether the row is a debug row.
  * @returns The value, and whether a `part` day's scale multiplied it.
  */
-function playersOfRow(context: RowContext, cell: Grouped): PlayersValue & { scaled: boolean } {
+function playersOfRow(
+  context: RowContext,
+  cell: Grouped,
+  debug: boolean
+): PlayersValue & { scaled: boolean } {
+  // A day or a query that cannot be one stored row gives no value, with the reason.
   const state = context.days.get(cell.day);
   const why = context.fit ?? dayWhy(state, cell.day, context.today);
   if (why) return { ...missing(why), scaled: false };
   const keys = playerKeysOf(context.shape, context.query, context.groups, cell);
   const stored = keys.map(key => context.players.get(key)).find(found => found !== undefined);
   if (!stored) return { ...missing("filter"), scaled: false };
+
+  // The real players behind it: a mixed row whose debug part cannot be taken off is hidden.
+  const real = realPlayersOf(context, cell, stored);
+  if (real === undefined) return { ...missing("few"), scaled: false };
   const scale = scaleOf(state);
-  return { ...playersOf(Math.round(stored.players * scale), stored.behind), scaled: scale !== 1 };
+  const players = Math.round(stored.players * scale);
+  return { ...playersShown(players, { debug, real }), scaled: scale !== 1 };
 }
 
 /** What every row of one answer shares. */
@@ -279,8 +370,26 @@ type RowContext = {
   today: string;
   days: Map<string, DayState>;
   players: Map<string, PlayerCell>;
-  active: Map<string, number>;
+  /** Day, platform level and keys -> the `behind` of the debug versions' stored rows, summed. */
+  debugBehind: Map<string, number>;
+  active: Map<string, Active>;
+  /** The query reads a window of `players.active`, whose rows keep the rule. */
+  windowed: boolean;
 };
+
+/**
+ * What the rule reads of a row: a debug row has every cell of a debug version and is not a window
+ * of `players.active` (those cells span versions by their nature); any other row is judged by the
+ * sessions of its cells of real versions, a window by its total.
+ *
+ * @param context - What the rows share.
+ * @param cell - The row's cell.
+ * @returns The verdict and the real sessions.
+ */
+function partOf(context: RowContext, cell: Grouped): RowPart {
+  if (context.windowed) return { debug: false, real: cell.sessions };
+  return { debug: cell.debug === 1, real: cell.real };
+}
 
 /**
  * The key of a grouped cell: its day and group values.
@@ -294,69 +403,82 @@ function cellKey(cell: Grouped, groups: readonly Group[]): string {
 }
 
 /**
- * The values of one row, each hidden when its cell is small.
+ * The values of one row, each hidden when the row's real part is small and the row is not a
+ * debug row.
  *
  * @param context - What the rows share.
  * @param cell - The row's cell.
+ * @param part - The row's verdict and real sessions.
  * @returns The value keys of the metric.
  */
-function valuesOf(context: RowContext, cell: Grouped): MetricRow {
+function valuesOf(context: RowContext, cell: Grouped, part: RowPart): MetricRow {
   const values: MetricRow = {};
-  const shown = (value: number) => suppress(value, cell.sessions);
+  const given = (value: number) => shown(value, part);
   for (const key of context.shape.values) {
-    if (key === "count") values.count = shown(cell.count);
-    if (key === "sum") values.sum = shown(cell.sum);
-    if (key === "sums") values.sums = sumsOf(context, cell);
-    if (key === "seconds") values.seconds = cell.count > 0 ? shown(cell.sum / cell.count) : none;
-    if (key === "perPlayer") values.perPlayer = perPlayerOf(context, cell);
+    if (key === "count") values.count = given(cell.count);
+    if (key === "sum") values.sum = given(cell.sum);
+    if (key === "sums") values.sums = sumsOf(context, cell, part);
+    if (key === "seconds") values.seconds = cell.count > 0 ? given(cell.sum / cell.count) : none;
+    if (key === "perPlayer") values.perPlayer = perPlayerOf(context, cell, part);
   }
   return values;
 }
 
 /**
- * The sums of a `game.<name>` row, one per number field of the event; each `null` when the row is
- * small, 0 for a field no packet of the row carried.
+ * The sums of a `game.<name>` row, one per number field of the event; each `null` when the row's
+ * real part is small and it is not a debug row, 0 for a field no packet of the row carried.
  *
  * @param context - What the rows share.
  * @param cell - The row's cell.
+ * @param part - The row's verdict and real sessions.
  * @returns The field -> sum object.
  */
-function sumsOf(context: RowContext, cell: Grouped): Readonly<Record<string, number | null>> {
+function sumsOf(
+  context: RowContext,
+  cell: Grouped,
+  part: RowPart
+): Readonly<Record<string, number | null>> {
   const found = context.sums.get(cellKey(cell, context.groups));
-  const small = isSmall(cell.sessions);
+  const small = isHidden(part);
   return Object.fromEntries(
     context.fields.map(field => [field, small ? none : (found?.[field] ?? 0)])
   );
 }
 
 /**
- * Starts per active player of the same group; never added up from unique counts.
+ * Starts per active player of the same group; never added up from unique counts. Shown as a
+ * number with no test only when the row and its `players.active` cells are all of debug versions;
+ * otherwise hidden when the real sessions of the row or the real active players of the group, by
+ * their plain number, are fewer than 5 (delta R2).
  *
  * @param context - What the rows share.
  * @param cell - The row's cell.
- * @returns The value, hidden when the cell is small; `null` with no active player.
+ * @param part - The row's verdict and real sessions.
+ * @returns The value, hidden as above; `null` with no active player.
  */
-function perPlayerOf(context: RowContext, cell: Grouped): MetricRow[string] {
-  const active = context.active.get(cellKey(cell, context.groups)) ?? 0;
-  return active > 0 ? suppress(cell.count / active, cell.sessions) : none;
+function perPlayerOf(context: RowContext, cell: Grouped, part: RowPart): MetricRow[string] {
+  const active = context.active.get(cellKey(cell, context.groups));
+  if (!active || active.count <= 0) return none;
+  const both = { debug: part.debug && active.debug, real: Math.min(part.real, active.real) };
+  return shown(cell.count / active.count, both);
 }
 
 /**
- * Builds one row: `day`, the groups, the values, `sessions`, `players` and `playersWhy`.
+ * Builds one row: `day`, the groups, the values, `sessions` (the total, also in a mixed row),
+ * `players`, `playersWhy` and, on a debug row, `debug: true`.
  *
  * @param context - What the rows share.
  * @param cell - The row's cell.
  * @returns The row, and whether its player value was scaled.
  */
 function rowOf(context: RowContext, cell: Grouped): { row: MetricRow; scaled: boolean } {
+  const part = partOf(context, cell);
   const row: MetricRow = { day: cell.day };
   for (const [index, group] of context.groups.entries()) row[group.name] = cell[`g${index}`] ?? "";
-  const { scaled, ...players } = playersOfRow(context, cell);
-  const values = valuesOf(context, cell);
-  return {
-    row: { ...row, ...values, sessions: suppress(cell.sessions, cell.sessions), ...players },
-    scaled
-  };
+  const { scaled, ...players } = playersOfRow(context, cell, part.debug);
+  const values = valuesOf(context, cell, part);
+  const sessions = shown(cell.sessions, part);
+  return { row: { ...row, ...values, sessions, ...players, ...debugKey(part.debug) }, scaled };
 }
 
 /** Where a query reads its cells: the table, the stored metric and the filters to apply. */
@@ -455,6 +577,23 @@ function sumsByCell(
 }
 
 /**
+ * The `behind` of the stored rows of debug versions, summed by day, platform level and keys. They
+ * come from the statement that already reads every stored row of the metric and range.
+ *
+ * @param cells - The stored `metric_players` rows.
+ * @returns The sums.
+ */
+function debugBehindOf(cells: readonly PlayerCell[]): Map<string, number> {
+  const sums = new Map<string, number>();
+  for (const cell of cells) {
+    if (!cell.version.endsWith(debugSuffix)) continue;
+    const key = levelKey(cell);
+    sums.set(key, (sums.get(key) ?? 0) + cell.behind);
+  }
+  return sums;
+}
+
+/**
  * Answers `metrics.query` from the cells, in one `batch()`: the cells, the days of the range,
  * `through`, the stored players of the metric and, for `perPlayer`, the `players.active` cells
  * grouped the same way.
@@ -487,6 +626,7 @@ export async function queryCells(
   const known = daysOf(days, through);
 
   // Share the results with every row of the answer.
+  const playerCells = rowsOf<PlayerCell>(stored);
   const context: RowContext = {
     fields,
     sums: sumsByCell(summed, source.metric, groups),
@@ -497,12 +637,19 @@ export async function queryCells(
     today: scope.today,
     days: new Map(known.days.map(day => [day.day, day])),
     players: new Map(
-      rowsOf<PlayerCell>(stored).map(cell => [
+      playerCells.map(cell => [
         [cell.day, cell.version, cell.platform, cell.k1, cell.k2].join(unitSeparator),
         cell
       ])
     ),
-    active: new Map(rowsOf<Grouped>(active).map(cell => [cellKey(cell, groups), cell.count]))
+    debugBehind: debugBehindOf(playerCells),
+    active: new Map(
+      rowsOf<Grouped>(active).map(cell => [
+        cellKey(cell, groups),
+        { count: cell.count, real: cell.real, debug: cell.debug === 1 }
+      ])
+    ),
+    windowed: source.windowed
   };
 
   // Build one row per cell and assemble the answer.

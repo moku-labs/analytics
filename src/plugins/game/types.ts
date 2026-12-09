@@ -194,8 +194,9 @@ export type Settings = {
 export type ClockSource = "server" | "counter" | "device";
 
 /**
- * The open session: its random id, the player id, the ticks at its start, the sampling and whether
- * this player is kept at it.
+ * The open session: its random id, the player id, the ticks at its start and those spent in the
+ * background, the sampling and whether this player is kept at it. Its seconds in the foreground at
+ * tick `x` are `max(0, x - startedTicks - awayTicks) / 1000`, rounded to milliseconds.
  */
 export type SessionState = {
   /** Random id that lives one session. */
@@ -204,6 +205,8 @@ export type SessionState = {
   player: string;
   /** `seams.ticks()` at the start; record `t` counts from here. */
   startedTicks: number;
+  /** Milliseconds of tick time spent in the background, summed over the backgrounds that resumed. */
+  awayTicks: number;
   /** `seams.now()` at the start: the `t` of the context's log entries counts from here. */
   startedAt: number;
   /** `control.sample` at the start. */
@@ -245,18 +248,22 @@ export type PerfState = {
 };
 
 /**
- * One unsent packet: the exact body text, the day it was made and its bytes.
+ * One unsent packet: the body text as packed, the day it was made, its bytes and the device time of
+ * its packing. A send adds `held`, the seconds since `at`, to the text it signs and posts; the
+ * entry itself never changes, so a retry works `held` out again.
  *
  * @example
- * const queued: QueuedPacket = { day: "2026-12-05", body: '{"packet":"p-1"}', bytes: 16 };
+ * const queued: QueuedPacket = { day: "2026-12-05", body: '{"packet":"p-1"}', bytes: 16, at: 1_796_472_000_000 };
  */
 export type QueuedPacket = {
   /** The day the packet was made, `YYYY-MM-DD`. */
   day: string;
-  /** The packet as the JSON text that is signed and sent. */
+  /** The packet as the JSON text it was packed to, without `held`. */
   body: string;
   /** The UTF-8 bytes of `body`, counted once; absent in a queue an older install stored. */
   bytes?: number;
+  /** `seams.now()` when the packet was packed, ms; absent in a queue an older install stored. */
+  at?: number;
 };
 
 /**
@@ -322,7 +329,7 @@ export type CoreSlice = {
   started: boolean;
   /** The player's analytics switch, read from the save at `schema.consent`. */
   consent: boolean;
-  /** The current flow node, the `screen` of errors and of `session.end`. */
+  /** The current flow node, the `screen` of errors, of `session.end` and of the session note. */
   screen: string;
   /** Everything `onStart` registered, for `onStop`. */
   disposers: (() => void)[];
@@ -357,29 +364,52 @@ export type GuardSlice = {
 };
 
 /**
- * The slice of `records/`: the buffer and the values last seen at the watched save paths.
+ * The `log.unknown` records of one session per event: `""` counts the entries with no usable event.
+ * A count belongs to its session: the first entry of a new session starts the counts again.
  *
  * @example
- * const records: RecordsSlice = { buffer: [], watched: new Map() };
+ * const counts: UnknownLogCounts = { session: "s-91c2", counts: new Map([["assets: texture is not loaded yet", 5]]) };
+ */
+export type UnknownLogCounts = {
+  /** The id of the session the counts belong to, `""` before the first entry. */
+  session: string;
+  /** Event -> its records this session; at most `unknownLogEvents` events besides `""`. */
+  counts: Map<string, number>;
+};
+
+/**
+ * The slice of `records/`: the buffer, the values last seen at the watched save paths and the
+ * counts of the unknown log entries of the session.
+ *
+ * @example
+ * const records: RecordsSlice = { buffer: [], watched: new Map(), unknownLogs: { session: "", counts: new Map() } };
  */
 export type RecordsSlice = {
   /** Records of the session not yet in a packet, at most `transport.records`. */
   buffer: PacketRecord[];
   /** The last values seen at the save paths of the schema (currencies, progress, consent). */
   watched: Map<string, unknown>;
+  /** The `log.unknown` records of the session per event, for the cap of 5 an event. */
+  unknownLogs: UnknownLogCounts;
 };
 
 /**
- * The slice of `sessions/`: the open session and the moment of the background.
+ * The slice of `sessions/`: the open session and the moment of the background, by the tick counter
+ * and by the device clock.
  *
  * @example
- * const sessions: SessionsSlice = { session: undefined, backgroundAt: undefined };
+ * const sessions: SessionsSlice = { session: undefined, backgroundAt: undefined, backgroundNow: undefined };
  */
 export type SessionsSlice = {
   /** The open session, if any. */
   session: SessionState | undefined;
   /** `seams.ticks()` when the app went to the background. */
   backgroundAt: number | undefined;
+  /**
+   * `seams.now()` when the app went to the background: a resume takes the larger of the two
+   * differences, so a tick counter that stood still while the phone slept cannot keep a session.
+   */
+  backgroundNow: number | undefined;
 };
 
 /**

@@ -114,7 +114,8 @@ describe("read", { timeout: 30_000 }, () => {
     );
     expect(keysOf(health)).toEqual(["detail", "estimated", "ignored", "rows"]);
     // 1.0.3 on 2026-12-04: ends of packets 3, 4, 8, 9 exited and 5 crashed; starts of 3, 4, 5, 8,
-    // 9 and 11 (11 has no time: 10 000 ms over 6); fps of the perf.summary of each: 60, 50, 40, 60, 60; P3 of 5 players
+    // 9 and 11 (11 has no time, so the mean is 10 000 ms over the 5 starts that carry one, delta
+    // R5); fps of the perf.summary of each: 60, 50, 40, 60, 60; P3 of 5 players
     // crashed. dist.load buckets 20, 22, 22, 23, 24: rank 3 in 22, rank 5 in 24; dist.length 12,
     // 13, 14, 15, 15: rank 3 in 14. 1.0.2 has 3 sessions and 3 players.
     const [v102, v103] = health.rows;
@@ -131,7 +132,7 @@ describe("read", { timeout: 30_000 }, () => {
       sessions: 5,
       status: { ok: 0, exited: 4, unhandled: 0, crashed: 1, abnormal: 0 },
       crashFree: 0.8,
-      firstScreenMs: 10_000 / 6,
+      firstScreenMs: 10_000 / 5,
       fps: 54,
       crashedPlayers: 1,
       crashFreePlayers: 0.8,
@@ -303,12 +304,14 @@ describe("read", { timeout: 30_000 }, () => {
         playersWhy: "filter"
       }
     ]);
-    // No group folds the two places: 10 cells' sessions, never a sum of unique players.
+    // No group folds the two places: never a sum of unique players. The bank packets 3 and 4 are
+    // among the 8 shop packets, so the sessions over the places are the larger cell's, 8, not 10
+    // (delta R1).
     const folded = answerOf(
       await query(test.env, reader, { project, metric: "economy.spend", range: day4 })
     );
     expect(folded.rows).toEqual([
-      { day: "2026-12-04", count: 10, sum: 90, sessions: 10, players: null, playersWhy: "filter" }
+      { day: "2026-12-04", count: 10, sum: 90, sessions: 8, players: null, playersWhy: "filter" }
     ]);
     const versions = answerOf(
       await query(test.env, reader, {
@@ -325,7 +328,8 @@ describe("read", { timeout: 30_000 }, () => {
       players: null,
       playersWhy: "filter"
     });
-    // Grouped by the first key alone the row is the stored `k2 = '*'` cell: 8 players.
+    // Grouped by the first key alone the row is the stored `k2 = '*'` cell: 8 players, over 8
+    // sessions at least (delta R1).
     const first = answerOf(
       await query(test.env, reader, {
         project,
@@ -340,7 +344,7 @@ describe("read", { timeout: 30_000 }, () => {
         currency: "gold",
         count: 10,
         sum: 90,
-        sessions: 10,
+        sessions: 8,
         players: 8,
         playersWhy: null
       }
