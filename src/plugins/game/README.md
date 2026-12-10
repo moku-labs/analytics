@@ -115,12 +115,25 @@ place, reloads the page, or stays paused when every restore fails:
 |---|---|
 | Restored in place: the reason is popped | at the pop, `handled: true` |
 | The page reloaded: the next start logs `renderer:gpu-lost-before` with `reloaded: true` | late, when a later start opens a session, `handled: true` |
+| Every restore failed: that entry has `restoreFailed: true`, also next to `reloaded: true` | late, when a later start opens a session, `handled: false` |
 | Neither: the game stayed paused and was closed | late, when a later start opens a session, `handled: false` |
 
 A loss while collection is off (consent off, `control.collect: false`, the fuse) leaves nothing: no
-note, no record at the pop, none later. With collection on, the push stores a note (key `gpu`: only
+note, no record at the pop, none later. With collection on, the push stores a note (key `gpu`:
 `{ "reloaded": false }`); a second push before the pop writes the same one note again. The pop
 removes it.
+
+Since `@moku-labs/game` 0.15.259 the engine gives every loss a key, `lossId`. The plugin reads it
+from the engine's log line `renderer:gpu-lost`, which the engine writes in the same synchronous
+call as the push, and adds it to the note: `{ "reloaded": false, "lossId": "1796884910031-1" }`.
+The line reaches the plugin before its `lifecycle:changed` hook or after it (the kernel runs only
+an event's first hook inside `emit`); both orders give the same note. Only a string
+of 1 to 64 characters is kept, and nothing else of the line. A note with a key takes only the
+`renderer:gpu-lost-before` entry with the same `lossId` as the outcome of its loss: the reload of
+another loss does not mark it, and `restoreFailed: true` in its own entry means the page never
+left, so the record says `handled: false`. A note without a key (an older engine, or a note
+0.0.7 wrote) takes any entry with `reloaded: true`, as before. A stored note whose `lossId` is
+anything but such a string is damaged.
 
 The note stays until its record is written. A start reads it and keeps it; a damaged one is removed
 and records nothing. The engine logs its entry once, when the renderer starts, which in a game is
@@ -136,10 +149,6 @@ type, the message, the stack and `handled` only: no context and no screen, which
 run's, and nothing of the engine's entry. Being written at the open, it takes the error's key before
 a loss of the new run, which then only counts. Consent switched off, a start whose save has consent
 already off, and `forget()` remove the note and forget the loss, of this run or the last.
-
-Known limit: the engine's reload entry is not matched to a particular loss, so a reload that follows
-a later loss, one that happened while collection was off and left no note, can mark an earlier stuck
-loss, still kept in a note, as handled.
 
 The first occurrence of each error carries `context`: the game state at that moment, read from what
 the engine already keeps, so nothing is added per frame, per edge or per log line.

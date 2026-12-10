@@ -41,7 +41,7 @@ export function createState(): State {
       errors: new Map(),
       lastError: "",
       contextOff: false,
-      gpu: { open: false, before: false, reloaded: false }
+      gpu: { open: false, before: false, reloaded: false, lossId: undefined, pending: undefined }
     },
     perf: { perf: { frames: 0, slow: 0, seconds: 0, screens: new Map(), current: undefined } },
     transport: {

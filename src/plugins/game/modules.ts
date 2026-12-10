@@ -263,9 +263,12 @@ export type GpuApi = {
    */
   load(): void;
   /**
-   * A log entry: `renderer:gpu-lost-before` with `reloaded: true`, while a late record waits, marks
-   * the reload and writes it into the note, so a start that records nothing keeps it. Reads
-   * nothing else of the entry.
+   * A log entry. `renderer:gpu-lost`: its `lossId`, a string of 1 to 64 characters, goes into the
+   * note of the open loss, or waits in memory for the push when the line came first; nothing is
+   * stored while no loss is open. `renderer:gpu-lost-before` with `reloaded: true` while a
+   * late record waits: marks the reload and writes it into the note, so a start that records
+   * nothing keeps it; a note with a key takes only the entry with the same `lossId` and without
+   * `restoreFailed: true`. Reads nothing else of an entry.
    */
   seen(entry: LogEntry): void;
   /**
