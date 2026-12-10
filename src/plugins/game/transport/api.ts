@@ -12,7 +12,7 @@ import { dayMs, dayOf, hourMs, secondMs } from "../calendar";
 import type { ClockApi, GuardApi, RecordsApi, TransportApi } from "../modules";
 import { doubledPause, isPause } from "../pause";
 import { drop, setOn } from "../state";
-import { isCount, isObject, readKey, writeKey } from "../store";
+import { isCount, isObject, noop, readKey, writeKey } from "../store";
 import type { QueuedPacket, Scope, SessionState } from "../types";
 import { ingestUrl, maxTextChars, post } from "../wire";
 import { createForgetSender } from "./forget";
@@ -131,13 +131,16 @@ function isStoredLast(value: unknown): value is { day: string; sent: number } {
  * @param guard - The guard, for the request's timer and callbacks.
  * @param clock - The clock, which takes the signed time of an accepted answer.
  * @param records - The records module, which hands over its buffer to be packed.
+ * @param beforePack - Runs at each pack with a session open, before the buffer is taken: the late
+ *   record of a lost GPU (`GpuApi.settle`).
  * @returns The transport module.
  */
 export function createTransportApi(
   scope: Scope,
   guard: GuardApi,
   clock: Pick<ClockApi, "sample">,
-  records: Pick<RecordsApi, "take">
+  records: Pick<RecordsApi, "take">,
+  beforePack: () => void = noop
 ): TransportApi {
   const { state, config, seams, transport } = scope;
   const network = state.transport.network;
@@ -199,9 +202,11 @@ export function createTransportApi(
   };
 
   const pack: TransportApi["pack"] = () => {
-    // Nothing to send without a session and a record.
+    // Nothing to send without a session and a record; a record of the last run may come first.
     const session = state.sessions.session;
-    if (session === undefined || state.records.buffer.length === 0) return;
+    if (session === undefined) return;
+    beforePack();
+    if (state.records.buffer.length === 0) return;
 
     // Take the buffer; a new one fills while this packet is fitted and queued.
     state.transport.from ??= fromOf(scope);

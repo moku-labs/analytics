@@ -3,6 +3,7 @@
  * others. They live at the root, with the state and the scope, because module directories do not
  * import from each other (spec 15, §2.5): a module that uses another reads its type from here.
  */
+import type { LogEntry } from "@moku-labs/common/browser";
 import type { Flow } from "@moku-labs/game";
 import type { FieldValue, PacketRecord, Severity, SignedTime } from "../../protocol";
 import type { ErrorContext } from "../../protocol/context";
@@ -140,7 +141,8 @@ export type TransportApi = {
    * contexts reduced to `flow` and `perf`, oldest error first; ordinary records, oldest first, each
    * counted; the contexts removed, oldest first; stacks down to 500 characters, each counted.
    * Session records and the errors themselves are never cut. The `from` block is read at the first
-   * pack of a start.
+   * pack of a start. With a session open, a lost GPU the last run left is recorded first, when it
+   * was not yet (`GpuApi.settle`), so it rides in this packet.
    */
   pack(): void;
   /**
@@ -229,11 +231,45 @@ export type ErrorsApi = {
     flowEvent?: Flow.Events["flow:error"]
   ): void;
   /**
+   * Records one error of an earlier run, found at this start: keyed and capped as `record`, with
+   * the type, the message, the stack and `handled` only. No context and no screen, which would be
+   * this run's; the note is not marked and no flush is asked, as the session had no error.
+   */
+  late(name: ErrorName, error: unknown, handled: boolean): void;
+  /**
    * Adds the `error` and `unhandledrejection` listeners on the page when it has them.
    *
    * @returns The remover.
    */
   listen(): () => void;
+};
+
+/**
+ * The lost-GPU module: one `error.gpu-lost` a loss, `handled` by its outcome, never at the loss.
+ */
+export type GpuApi = {
+  /**
+   * `lifecycle:changed`: the push of `"device-lost"` stores the note (one note: a second push before
+   * the pop writes it again); the pop records `error.gpu-lost`, handled, and removes it. Any other
+   * reason, and a pop with no push of this run, does nothing.
+   */
+  changed: GameHooks["lifecycle:changed"];
+  /**
+   * At start: reads the note the last run left and removes it, a damaged one with nothing more.
+   * A note read marks the late record, and the entries the log already holds are looked at.
+   */
+  load(): void;
+  /**
+   * A log entry: `renderer:gpu-lost-before` with `reloaded: true` marks the reload. With a session
+   * open the late record is written at once. Reads nothing else of the entry.
+   */
+  seen(entry: LogEntry): void;
+  /**
+   * Writes the late record when one is marked: handled when the reload was seen, else unhandled
+   * (the game stayed paused and was closed). `transport.pack` calls it at each pack, so the first
+   * pack of the session is the latest moment.
+   */
+  settle(): void;
 };
 
 /**

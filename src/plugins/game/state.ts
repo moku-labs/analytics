@@ -37,7 +37,12 @@ export function createState(): State {
     guard: { failures: 0, warned: new Set(), own: new WeakSet() },
     records: { buffer: [], watched: new Map(), unknownLogs: { session: "", counts: new Map() } },
     sessions: { session: undefined, backgroundAt: undefined, backgroundNow: undefined },
-    errors: { errors: new Map(), lastError: "", contextOff: false },
+    errors: {
+      errors: new Map(),
+      lastError: "",
+      contextOff: false,
+      gpu: { open: false, before: false, reloaded: false }
+    },
     perf: { perf: { frames: 0, slow: 0, seconds: 0, screens: new Map(), current: undefined } },
     transport: {
       control: defaultControl(),

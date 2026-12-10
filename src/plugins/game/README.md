@@ -107,6 +107,26 @@ counted in `dropped`. The plugin's own entries (`analytics:*`) are never taken.
 The page's `error` and `unhandledrejection`, `flow:error` and a lost GPU become `error.*` records with
 the type, the message and the stack. At most 10 distinct errors a session; a repeat only counts.
 
+A lost GPU is one `error.gpu-lost` a loss, and its `handled` says how the loss ended, never at the
+loss itself. The engine pauses the game with the lifecycle reason `device-lost` and then restores in
+place, reloads the page, or stays paused when every restore fails:
+
+| The loss ends | The record |
+|---|---|
+| Restored in place: the reason is popped | at the pop, `handled: true` |
+| The page reloaded: the next start logs `renderer:gpu-lost-before` with `reloaded: true` | late, at the next start, `handled: true` |
+| Neither: the game stayed paused and was closed | late, at the next start, `handled: false` |
+
+The push stores a note (key `gpu`: the session id and the device time); a second push before the pop
+writes the same one note again. The pop removes it. The next start reads the note once and removes it; a damaged one
+is dropped and records nothing. The engine logs its entry when the renderer starts, which in a game is
+before this plugin, so the start reads the lines the log already holds (`ctx.log.trace()`) and the
+log sink takes one logged later. The late record is written when the entry is seen with a session
+open, else at the first packet of the session: with `handled: true` when the entry was seen, else
+`handled: false`. It carries the type, the message, the stack and `handled` only: no context and no
+screen, which would be this run's, and nothing of the engine's entry. Consent switched off and
+`forget()` remove the note.
+
 The first occurrence of each error carries `context`: the game state at that moment, read from what
 the engine already keeps, so nothing is added per frame, per edge or per log line.
 
@@ -180,7 +200,7 @@ nothing. It deletes the history of the **current player id**, on the phone at on
 soon as the server can be asked:
 
 - On the phone, in the call: the request is stored (key `forget`: the id, the day of the call, its own
-  pause and quiet time), the buffer, the queue and the session note are emptied, the session ends without a
+  pause and quiet time), the buffer, the queue, the session note and the note of a lost GPU are emptied, the session ends without a
   record, and the stored player id is removed. If the request cannot be stored (storage full or
   failing) nothing else is done and `analytics:forgotten { taken: false, reason: "storage" }` comes. A
   blown fuse does not stop this local part; it only stops sending.

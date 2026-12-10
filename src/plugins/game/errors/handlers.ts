@@ -1,13 +1,11 @@
 /**
  * @file game plugin — the error handlers of the host's events: `flow:error` and a lost GPU. The
- * renderer pushes the lifecycle reason `"device-lost"` right before it emits `renderer:device-lost`,
- * so the plugin reads the loss from `lifecycle:changed` and needs no renderer dependency.
+ * renderer pushes the lifecycle reason `"device-lost"` right before it emits `renderer:device-lost`
+ * and pops it when it restored, so the plugin reads the loss from `lifecycle:changed` and needs no
+ * renderer dependency; `errors/gpu.ts` decides the record.
  */
 import type { Kit } from "../kit";
 import type { GameHooks, Scope } from "../types";
-
-/** The message of `error.gpu-lost`: the engine reports the loss, not a thrown value. */
-const deviceLost = { name: "DeviceLost", message: "The GPU device was lost.", stack: "" };
 
 /**
  * Builds the `flow:error` handler: records `error.flow`, handled, as the flow rolled back; the
@@ -24,8 +22,8 @@ export function createFlowErrorHandler(scope: Scope, kit: Kit): GameHooks["flow:
 }
 
 /**
- * Builds the handler of a lost GPU: the lifecycle reason `"device-lost"` pushed records
- * `error.gpu-lost`.
+ * Builds the handler of a lost GPU: the lifecycle reason `"device-lost"` goes to `kit.gpu`, which
+ * stores the note at the push and records `error.gpu-lost`, handled, at the pop.
  *
  * @param scope - The module scope.
  * @param kit - The modules.
@@ -33,8 +31,6 @@ export function createFlowErrorHandler(scope: Scope, kit: Kit): GameHooks["flow:
  */
 export function createDeviceLostHandler(scope: Scope, kit: Kit): GameHooks["lifecycle:changed"] {
   return kit.guard.wrap("errors", event => {
-    const isLost = event.reason === "device-lost" && event.action === "push";
-    if (!scope.state.core.started || !isLost) return;
-    kit.errors.record("error.gpu-lost", deviceLost, false);
+    if (scope.state.core.started) kit.gpu.changed(event);
   });
 }

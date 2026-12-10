@@ -3,6 +3,7 @@
  * (D13): off sends nothing and empties the buffer and the queue; on again uses the stored player id.
  */
 import { modelPlugin } from "@moku-labs/game";
+import { clearGpuNote } from "../gpu";
 import type { Kit } from "../kit";
 import { setConsent, setOn } from "../state";
 import { isObject } from "../store";
@@ -86,7 +87,7 @@ export function readConsent(scope: Scope, readPlayer: PlayerReader): boolean {
 
 /**
  * Switches the collector on or off at once. Off empties the buffer and the queue, removes the trail
- * and ends the session without a record, keeping the stored player id; on starts a new session,
+ * and the note of a lost GPU and ends the session without a record, keeping the stored player id; on starts a new session,
  * which asks `identity` for the id.
  *
  * @param scope - The module scope.
@@ -104,6 +105,7 @@ export function applyConsent(scope: Scope, kit: Kit, on: boolean): void {
   kit.records.clear();
   kit.transport.clear();
   clearTrail(scope);
+  clearGpuNote(scope);
   kit.sessions.discard();
   setOn(state, false);
 }
