@@ -56,14 +56,14 @@ const snapshotOf = (analytics: boolean) => () => ({
  *
  * @param fake - The seams; the same fake carries the storage from one run to the next.
  * @param trace - What the log held when the plugin started.
- * @param beforeLoad - Runs with the sink after the start and before the save loads.
+ * @param beforeLoad - Runs with the sink and the state after the start and before the save loads.
  * @param analytics - The switch in the save: off opens no session.
  * @returns The hooks, the sink `onStart` added, and the parts.
  */
 const runOf = (
   fake: Fake,
   trace: LogEntry[] = [],
-  beforeLoad: (sink: LogSink) => void = () => undefined,
+  beforeLoad: (sink: LogSink, state: State) => void = () => undefined,
   analytics = true
 ) => {
   const snapshot = snapshotOf(analytics);
@@ -87,7 +87,7 @@ const runOf = (
   const hooks = createHooks(ctx);
   start(ctx);
   const sink = vi.mocked(log.addSink).mock.calls[0]?.[0] as LogSink;
-  beforeLoad(sink);
+  beforeLoad(sink, parts.state);
   hooks["model:committed"]({ cause: "load" } as never);
   return { ...parts, hooks, sink };
 };
@@ -336,6 +336,29 @@ describe("errors: a lost GPU is recorded once, by its outcome", () => {
     expect(fake.stored.has(noteKey)).toBe(false);
   });
 
+  // Bug (F5): a save that loads with consent already off sets the switch directly, not through
+  // `applyConsent`, so the note and the mark of the last run's loss stay and are recorded once
+  // consent turns on, in this run or a later one: a player who said no has a note kept.
+  it("push, a next start whose save has consent off, then consent on, then another start: no error.gpu-lost", () => {
+    const fake = fakeSeams();
+    runOf(fake).hooks["lifecycle:changed"](lost("push"));
+    expect(fake.stored.has(noteKey)).toBe(true);
+
+    const closed = runOf(fake, [lostBefore(true)], undefined, false);
+    expect(closed.state.sessions.session).toBeUndefined();
+    expect(fake.stored.has(noteKey)).toBe(false);
+
+    applyConsent(closed.scope, closed.kit, true);
+    expect(closed.state.sessions.session).toBeDefined();
+    closed.kit.transport.pack();
+    expect(lossesOf(closed.state)).toEqual([]);
+
+    const next = runOf(fake);
+    next.kit.transport.pack();
+    expect(lossesOf(next.state)).toEqual([]);
+    expect(fake.stored.has(noteKey)).toBe(false);
+  });
+
   // Bug (F3): the next start removes the note when it reads it and the record waits for a session,
   // so a start that opens none loses the loss, and the engine's entry, logged once, with it.
   it.each([
@@ -348,7 +371,11 @@ describe("errors: a lost GPU is recorded once, by its outcome", () => {
     const fake = fakeSeams();
     runOf(fake).hooks["lifecycle:changed"](lost("push"));
 
-    const closed = runOf(fake, trace, undefined, false);
+    // No session by the server's `collect: false`, not by consent: only consent off drops the note.
+    const closed = runOf(fake, trace, (_sink, state) => {
+      state.transport.control = { ...state.transport.control, collect: false };
+    });
+    expect(closed.state.sessions.session).toBeUndefined();
     closed.kit.transport.pack();
     expect(lossesOf(closed.state)).toEqual([]);
     expect(fake.stored.has(noteKey)).toBe(true);

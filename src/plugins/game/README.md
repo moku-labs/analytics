@@ -129,12 +129,17 @@ log sink takes one logged later; seen while the note waits, the entry is written
 `reloaded: true`. The late record is written when a session opens with collection on, which is
 after every plugin started (the save loads in `flow.run()`), so the entry was seen by then: with
 `handled: true` when the entry was seen, at this start or kept in the note by an earlier one, else
-`handled: false`; then the note is removed. A start that opens no session (consent off, or closed
-before the save loaded) records nothing and keeps the note for the next one. The record carries the
+`handled: false`; then the note is removed. A start that opens no session for another reason
+(`control.collect: false`, the fuse, or closed before the save loaded) records nothing and keeps the
+note for the next one. The record carries the
 type, the message, the stack and `handled` only: no context and no screen, which would be this
 run's, and nothing of the engine's entry. Being written at the open, it takes the error's key before
-a loss of the new run, which then only counts. Consent switched off and `forget()` remove the note
-and forget the loss, of this run or the last.
+a loss of the new run, which then only counts. Consent switched off, a start whose save has consent
+already off, and `forget()` remove the note and forget the loss, of this run or the last.
+
+Known limit: the engine's reload entry is not matched to a particular loss, so a reload that follows
+a later loss, one that happened while collection was off and left no note, can mark an earlier stuck
+loss, still kept in a note, as handled.
 
 The first occurrence of each error carries `context`: the game state at that moment, read from what
 the engine already keeps, so nothing is added per frame, per edge or per log line.

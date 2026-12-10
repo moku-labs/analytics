@@ -176,7 +176,8 @@ export type SessionsApi = {
    * `identity`, `sample` from `control.sample` and `kept` from `keptAt`. A session left out
    * records and sends nothing but still writes its note. No session while consent is off, the fuse
    * is blown or `control.collect` is false. A session that opens writes the late record of a lost
-   * GPU the last run left (`GpuApi.settle`).
+   * GPU the last run left (`GpuApi.settle`); a start that finds consent off forgets that loss and
+   * its note (`GpuApi.discard`), while the other reasons keep the note.
    */
   begin(): void;
   /**

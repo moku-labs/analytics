@@ -92,8 +92,11 @@ export function createKit(scope: Scope): Kit {
   const transport = createTransportApi(scope, guard, clock, records);
   // A session that opens writes the late record of a lost GPU; `gpu` is built below, before any
   // session opens.
-  const sessions = createSessionsApi(scope, { records, identity, perf, transport }, () =>
-    gpu.settle()
+  const sessions = createSessionsApi(
+    scope,
+    { records, identity, perf, transport },
+    () => gpu.settle(),
+    () => gpu.discard()
   );
   const context = createContextApi(scope, records);
   const errors = createErrorsApi(scope, { guard, records, sessions, transport, context });
