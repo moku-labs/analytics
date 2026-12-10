@@ -48,6 +48,22 @@ context: {
 A value that is not a finite number of 0 or more keeps its default. `bytes` and `nodes` above the
 ceilings are clamped to them: the server drops a context over 40 000 bytes or 10 000 values.
 
+## Device
+
+Every packet says the phone's model (`from.device`) and memory (`from.ramGb`). Each comes from the
+first source that names it:
+
+1. The native shell: `__MOKU_NATIVE__.device.model` and `.device.ramGb` (`@moku-labs/native` 0.3.29
+   and later, iOS and Android). The memory is the installed size rounded up to a whole GB. An iPhone
+   is named by its hardware identifier with a dot for the comma: `"iPhone15.2"`.
+2. The page: the model of an Android user agent (`"K"` in Chrome) and `navigator.deviceMemory`
+   (Chrome only, coarse: `4` on a 6 GB phone).
+
+Without either the value is `null`: the web outside Chrome on Android, and an iPhone whose build has
+an older shell. An iOS game needs a phone build made with native 0.3.29 or later to send them. The
+plugin reads the shell's global itself, so any engine version works. Only the model name and the
+memory size are read, never an identifier of a phone.
+
 ## API
 
 `app.analytics`: `track(input)`, `flush()`, `status()`, `receipts.check(input)`, `support.mailto()`,
