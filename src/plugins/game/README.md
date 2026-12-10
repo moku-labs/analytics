@@ -107,6 +107,40 @@ counted in `dropped`. The plugin's own entries (`analytics:*`) are never taken.
 The page's `error` and `unhandledrejection`, `flow:error` and a lost GPU become `error.*` records with
 the type, the message and the stack. At most 10 distinct errors a session; a repeat only counts.
 
+A lost GPU is one `error.gpu-lost` a loss, and its `handled` says how the loss ended, never at the
+loss itself. The engine pauses the game with the lifecycle reason `device-lost` and then restores in
+place, reloads the page, or stays paused when every restore fails:
+
+| The loss ends | The record |
+|---|---|
+| Restored in place: the reason is popped | at the pop, `handled: true` |
+| The page reloaded: the next start logs `renderer:gpu-lost-before` with `reloaded: true` | late, when a later start opens a session, `handled: true` |
+| Neither: the game stayed paused and was closed | late, when a later start opens a session, `handled: false` |
+
+A loss while collection is off (consent off, `control.collect: false`, the fuse) leaves nothing: no
+note, no record at the pop, none later. With collection on, the push stores a note (key `gpu`: only
+`{ "reloaded": false }`); a second push before the pop writes the same one note again. The pop
+removes it.
+
+The note stays until its record is written. A start reads it and keeps it; a damaged one is removed
+and records nothing. The engine logs its entry once, when the renderer starts, which in a game is
+before this plugin, so the start reads the lines the log already holds (`ctx.log.trace()`) and the
+log sink takes one logged later; seen while the note waits, the entry is written into the note as
+`reloaded: true`. The late record is written when a session opens with collection on, which is
+after every plugin started (the save loads in `flow.run()`), so the entry was seen by then: with
+`handled: true` when the entry was seen, at this start or kept in the note by an earlier one, else
+`handled: false`; then the note is removed. A start that opens no session for another reason
+(`control.collect: false`, the fuse, or closed before the save loaded) records nothing and keeps the
+note for the next one. The record carries the
+type, the message, the stack and `handled` only: no context and no screen, which would be this
+run's, and nothing of the engine's entry. Being written at the open, it takes the error's key before
+a loss of the new run, which then only counts. Consent switched off, a start whose save has consent
+already off, and `forget()` remove the note and forget the loss, of this run or the last.
+
+Known limit: the engine's reload entry is not matched to a particular loss, so a reload that follows
+a later loss, one that happened while collection was off and left no note, can mark an earlier stuck
+loss, still kept in a note, as handled.
+
 The first occurrence of each error carries `context`: the game state at that moment, read from what
 the engine already keeps, so nothing is added per frame, per edge or per log line.
 
@@ -180,8 +214,9 @@ nothing. It deletes the history of the **current player id**, on the phone at on
 soon as the server can be asked:
 
 - On the phone, in the call: the request is stored (key `forget`: the id, the day of the call, its own
-  pause and quiet time), the buffer, the queue and the session note are emptied, the session ends without a
-  record, and the stored player id is removed. If the request cannot be stored (storage full or
+  pause and quiet time), the buffer, the queue and the session note are emptied, a lost GPU of this
+  run or the last is forgotten with its note (it is never recorded under the new id), the session
+  ends without a record, and the stored player id is removed. If the request cannot be stored (storage full or
   failing) nothing else is done and `analytics:forgotten { taken: false, reason: "storage" }` comes. A
   blown fuse does not stop this local part; it only stops sending.
 - On the server: the request is sent after the first `flow:rest`, whatever the player's analytics

@@ -52,15 +52,21 @@ describe("errors", () => {
       rolledBackTo: "board",
       retry: true
     });
-    createDeviceLostHandler(
-      scope,
-      kit
-    )({
+    // A lost GPU is recorded at its restore (the pop), not at the loss.
+    const deviceLost = createDeviceLostHandler(scope, kit);
+    deviceLost({
       reason: "device-lost",
       action: "push",
       reasons: ["device-lost"],
       paused: true,
       resumed: false
+    });
+    deviceLost({
+      reason: "device-lost",
+      action: "pop",
+      reasons: [],
+      paused: false,
+      resumed: true
     });
 
     expect(thrown.defaultPrevented).toBe(false);

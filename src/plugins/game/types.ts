@@ -413,11 +413,33 @@ export type SessionsSlice = {
 };
 
 /**
- * The slice of `errors/`: the distinct errors of the session, the type of the last one and whether
- * the context is off for the rest of the session.
+ * What `errors/gpu.ts`, its one writer, knows of a lost GPU in this run: a loss waiting for its
+ * restore, and a loss an earlier run left waiting for its late record with what is known of its
+ * outcome.
+ */
+export type GpuSlice = {
+  /** A `device-lost` push of this run waits for its pop; its note is stored. */
+  open: boolean;
+  /** This start found the note of a loss an earlier run left; its record is not written yet. */
+  before: boolean;
+  /**
+   * The engine's `renderer:gpu-lost-before` with `reloaded: true` was seen for that loss, at this
+   * start or, kept in the note, at an earlier one.
+   */
+  reloaded: boolean;
+};
+
+/**
+ * The slice of `errors/`: the distinct errors of the session, the type of the last one, whether
+ * the context is off for the rest of the session, and the lost GPU of this run.
  *
  * @example
- * const errors: ErrorsSlice = { errors: new Map([["TypeError|x|at a", 2]]), lastError: "TypeError", contextOff: false };
+ * const errors: ErrorsSlice = {
+ *   errors: new Map([["TypeError|x|at a", 2]]),
+ *   lastError: "TypeError",
+ *   contextOff: false,
+ *   gpu: { open: false, before: false, reloaded: false }
+ * };
  */
 export type ErrorsSlice = {
   /** Distinct error keys this session and how often each came, at most 10 keys. */
@@ -426,6 +448,8 @@ export type ErrorsSlice = {
   lastError: string;
   /** The context build threw once this session: errors are sent without a context. */
   contextOff: boolean;
+  /** A lost GPU of this run and of the run before. */
+  gpu: GpuSlice;
 };
 
 /**
@@ -987,7 +1011,10 @@ export type GameHooks = {
   "flow:rest": (event: Flow.Events["flow:rest"]) => void;
   /** Records `error.flow`. */
   "flow:error": (event: Flow.Events["flow:error"]) => void;
-  /** Background, resume and the 30 s rule; a lost GPU (`device-lost`) records `error.gpu-lost`. */
+  /**
+   * Background, resume and the 30 s rule; a lost GPU (`device-lost`): the push leaves a note, the
+   * pop records `error.gpu-lost`, handled.
+   */
   "lifecycle:changed": (event: Lifecycle.Events["lifecycle:changed"]) => void;
 };
 

@@ -3,6 +3,7 @@
  * others. They live at the root, with the state and the scope, because module directories do not
  * import from each other (spec 15, §2.5): a module that uses another reads its type from here.
  */
+import type { LogEntry } from "@moku-labs/common/browser";
 import type { Flow } from "@moku-labs/game";
 import type { FieldValue, PacketRecord, Severity, SignedTime } from "../../protocol";
 import type { ErrorContext } from "../../protocol/context";
@@ -174,7 +175,9 @@ export type SessionsApi = {
    * for a session killed in the background, its `seconds`; then a random id, the player id from
    * `identity`, `sample` from `control.sample` and `kept` from `keptAt`. A session left out
    * records and sends nothing but still writes its note. No session while consent is off, the fuse
-   * is blown or `control.collect` is false.
+   * is blown or `control.collect` is false. A session that opens writes the late record of a lost
+   * GPU the last run left (`GpuApi.settle`); a start that finds consent off forgets that loss and
+   * its note (`GpuApi.discard`), while the other reasons keep the note.
    */
   begin(): void;
   /**
@@ -229,11 +232,53 @@ export type ErrorsApi = {
     flowEvent?: Flow.Events["flow:error"]
   ): void;
   /**
+   * Records one error of an earlier run, found at this start: keyed and capped as `record`, with
+   * the type, the message, the stack and `handled` only. No context and no screen, which would be
+   * this run's; the note is not marked and no flush is asked, as the session had no error.
+   */
+  late(name: ErrorName, error: unknown, handled: boolean): void;
+  /**
    * Adds the `error` and `unhandledrejection` listeners on the page when it has them.
    *
    * @returns The remover.
    */
   listen(): () => void;
+};
+
+/**
+ * The lost-GPU module: one `error.gpu-lost` a loss, `handled` by its outcome, never at the loss.
+ */
+export type GpuApi = {
+  /**
+   * `lifecycle:changed`: the push of `"device-lost"` with collection on stores the note (one note:
+   * a second push before the pop writes it again); with collection off it does nothing at all. The
+   * pop records `error.gpu-lost`, handled, and removes it. Any other reason, and a pop with no push
+   * of this run, does nothing.
+   */
+  changed: GameHooks["lifecycle:changed"];
+  /**
+   * At start: reads the note the last run left and keeps it until the late record is written; a
+   * damaged one is removed with nothing more. A note read marks the late record, with the reload
+   * the note kept, and the entries the log already holds are looked at.
+   */
+  load(): void;
+  /**
+   * A log entry: `renderer:gpu-lost-before` with `reloaded: true`, while a late record waits, marks
+   * the reload and writes it into the note, so a start that records nothing keeps it. Reads
+   * nothing else of the entry.
+   */
+  seen(entry: LogEntry): void;
+  /**
+   * Writes the late record when one is marked, then removes the note: handled when the reload was
+   * seen, else unhandled (the game stayed paused and was closed). `sessions` calls it when a
+   * session opens with collection on, after every plugin started.
+   */
+  settle(): void;
+  /**
+   * Removes the note and forgets the whole lost-GPU state of this run, a loss waiting for its pop
+   * and a late record alike: consent went off or the player's data is deleted.
+   */
+  discard(): void;
 };
 
 /**

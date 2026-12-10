@@ -4,7 +4,9 @@
  * level and its `event` when that is the name of a log event, never its data, at most 5 records of
  * one event a session. Until `@moku-labs/common` can remove a sink (request C-1) it stays registered
  * and checks `state.core.on`. The plugin's own entries (`analytics:*`) are never taken. The level is
- * checked before the guard, so a debug or info line costs one comparison.
+ * checked before the guard, so a debug or info line costs one comparison. Every warning goes to
+ * `gpu.seen` first, also before a session is open: the engine's `renderer:gpu-lost-before` decides
+ * the late record of a lost GPU.
  */
 import type { LogSink } from "@moku-labs/common/browser";
 import type { FieldValue } from "../../../protocol";
@@ -79,6 +81,9 @@ export function createLogSink(scope: Scope, kit: Kit): LogSink {
   // The schema is frozen config: its names are looked up as a set built once.
   const names: ReadonlySet<string> = new Set(config.schema.names);
   const write = kit.guard.wrap("log", (entry: Parameters<LogSink["write"]>[0]) => {
+    // The engine's word on a lost GPU of the last run counts before a session is open.
+    kit.gpu.seen(entry);
+
     // Never the plugin's own entries.
     if (!state.core.on || entry.event.startsWith(ownLogPrefix)) return;
 

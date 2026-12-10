@@ -85,9 +85,9 @@ export function readConsent(scope: Scope, readPlayer: PlayerReader): boolean {
 }
 
 /**
- * Switches the collector on or off at once. Off empties the buffer and the queue, removes the trail
- * and ends the session without a record, keeping the stored player id; on starts a new session,
- * which asks `identity` for the id.
+ * Switches the collector on or off at once. Off empties the buffer and the queue, removes the
+ * trail, forgets a lost GPU with its note and ends the session without a record, keeping the
+ * stored player id; on starts a new session, which asks `identity` for the id.
  *
  * @param scope - The module scope.
  * @param kit - The modules.
@@ -104,6 +104,7 @@ export function applyConsent(scope: Scope, kit: Kit, on: boolean): void {
   kit.records.clear();
   kit.transport.clear();
   clearTrail(scope);
+  kit.gpu.discard();
   kit.sessions.discard();
   setOn(state, false);
 }

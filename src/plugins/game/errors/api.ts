@@ -125,28 +125,39 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
     return built === undefined ? {} : { context: built };
   };
 
-  const record: ErrorsApi["record"] = (name, error, handled, flowEvent) => {
-    if (!state.core.on) return;
+  const playerOf = () => state.sessions.session?.player ?? state.identity.player ?? "";
+
+  // The parts of a new error to record, or `undefined` when the collector is off, the error is a
+  // repeat (it only counts) or past the cap of distinct errors (it is dropped).
+  const admit = (error: unknown): ErrorParts | undefined => {
+    if (!state.core.on) return undefined;
 
     // A repeat of an error seen this session only counts; its text never holds the player's id.
-    const player = state.sessions.session?.player ?? state.identity.player ?? "";
-    const { type, message, stack } = withoutId(partsOf(error), player);
-    const key = `${type}|${message}|${stack.split("\n", 1)[0] ?? ""}`;
+    const parts = withoutId(partsOf(error), playerOf());
+    const key = `${parts.type}|${parts.message}|${parts.stack.split("\n", 1)[0] ?? ""}`;
     const seen = state.errors.errors.get(key);
     if (seen !== undefined) {
       state.errors.errors.set(key, seen + 1);
-      return;
+      return undefined;
     }
 
     // A new error past the cap of distinct errors is dropped.
     if (state.errors.errors.size >= limits.errors) {
       drop(state, 1);
-      return;
+      return undefined;
     }
+    state.errors.errors.set(key, 1);
+    return parts;
+  };
+
+  const record: ErrorsApi["record"] = (name, error, handled, flowEvent) => {
+    const parts = admit(error);
+    if (parts === undefined) return;
+    const { type, message, stack } = parts;
 
     // Record it with the screen and, when the record will be taken, the game state at this moment.
     // A screen that holds the player's id is left out: it would link the error to the player.
-    state.errors.errors.set(key, 1);
+    const player = playerOf();
     const hasScreen = state.core.screen !== "" && !holdsPlayer(state.core.screen, player);
     const screen = hasScreen ? { screen: state.core.screen } : {};
     const contextPart = records.accepts(name) ? contextOf(flowEvent) : {};
@@ -163,6 +174,13 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
     state.errors.lastError = type;
     sessions.markError();
     if (state.transport.network.open) transport.flush();
+  };
+
+  // An error of an earlier run: what this run would add (context, screen, the session's mark) is
+  // not its own.
+  const late: ErrorsApi["late"] = (name, error, handled) => {
+    const parts = admit(error);
+    if (parts !== undefined) records.add(name, "error", writers[name], { ...parts, handled });
   };
 
   const isOwn = (value: unknown) =>
@@ -196,5 +214,5 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
     };
   };
 
-  return { record, listen };
+  return { record, late, listen };
 }

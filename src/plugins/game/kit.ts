@@ -6,6 +6,7 @@
 import { createClockApi } from "./clock/api";
 import { createContextApi } from "./context/api";
 import { createErrorsApi } from "./errors/api";
+import { createGpuApi } from "./errors/gpu";
 import { createForgetApi } from "./forget/api";
 import { createGuardApi } from "./guard/api";
 import { createIdentityApi } from "./identity/api";
@@ -14,6 +15,7 @@ import type {
   ContextApi,
   ErrorsApi,
   ForgetApi,
+  GpuApi,
   GuardApi,
   IdentityApi,
   PerfApi,
@@ -50,6 +52,8 @@ export type Kit = {
   context: ContextApi;
   /** The game's errors. */
   errors: ErrorsApi;
+  /** A lost GPU, recorded by its outcome. */
+  gpu: GpuApi;
   /** The support link. */
   support: SupportApi;
   /** The verified server time. */
@@ -86,12 +90,20 @@ export function createKit(scope: Scope): Kit {
   const perf = createPerfApi(scope, records);
   const clock = createClockApi(scope, guard);
   const transport = createTransportApi(scope, guard, clock, records);
-  const sessions = createSessionsApi(scope, { records, identity, perf, transport });
+  // A session that opens writes the late record of a lost GPU; `gpu` is built below, before any
+  // session opens.
+  const sessions = createSessionsApi(
+    scope,
+    { records, identity, perf, transport },
+    () => gpu.settle(),
+    () => gpu.discard()
+  );
   const context = createContextApi(scope, records);
   const errors = createErrorsApi(scope, { guard, records, sessions, transport, context });
+  const gpu = createGpuApi(scope, errors);
   const support = createSupportApi(scope, records);
   const receipts = createReceiptsApi(scope, guard);
-  const forget = createForgetApi(scope, { records, sessions, transport, identity });
+  const forget = createForgetApi(scope, { records, sessions, transport, identity, gpu });
   return {
     guard,
     records,
@@ -101,6 +113,7 @@ export function createKit(scope: Scope): Kit {
     sessions,
     context,
     errors,
+    gpu,
     support,
     clock,
     receipts,
