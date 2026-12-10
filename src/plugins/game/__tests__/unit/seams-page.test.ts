@@ -27,6 +27,33 @@ function memoryStorage() {
   };
 }
 
+/** The user agent of an iPhone's web view: it names no model. */
+const iosAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15";
+
+/** The reduced user agent of Chrome on Android: its model is always "K". */
+const androidAgent = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/131.0.0.0";
+
+/** The `device` of a native shell 0.3.29 on a Galaxy A26. */
+const shellDevice = { model: "SM-A266B", manufacturer: "samsung", sdk: 35, ramGb: 6 };
+
+/** What the Android page alone says of the phone: Chrome's model and its coarse memory. */
+const page = { device: "K", ramGb: 4 };
+
+/**
+ * A native shell as the page sees it: a frozen object whose `device` is a getter.
+ *
+ * @param device - What the getter answers.
+ * @returns The shell.
+ */
+function shellWith(device: unknown) {
+  return Object.freeze({
+    version: 1,
+    get device() {
+      return device;
+    }
+  });
+}
+
 describe("realSeams over the page", () => {
   // Catches keys written without the plugin's prefix (a game's own save collides with the queue),
   // a missing key read as "" or undefined (the queue parses it), and a remove that leaves the key.
@@ -120,6 +147,76 @@ describe("realSeams over the page", () => {
     });
     expect(realSeams.device()).toMatchObject({ platform: "android", os: "9", device: null });
     expect(realSeams.device().ramGb).toBeNull();
+  });
+
+  // Catches an iPhone in the native shell sent with no model and no RAM (every iOS row of the
+  // console was null), and an Apple identifier whose comma the envelope drops ("iPhone152").
+  it("device on iOS takes the model and the RAM from the native shell, the comma as a dot", () => {
+    vi.stubGlobal("navigator", { userAgent: iosAgent, language: "en-GB", languages: [] });
+    vi.stubGlobal("__MOKU_NATIVE__", shellWith({ ...shellDevice, model: " iPhone15,2 " }));
+    expect(realSeams.device()).toEqual({
+      platform: "ios",
+      os: "17.4",
+      device: "iPhone15.2",
+      ramGb: 6,
+      locale: "en-GB",
+      region: "GB"
+    });
+  });
+
+  // Catches Chrome's coarse deviceMemory (4 on a 6 GB phone) and the user agent's model winning
+  // over the shell's, and a phone with no shell losing the page's values it has today.
+  it("device on Android takes the shell's RAM and model over the page's", () => {
+    vi.stubGlobal("navigator", { userAgent: androidAgent, language: "en", deviceMemory: 4 });
+    expect(realSeams.device()).toMatchObject({ platform: "android", device: "K", ramGb: 4 });
+    vi.stubGlobal("__MOKU_NATIVE__", shellWith(shellDevice));
+    expect(realSeams.device()).toMatchObject({ platform: "android", device: "SM-A266B", ramGb: 6 });
+  });
+
+  // Catches an old shell (`device` null) or a broken one read as a device: a model of "null" or
+  // "undefined", and a RAM of 0, NaN or a text sent in place of the page's value.
+  it("device ignores a shell whose device is missing or wrong-typed, and wrong-typed fields in it", () => {
+    vi.stubGlobal("navigator", { userAgent: androidAgent, language: "en", deviceMemory: 4 });
+    const ignored = [undefined, null, "iPhone15,2", 7, { model: null, ramGb: null }, {}];
+    for (const device of ignored) {
+      vi.stubGlobal("__MOKU_NATIVE__", shellWith(device));
+      expect(realSeams.device(), String(device)).toMatchObject(page);
+    }
+    for (const ramGb of [0, -6, Number.NaN, Number.POSITIVE_INFINITY, "6"]) {
+      vi.stubGlobal("__MOKU_NATIVE__", shellWith({ model: "  ", ramGb }));
+      expect(realSeams.device(), String(ramGb)).toMatchObject(page);
+    }
+  });
+
+  // Catches one bad field taking the good one with it (an Android shell before 0.3.29 has a model
+  // and no `ramGb`), and a model past the envelope's 64 characters.
+  it("device takes each shell field on its own and cuts a long model to 64 characters", () => {
+    vi.stubGlobal("navigator", { userAgent: androidAgent, language: "en", deviceMemory: 4 });
+    vi.stubGlobal("__MOKU_NATIVE__", shellWith({ model: "SM-A266B", manufacturer: "samsung" }));
+    expect(realSeams.device()).toMatchObject({ device: "SM-A266B", ramGb: 4 });
+    vi.stubGlobal("__MOKU_NATIVE__", shellWith({ model: 7, ramGb: 6 }));
+    expect(realSeams.device()).toMatchObject({ device: "K", ramGb: 6 });
+    vi.stubGlobal("__MOKU_NATIVE__", shellWith({ model: "M".repeat(65), ramGb: 6 }));
+    expect(realSeams.device().device).toBe("M".repeat(64));
+  });
+
+  // Catches a shell whose `device` or `model` throws on read taking the game down, and taking the
+  // shell's region with it.
+  it("device never throws on a shell field that throws, and still reads the shell's region", () => {
+    vi.stubGlobal("navigator", { userAgent: androidAgent, language: "en", deviceMemory: 4 });
+    const unreadable = {
+      region: "ua",
+      get device(): never {
+        throw new Error("unreadable");
+      },
+      get model(): never {
+        throw new Error("unreadable");
+      }
+    };
+    vi.stubGlobal("__MOKU_NATIVE__", unreadable);
+    expect(realSeams.device()).toMatchObject({ ...page, region: "UA" });
+    vi.stubGlobal("__MOKU_NATIVE__", shellWith(unreadable));
+    expect(realSeams.device()).toMatchObject(page);
   });
 
   // Catches a region taken from the native shell when the page's language already names one, a

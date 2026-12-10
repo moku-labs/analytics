@@ -13,6 +13,7 @@ import type {
   Settings,
   TransportSettings
 } from "./types";
+import { maxTextChars } from "./wire";
 
 /** Every key the plugin keeps on the phone starts with it. */
 const keyPrefix = "moku.analytics.";
@@ -154,13 +155,82 @@ export function regionOf(tag: string): string {
 }
 
 /**
- * The native shell's description, when it put one on the page.
+ * One field of the native shell's description, when the shell put one on the page. Each field is
+ * read on its own, so one that throws does not take another with it.
  *
- * @returns Its fields, or an empty object.
+ * @param name - The field's name.
+ * @returns Its value, or `undefined` with no shell, no such field or a read that throws.
+ */
+function shellField(name: string): unknown {
+  try {
+    const native: unknown = Reflect.get(globalThis, "__MOKU_NATIVE__");
+    return typeof native === "object" && native !== null ? Reflect.get(native, name) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The fields of the native shell's description the plugin reads: `region` and `device`.
+ *
+ * @returns The two fields, `undefined` where the shell has none.
  */
 function nativeShell(): Record<string, unknown> {
-  const native: unknown = Reflect.get(globalThis, "__MOKU_NATIVE__");
-  return typeof native === "object" && native !== null ? { ...native } : {};
+  return { region: shellField("region"), device: shellField("device") };
+}
+
+/**
+ * The model the shell names: a text that is not empty after trimming, cut to the envelope text
+ * length. The comma of an Apple identifier (`"iPhone15,2"`) becomes a dot, because envelope text has
+ * no comma and the packet would carry `"iPhone152"`.
+ *
+ * @param value - The shell's `device.model`.
+ * @returns The model, or `undefined` when the shell names none.
+ */
+function modelOf(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const model = value.trim().replaceAll(",", ".").slice(0, maxTextChars);
+  return model === "" ? undefined : model;
+}
+
+/**
+ * A memory size a source gave: a finite number above 0.
+ *
+ * @param value - The shell's `device.ramGb` or the page's `navigator.deviceMemory`.
+ * @returns The size in GB, or `undefined`.
+ */
+function gigabytesOf(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/** What the native shell names of the phone: each member only when the shell has it. */
+type ShellDevice = { model?: string; ramGb?: number };
+
+/**
+ * The model and the memory the native shell names in its `device` (native 0.3.29 and later; the
+ * installed memory rounded up to a whole GB). An older shell has `device: null` or no `ramGb`:
+ * each field it does not name is left out. Only these two fields are read.
+ *
+ * @param native - The native shell's description.
+ * @returns What the shell names.
+ */
+function shellDevice(native: Record<string, unknown>): ShellDevice {
+  const device: unknown = native.device;
+  if (typeof device !== "object" || device === null) return {};
+
+  try {
+    // Read the two fields; a field that throws on read gives nothing.
+    const model = modelOf(Reflect.get(device, "model"));
+    const ramGb = gigabytesOf(Reflect.get(device, "ramGb"));
+
+    // Keep only what the shell names.
+    const found: ShellDevice = {};
+    if (model !== undefined) found.model = model;
+    if (ramGb !== undefined) found.ramGb = ramGb;
+    return found;
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -198,20 +268,29 @@ function fromAgent(agent: string): Pick<Device, "platform" | "os" | "device"> {
 }
 
 /**
- * What the phone says about itself, from `navigator` and the native shell.
+ * What the phone says about itself. The model and the memory come from the native shell's `device`
+ * first, each on its own; a field the shell does not name comes from the page as before: the model
+ * of an Android user agent and `navigator.deviceMemory` (Chrome's, coarse: 4 on a 6 GB phone). An
+ * iPhone names both only through the shell.
  *
  * @returns The device.
  */
 function readDevice(): Device {
+  // Read the page and the shell.
   const page: Partial<Navigator> & { deviceMemory?: unknown } =
     pageGlobal<Navigator>("navigator") ?? {};
-  const memory = page.deviceMemory;
+  const native = nativeShell();
+  const shell = shellDevice(native);
+  const agent = fromAgent(page.userAgent ?? "");
+
+  // The shell's value first, then the page's.
   return {
-    ...fromAgent(page.userAgent ?? ""),
+    ...agent,
+    device: shell.model ?? agent.device,
     // oxlint-disable-next-line unicorn/no-null -- `ramGb` is `null` where unknown (contract 01)
-    ramGb: typeof memory === "number" && Number.isFinite(memory) ? memory : null,
+    ramGb: shell.ramGb ?? gigabytesOf(page.deviceMemory) ?? null,
     locale: page.language ?? "",
-    region: regionFrom(page, nativeShell())
+    region: regionFrom(page, native)
   };
 }
 
