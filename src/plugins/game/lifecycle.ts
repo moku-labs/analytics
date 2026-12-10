@@ -3,8 +3,9 @@
  * sink, the window listeners and the frame callback, and reads the stored `control`, the pause and
  * the queue and the request to forget the player (finishing its local part when the app died inside
  * it), and the note of a lost GPU with the log entries already written (`errors/gpu.ts`): all
- * synchronous, no network call, nothing with `project: ""`. The session starts when the save is loaded (`model:committed` `load`), so consent is read from the save. `stop` writes the
- * end of the session, packs, clears the session note, makes one last send nobody waits for and runs every
+ * synchronous, no network call, nothing with `project: ""`. The session starts when the save is
+ * loaded (`model:committed` `load`), so consent is read from the save. `stop` writes the end of the
+ * session, packs, clears the session note, makes one last send nobody waits for and runs every
  * disposer. Every hook body runs through `guard`.
  */
 import { holdsPlayer } from "../../protocol/context";

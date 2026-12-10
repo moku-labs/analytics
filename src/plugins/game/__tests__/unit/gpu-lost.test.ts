@@ -40,11 +40,15 @@ const lostBefore = (reloaded: boolean): LogEntry => ({
 });
 
 /**
- * The save the model hands out: analytics on.
+ * The save the model hands out, with the player's analytics switch.
  *
- * @returns The two save documents.
+ * @param analytics - The switch in the save.
+ * @returns The reader of the two save documents.
  */
-const snapshot = () => ({ player: { settings: { analytics: true } }, session: {} });
+const snapshotOf = (analytics: boolean) => () => ({
+  player: { settings: { analytics } },
+  session: {}
+});
 
 /**
  * One run of the game: `onStart` over a context whose log trace holds `trace`, then the save loads
@@ -53,13 +57,16 @@ const snapshot = () => ({ player: { settings: { analytics: true } }, session: {}
  * @param fake - The seams; the same fake carries the storage from one run to the next.
  * @param trace - What the log held when the plugin started.
  * @param beforeLoad - Runs with the sink after the start and before the save loads.
+ * @param analytics - The switch in the save: off opens no session.
  * @returns The hooks, the sink `onStart` added, and the parts.
  */
 const runOf = (
   fake: Fake,
   trace: LogEntry[] = [],
-  beforeLoad: (sink: LogSink) => void = () => undefined
+  beforeLoad: (sink: LogSink) => void = () => undefined,
+  analytics = true
 ) => {
+  const snapshot = snapshotOf(analytics);
   const parts = setup(fake);
   const log = fakeLog();
   vi.mocked(log.trace).mockReturnValue(trace);
@@ -117,7 +124,8 @@ describe("errors: a lost GPU is recorded once, by its outcome", () => {
 
     run.hooks["lifecycle:changed"](lost("push"));
     expect(lossesOf(run.state)).toEqual([]);
-    expect(fake.stored.has(noteKey)).toBe(true);
+    // Only what a start reads: no session id, no time.
+    expect(JSON.parse(fake.stored.get(noteKey) ?? "")).toEqual({ reloaded: false });
 
     run.hooks["lifecycle:changed"](lost("pop"));
     expect(lossesOf(run.state).map(({ a }) => a.handled)).toEqual([true]);
@@ -130,39 +138,48 @@ describe("errors: a lost GPU is recorded once, by its outcome", () => {
 
   // Bug: a loss that reloaded the page is never recorded, or counts as unhandled; or the engine's
   // entry is missed: logged before the plugin's sink existed (the screen set starts first, the live
-  // order), through the sink before the session opened (the plugin listed before the renderer), or
-  // after it; or the entry's data (its path) reaches the record.
+  // order), or through the sink before the session opened (the plugin listed before the renderer);
+  // or the entry's data (its path) reaches the record. The record is decided when the session
+  // opens: the engine logs the entry in the renderer's start, and the save loads in `flow.run()`,
+  // after every plugin started, so an entry after the open has no live order and changes nothing.
   it.each([
-    { when: "before the plugin started (in the trace)", where: "trace", atOnce: false },
-    { when: "through the sink before the session opened", where: "early", atOnce: false },
-    { when: "through the sink after the session opened", where: "late", atOnce: true }
-  ])("push, then a start with the reload entry $when: one record, handled", ({ where, atOnce }) => {
+    { when: "before the plugin started (in the trace)", where: "trace", handled: true },
+    { when: "through the sink before the session opened", where: "early", handled: true },
+    {
+      when: "through the sink after the session opened (no live order)",
+      where: "late",
+      handled: false
+    }
+  ])("push, then a start with the reload entry $when: one record at the open", ({
+    where,
+    handled
+  }) => {
     const fake = fakeSeams();
     runOf(fake).hooks["lifecycle:changed"](lost("push"));
 
     const next = runOf(fake, where === "trace" ? [lostBefore(true)] : [], sink => {
       if (where === "early") sink.write(lostBefore(true));
     });
-    if (where === "late") next.sink.write(lostBefore(true));
 
-    // Seen with a session open, the record is written at once; seen before it, at the first pack.
-    expect(lossesOf(next.state)).toHaveLength(atOnce ? 1 : 0);
+    // Written when the session opened, before any pack.
+    expect(lossesOf(next.state)).toHaveLength(1);
+    if (where === "late") next.sink.write(lostBefore(true));
     next.kit.transport.pack();
 
     const losses = lossesOf(next.state);
-    expect(losses.map(({ a }) => a)).toEqual([lateFields(true)]);
+    expect(losses.map(({ a }) => a)).toEqual([lateFields(handled)]);
     expect(JSON.stringify(next.state.transport.queue)).not.toContain(enginePath);
     expect(fake.stored.has(noteKey)).toBe(false);
   });
 
   // Bug: a game that stayed stuck on a lost GPU and was closed is counted as handled, or not at
   // all; or an entry of a loss that did not reload counts as a reload.
-  it("push, then a start without the reload entry: one record at the first pack, unhandled", () => {
+  it("push, then a start without the reload entry: one record at the session's open, unhandled", () => {
     const fake = fakeSeams();
     runOf(fake).hooks["lifecycle:changed"](lost("push"));
 
     const next = runOf(fake, [lostBefore(false)]);
-    expect(lossesOf(next.state)).toEqual([]);
+    expect(lossesOf(next.state)).toHaveLength(1);
     next.kit.transport.pack();
 
     expect(lossesOf(next.state).map(({ a }) => a)).toEqual([lateFields(false)]);
@@ -220,12 +237,12 @@ describe("errors: a lost GPU is recorded once, by its outcome", () => {
   it.each([
     { kind: "text that is not JSON", stored: "{gpu" },
     { kind: "a list", stored: "[]" },
-    { kind: "fields of the wrong type", stored: JSON.stringify({ session: 7, at: "noon" }) },
+    { kind: "a reload mark of the wrong type", stored: JSON.stringify({ reloaded: "yes" }) },
     {
-      kind: "a session id past the text cap",
-      stored: JSON.stringify({ session: "s".repeat(65), at: 1 })
+      kind: "no reload mark (the session and time of an earlier build)",
+      stored: JSON.stringify({ session: "s-1", at: 1 })
     },
-    { kind: "a time that is not finite", stored: '{"session":"s-1","at":1e999}' }
+    { kind: "a reload mark that is null", stored: '{"reloaded":null}' }
   ])("a note of $kind records nothing and is removed", ({ stored }) => {
     const fake = fakeSeams();
     fake.stored.set(noteKey, stored);
@@ -237,7 +254,7 @@ describe("errors: a lost GPU is recorded once, by its outcome", () => {
     expect(fake.stored.has(noteKey)).toBe(false);
   });
 
-  // Bug: the note, which holds a session id, outlives the deletion of the player's data or the
+  // Bug: the note of a loss outlives the deletion of the player's data or the
   // player switching analytics off.
   it.each([
     { how: "forget", wipe: (parts: ReturnType<typeof started>) => parts.kit.forget.request() },
@@ -253,5 +270,114 @@ describe("errors: a lost GPU is recorded once, by its outcome", () => {
 
     wipe(parts);
     expect(fake.stored.has(noteKey)).toBe(false);
+  });
+
+  // Bug (F1, consent): a loss while collection is off (consent off, the server's control, the
+  // fuse) still leaves the note and the mark, so it is recorded once collection is back on, at the
+  // pop, or at the next start.
+  it.each([
+    { end: "popped after collection came back on", pop: true },
+    { end: "never popped (the game was closed)", pop: false }
+  ])("a push with collection off leaves nothing: $end", ({ pop }) => {
+    const fake = fakeSeams();
+    const run = runOf(fake, [], undefined, false);
+    expect(run.state.core.on).toBe(false);
+
+    run.hooks["lifecycle:changed"](lost("push"));
+    expect(fake.stored.has(noteKey)).toBe(false);
+
+    applyConsent(run.scope, run.kit, true);
+    if (pop) run.hooks["lifecycle:changed"](lost("pop"));
+    run.kit.transport.pack();
+    expect(lossesOf(run.state)).toEqual([]);
+
+    const next = runOf(fake);
+    next.kit.transport.pack();
+    expect(lossesOf(next.state)).toEqual([]);
+  });
+
+  // Bug (F2): consent going off or `forget()` removes the note but keeps the mark of this run's
+  // loss, so its pop records it under the new session.
+  it.each([
+    {
+      how: "consent off then on",
+      wipe: (run: ReturnType<typeof runOf>) => {
+        applyConsent(run.scope, run.kit, false);
+        applyConsent(run.scope, run.kit, true);
+      }
+    },
+    { how: "forget()", wipe: (run: ReturnType<typeof runOf>) => run.kit.forget.request() }
+  ])("push, $how, then the pop: no error.gpu-lost", ({ wipe }) => {
+    const fake = fakeSeams();
+    const run = runOf(fake);
+    run.hooks["lifecycle:changed"](lost("push"));
+
+    wipe(run);
+    run.hooks["lifecycle:changed"](lost("pop"));
+    run.kit.transport.pack();
+
+    expect(lossesOf(run.state)).toEqual([]);
+    expect(fake.stored.has(noteKey)).toBe(false);
+  });
+
+  // Bug (F2): `forget()` at a start that found the last run's note removes the note but keeps the
+  // mark of the late record, so the loss is recorded under the new player id once collection is on.
+  it("push, a next start with consent off, forget(), consent on: no error.gpu-lost", () => {
+    const fake = fakeSeams();
+    runOf(fake).hooks["lifecycle:changed"](lost("push"));
+
+    const next = runOf(fake, [lostBefore(true)], undefined, false);
+    next.kit.forget.request();
+    applyConsent(next.scope, next.kit, true);
+    next.kit.transport.pack();
+
+    expect(next.state.sessions.session).toBeDefined();
+    expect(lossesOf(next.state)).toEqual([]);
+    expect(fake.stored.has(noteKey)).toBe(false);
+  });
+
+  // Bug (F3): the next start removes the note when it reads it and the record waits for a session,
+  // so a start that opens none loses the loss, and the engine's entry, logged once, with it.
+  it.each([
+    { kind: "reloaded", trace: [lostBefore(true)], handled: true },
+    { kind: "not reloaded", trace: [lostBefore(false)], handled: false }
+  ])("push, a start that opens no session, then another start: one record ($kind)", ({
+    trace,
+    handled
+  }) => {
+    const fake = fakeSeams();
+    runOf(fake).hooks["lifecycle:changed"](lost("push"));
+
+    const closed = runOf(fake, trace, undefined, false);
+    closed.kit.transport.pack();
+    expect(lossesOf(closed.state)).toEqual([]);
+    expect(fake.stored.has(noteKey)).toBe(true);
+
+    // The engine logs its entry once: the next start has none and reads the note's mark.
+    const next = runOf(fake);
+    next.kit.transport.pack();
+    expect(lossesOf(next.state).map(({ a }) => a)).toEqual([lateFields(handled)]);
+    expect(fake.stored.has(noteKey)).toBe(false);
+
+    // Once: a later start holds only the packet the run before queued, nothing new.
+    const after = runOf(fake);
+    after.kit.transport.pack();
+    expect(lossesOf(after.state)).toEqual(lossesOf(next.state));
+  });
+
+  // Bug (F4): the late record waits for the first pack, so a loss of the new run pushed and popped
+  // before it takes the error key: the earlier unhandled loss becomes a count and the one record
+  // says handled.
+  it("a late unhandled loss, then a push and pop in the new run: the late record keeps handled: false", () => {
+    const fake = fakeSeams();
+    runOf(fake).hooks["lifecycle:changed"](lost("push"));
+
+    const next = runOf(fake);
+    next.hooks["lifecycle:changed"](lost("push"));
+    next.hooks["lifecycle:changed"](lost("pop"));
+    next.kit.transport.pack();
+
+    expect(lossesOf(next.state).map(({ a }) => a)).toEqual([lateFields(false)]);
+    expect([...next.state.errors.errors.values()]).toEqual([2]);
   });
 });

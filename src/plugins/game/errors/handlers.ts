@@ -23,7 +23,7 @@ export function createFlowErrorHandler(scope: Scope, kit: Kit): GameHooks["flow:
 
 /**
  * Builds the handler of a lost GPU: the lifecycle reason `"device-lost"` goes to `kit.gpu`, which
- * stores the note at the push and records `error.gpu-lost`, handled, at the pop.
+ * stores the note at a push with collection on and records `error.gpu-lost`, handled, at the pop.
  *
  * @param scope - The module scope.
  * @param kit - The modules.

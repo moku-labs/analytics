@@ -1,40 +1,34 @@
 /**
  * @file game plugin — the note of a lost GPU under `moku.analytics.gpu`: written synchronously at
- * the loss (the lifecycle push of `"device-lost"`), so a game the player closes while it stays
- * paused leaves it, and removed at the restore or read once by the next start (`errors/gpu.ts`).
- * One note at a time, two fields: it never grows. The consent switch going off and the deletion of
- * the player's data remove it with the session note.
+ * the loss (the lifecycle push of `"device-lost"` with collection on), so a game the player
+ * closes while it stays paused leaves it. It is kept until the loss is recorded: removed at the
+ * restore, or by the start that writes the late record (`errors/gpu.ts`); a start that writes none
+ * marks it with the engine's word of a reload and keeps it. One note at a time, one field: it never
+ * grows. The consent switch going off and the deletion of the player's data remove it.
  */
 import { isObject, readKey, removeKey, writeKey } from "./store";
 import type { Scope } from "./types";
-import { maxTextChars } from "./wire";
 
 /**
- * The stored note of a lost GPU that has not ended yet.
- *
- * @example
- * const note: GpuNote = { session: "s-91c2", at: 1_796_472_000_000 };
+ * The stored note of a lost GPU that has not been recorded yet.
  */
 export type GpuNote = {
-  /** The id of the session the loss happened in, `""` when none was open. */
-  session: string;
-  /** The device time of the loss, in milliseconds. */
-  at: number;
+  /** A start after the loss saw the engine's `renderer:gpu-lost-before` with `reloaded: true`. */
+  reloaded: boolean;
 };
 
 /**
- * Reads the note a previous run left, or `undefined` when there is none, it is unreadable, or its
- * fields are not the note's: a string `session` of at most 64 characters and a finite `at`.
+ * Reads the note a previous run left, or `undefined` when there is none, it is unreadable, or it is
+ * not the note: an object with a boolean `reloaded`.
  *
  * @param scope - The module scope.
  * @returns The note, or `undefined`.
  */
 export function readGpuNote(scope: Scope): GpuNote | undefined {
   const stored = readKey(scope, "gpu");
-  if (!isObject(stored)) return undefined;
-  const { session, at } = stored;
-  const isSession = typeof session === "string" && session.length <= maxTextChars;
-  return isSession && typeof at === "number" && Number.isFinite(at) ? { session, at } : undefined;
+  return isObject(stored) && typeof stored.reloaded === "boolean"
+    ? { reloaded: stored.reloaded }
+    : undefined;
 }
 
 /**

@@ -141,8 +141,7 @@ export type TransportApi = {
    * contexts reduced to `flow` and `perf`, oldest error first; ordinary records, oldest first, each
    * counted; the contexts removed, oldest first; stacks down to 500 characters, each counted.
    * Session records and the errors themselves are never cut. The `from` block is read at the first
-   * pack of a start. With a session open, a lost GPU the last run left is recorded first, when it
-   * was not yet (`GpuApi.settle`), so it rides in this packet.
+   * pack of a start.
    */
   pack(): void;
   /**
@@ -176,7 +175,8 @@ export type SessionsApi = {
    * for a session killed in the background, its `seconds`; then a random id, the player id from
    * `identity`, `sample` from `control.sample` and `kept` from `keptAt`. A session left out
    * records and sends nothing but still writes its note. No session while consent is off, the fuse
-   * is blown or `control.collect` is false.
+   * is blown or `control.collect` is false. A session that opens writes the late record of a lost
+   * GPU the last run left (`GpuApi.settle`).
    */
   begin(): void;
   /**
@@ -249,27 +249,35 @@ export type ErrorsApi = {
  */
 export type GpuApi = {
   /**
-   * `lifecycle:changed`: the push of `"device-lost"` stores the note (one note: a second push before
-   * the pop writes it again); the pop records `error.gpu-lost`, handled, and removes it. Any other
-   * reason, and a pop with no push of this run, does nothing.
+   * `lifecycle:changed`: the push of `"device-lost"` with collection on stores the note (one note:
+   * a second push before the pop writes it again); with collection off it does nothing at all. The
+   * pop records `error.gpu-lost`, handled, and removes it. Any other reason, and a pop with no push
+   * of this run, does nothing.
    */
   changed: GameHooks["lifecycle:changed"];
   /**
-   * At start: reads the note the last run left and removes it, a damaged one with nothing more.
-   * A note read marks the late record, and the entries the log already holds are looked at.
+   * At start: reads the note the last run left and keeps it until the late record is written; a
+   * damaged one is removed with nothing more. A note read marks the late record, with the reload
+   * the note kept, and the entries the log already holds are looked at.
    */
   load(): void;
   /**
-   * A log entry: `renderer:gpu-lost-before` with `reloaded: true` marks the reload. With a session
-   * open the late record is written at once. Reads nothing else of the entry.
+   * A log entry: `renderer:gpu-lost-before` with `reloaded: true`, while a late record waits, marks
+   * the reload and writes it into the note, so a start that records nothing keeps it. Reads
+   * nothing else of the entry.
    */
   seen(entry: LogEntry): void;
   /**
-   * Writes the late record when one is marked: handled when the reload was seen, else unhandled
-   * (the game stayed paused and was closed). `transport.pack` calls it at each pack, so the first
-   * pack of the session is the latest moment.
+   * Writes the late record when one is marked, then removes the note: handled when the reload was
+   * seen, else unhandled (the game stayed paused and was closed). `sessions` calls it when a
+   * session opens with collection on, after every plugin started.
    */
   settle(): void;
+  /**
+   * Removes the note and forgets the whole lost-GPU state of this run, a loss waiting for its pop
+   * and a late record alike: consent went off or the player's data is deleted.
+   */
+  discard(): void;
 };
 
 /**

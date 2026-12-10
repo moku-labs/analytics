@@ -413,18 +413,19 @@ export type SessionsSlice = {
 };
 
 /**
- * What `errors/gpu.ts` knows of a lost GPU in this run: a loss waiting for its restore, and a loss
- * the last run left waiting for its late record with what this start saw of its outcome.
- *
- * @example
- * const gpu: GpuSlice = { open: false, before: true, reloaded: true };
+ * What `errors/gpu.ts`, its one writer, knows of a lost GPU in this run: a loss waiting for its
+ * restore, and a loss an earlier run left waiting for its late record with what is known of its
+ * outcome.
  */
 export type GpuSlice = {
   /** A `device-lost` push of this run waits for its pop; its note is stored. */
   open: boolean;
-  /** This start found the note of a loss the last run left; its record is not written yet. */
+  /** This start found the note of a loss an earlier run left; its record is not written yet. */
   before: boolean;
-  /** This start saw the engine's `renderer:gpu-lost-before` with `reloaded: true`. */
+  /**
+   * The engine's `renderer:gpu-lost-before` with `reloaded: true` was seen for that loss, at this
+   * start or, kept in the note, at an earlier one.
+   */
   reloaded: boolean;
 };
 

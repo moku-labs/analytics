@@ -1,15 +1,21 @@
 /**
  * @file game plugin — `forget`: the game asks for the history of its player id to be deleted. The
- * local part runs at once (the request is stored, the buffer, queue, trail, the note of a lost GPU
- * and session are emptied,
- * the player id is removed, and a new session begins under a new id when collection is on); the
- * request itself is sent by `transport` after the first `flow:rest`. The contract is on `Api` in
- * `types.ts`; the consent value of the game's save is never written here.
+ * local part runs at once (the request is stored; the buffer, the queue, the trail, a lost GPU
+ * of this run or the last one and the session are emptied; the player id is removed; and a new
+ * session begins under a new id when collection is on); the request itself is sent by `transport`
+ * after the first `flow:rest`. The contract is on `Api` in `types.ts`; the consent value of the
+ * game's save is never written here.
  */
 import { dayOf } from "../calendar";
 import { emitForgotten } from "../emit";
-import { clearGpuNote } from "../gpu";
-import type { ForgetApi, IdentityApi, RecordsApi, SessionsApi, TransportApi } from "../modules";
+import type {
+  ForgetApi,
+  GpuApi,
+  IdentityApi,
+  RecordsApi,
+  SessionsApi,
+  TransportApi
+} from "../modules";
 import { storedPlayer } from "../player";
 import { readRequest, saveRequest } from "../request";
 import { setOn } from "../state";
@@ -22,6 +28,7 @@ type ForgetDeps = {
   sessions: SessionsApi;
   transport: TransportApi;
   identity: IdentityApi;
+  gpu: GpuApi;
 };
 
 /**
@@ -33,7 +40,7 @@ type ForgetDeps = {
  */
 export function createForgetApi(scope: Scope, deps: ForgetDeps): ForgetApi {
   const { state, config, seams } = scope;
-  const { records, sessions, transport, identity } = deps;
+  const { records, sessions, transport, identity, gpu } = deps;
 
   // What consent going off does to what was collected, and the removal of the id itself. The id's
   // key goes last: a death in between still shows the stored id equal to the request's.
@@ -41,7 +48,7 @@ export function createForgetApi(scope: Scope, deps: ForgetDeps): ForgetApi {
     transport.clear();
     records.clear();
     clearTrail(scope);
-    clearGpuNote(scope);
+    gpu.discard();
     sessions.discard();
     setOn(state, false);
     identity.remove();

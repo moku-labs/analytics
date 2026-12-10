@@ -80,9 +80,15 @@ function lateEndOf(previous: Trail): { [field: string]: FieldValue } {
  *
  * @param scope - The module scope.
  * @param deps - The modules it uses.
+ * @param onOpen - Runs when a session opened with collection on, after its start is written: the
+ *   late record of a lost GPU (`GpuApi.settle`).
  * @returns The sessions module.
  */
-export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi {
+export function createSessionsApi(
+  scope: Scope,
+  deps: SessionsDeps,
+  onOpen: () => void
+): SessionsApi {
   const { state, seams, config } = scope;
   const { records, identity, perf, transport } = deps;
 
@@ -141,6 +147,9 @@ export function createSessionsApi(scope: Scope, deps: SessionsDeps): SessionsApi
     // Announce the start once the network is open, and write the trail.
     if (state.transport.network.open) announce(false);
     save();
+
+    // A record of the last run that waited for a session goes now.
+    onOpen();
   };
 
   const begin: SessionsApi["begin"] = () => {

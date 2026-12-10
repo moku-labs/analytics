@@ -89,15 +89,18 @@ export function createKit(scope: Scope): Kit {
   const identity = createIdentityApi(scope, guard);
   const perf = createPerfApi(scope, records);
   const clock = createClockApi(scope, guard);
-  // A pack first writes the late record of a lost GPU; `gpu` is built below, before any pack.
-  const transport = createTransportApi(scope, guard, clock, records, () => gpu.settle());
-  const sessions = createSessionsApi(scope, { records, identity, perf, transport });
+  const transport = createTransportApi(scope, guard, clock, records);
+  // A session that opens writes the late record of a lost GPU; `gpu` is built below, before any
+  // session opens.
+  const sessions = createSessionsApi(scope, { records, identity, perf, transport }, () =>
+    gpu.settle()
+  );
   const context = createContextApi(scope, records);
   const errors = createErrorsApi(scope, { guard, records, sessions, transport, context });
   const gpu = createGpuApi(scope, errors);
   const support = createSupportApi(scope, records);
   const receipts = createReceiptsApi(scope, guard);
-  const forget = createForgetApi(scope, { records, sessions, transport, identity });
+  const forget = createForgetApi(scope, { records, sessions, transport, identity, gpu });
   return {
     guard,
     records,
