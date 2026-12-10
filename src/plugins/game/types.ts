@@ -416,6 +416,15 @@ export type SessionsSlice = {
  * What `errors/gpu.ts`, its one writer, knows of a lost GPU in this run: a loss waiting for its
  * restore, and a loss an earlier run left waiting for its late record with what is known of its
  * outcome.
+ *
+ * @example
+ * const gpu: GpuSlice = {
+ *   open: false,
+ *   before: true,
+ *   reloaded: false,
+ *   lossId: "1796884910031-1",
+ *   pending: undefined
+ * };
  */
 export type GpuSlice = {
   /** A `device-lost` push of this run waits for its pop; its note is stored. */
@@ -427,6 +436,16 @@ export type GpuSlice = {
    * start or, kept in the note, at an earlier one.
    */
   reloaded: boolean;
+  /**
+   * The engine's key of that loss, as its note kept it: only the engine's entry with the same key
+   * is its outcome. `undefined` when the note has none: any entry of a reload is taken.
+   */
+  lossId: string | undefined;
+  /**
+   * The key in the engine's line of the newest loss of this run, in memory only, until its push
+   * stores it or the loss ends: the line may come before the `lifecycle:changed` hook.
+   */
+  pending: string | undefined;
 };
 
 /**
@@ -438,7 +457,7 @@ export type GpuSlice = {
  *   errors: new Map([["TypeError|x|at a", 2]]),
  *   lastError: "TypeError",
  *   contextOff: false,
- *   gpu: { open: false, before: false, reloaded: false }
+ *   gpu: { open: false, before: false, reloaded: false, lossId: undefined, pending: undefined }
  * };
  */
 export type ErrorsSlice = {
