@@ -106,8 +106,9 @@ describe("records", () => {
     expect(state.core.dropped).toBe(2);
   });
 
-  // Bug: a log entry carries fields the schema does not allow, or the plugin logs itself.
-  it("the log sink keeps the allowed fields, names unknown entries log.unknown and skips its own", () => {
+  // Bug: a log entry carries fields the schema does not allow, or the plugin logs itself. An
+  // error entry is `log.unknown` only when it carries no exception (`log-errors.test.ts`).
+  it("the log sink keeps the allowed fields, names unknown entries without an exception log.unknown and skips its own", () => {
     const { scope, kit, state } = started();
     const sink = createLogSink(scope, kit);
 

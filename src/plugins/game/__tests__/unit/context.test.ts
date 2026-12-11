@@ -471,6 +471,16 @@ describe("context", () => {
     expect(record?.a.context).toHaveProperty("player");
   });
 
+  // Bug: an exception the engine caught and logged is sent without the game state at its moment.
+  it("a caught exception of the log carries a context", () => {
+    const { kit, state } = withHost(engineOf());
+    kit.errors.caught("ui:root-failed", new Error("no width"));
+    const record = state.records.buffer.findLast(entry => entry.name === "error.exception");
+    expect(record?.a.type).toBe("ui:root-failed");
+    expect(record?.a.context).toHaveProperty("flow");
+    expect(record?.a.context).toHaveProperty("player");
+  });
+
   // Bug: a game that switched the context off still has its engine read, or sends one.
   it("enabled: false sends the error with no context and reads nothing from the engine", () => {
     const { kit, state, has, require, log } = withHost(engineOf(), { context: { enabled: false } });

@@ -232,6 +232,12 @@ export type ErrorsApi = {
     flowEvent?: Flow.Events["flow:error"]
   ): void;
   /**
+   * Records an exception that was caught and written to the log at level `error`: an
+   * `error.exception` by `log`, `handled: true`, its type the log event, keyed, capped, marked and
+   * flushed as `record`. A value the plugin itself threw is not recorded.
+   */
+  caught(event: string, error: unknown): void;
+  /**
    * Records one error of an earlier run, found at this start: keyed and capped as `record`, with
    * the type, the message, the stack and `handled` only. No context and no screen, which would be
    * this run's; the note is not marked and no flush is asked, as the session had no error.

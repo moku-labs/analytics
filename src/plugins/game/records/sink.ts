@@ -2,7 +2,9 @@
  * @file game plugin — the log sink of `records`: warn and above become `log.<event>` records with
  * only the fields `schema.log` allows; an entry the schema does not know is `log.unknown` with its
  * level and its `event` when that is the name of a log event, never its data, at most 5 records of
- * one event a session. Until `@moku-labs/common` can remove a sink (request C-1) it stays registered
+ * one event a session. An error entry that carries an exception is no log record: it goes to
+ * `errors.caught` and becomes a handled `error.exception`, and `flow:error` is left to its hook.
+ * Until `@moku-labs/common` can remove a sink (request C-1) it stays registered
  * and checks `state.core.on`. The plugin's own entries (`analytics:*`) are never taken. The level is
  * checked before the guard, so a debug or info line costs one comparison. Every warning goes to
  * `gpu.seen` first, also before a session is open: the engine's `renderer:gpu-lost-before` decides
@@ -27,6 +29,24 @@ const unknownLogEvents = 32;
 
 /** The count key of the entries with no usable event. */
 const noEvent = "";
+
+/** The engine's entry of a flow error: its hook already records `error.flow`. */
+const flowErrorEvent = "flow:error";
+
+/**
+ * The exception a log entry carries under `data.error`: an `Error`, an object with a `message` or a
+ * `stack` key (what the logger of `@moku-labs/common` writes for a third-argument error, also when
+ * both are undefined), or a text that is not empty (`String(error)`).
+ *
+ * @param data - The entry's data.
+ * @returns The exception, or `undefined` when the entry carries none.
+ */
+function exceptionOf(data: unknown): unknown {
+  const error = isObject(data) ? data.error : undefined;
+  if (typeof error === "string") return error === "" ? undefined : error;
+  if (!isObject(error)) return undefined;
+  return error instanceof Error || "message" in error || "stack" in error ? error : undefined;
+}
 
 /**
  * The count key of an unknown log entry this session: its event when it is the name of a log event
@@ -68,6 +88,9 @@ function takeUnknown(state: State, event: string): string | undefined {
   return key;
 }
 
+/** A log entry, as a sink receives it. */
+type Entry = Parameters<LogSink["write"]>[0];
+
 /**
  * Builds the log sink that `onStart` adds with `ctx.log.addSink`.
  *
@@ -80,19 +103,33 @@ export function createLogSink(scope: Scope, kit: Kit): LogSink {
 
   // The schema is frozen config: its names are looked up as a set built once.
   const names: ReadonlySet<string> = new Set(config.schema.names);
-  const write = kit.guard.wrap("log", (entry: Parameters<LogSink["write"]>[0]) => {
+
+  // An entry the schema does not list. One fact, one record: a flow error is recorded by its hook,
+  // a caught exception as an error; the rest is `log.unknown` with its level and its event.
+  const unlisted = (entry: Entry): void => {
+    if (entry.event === flowErrorEvent) return;
+    const exception = entry.level === "error" ? exceptionOf(entry.data) : undefined;
+    if (exception !== undefined) {
+      kit.errors.caught(entry.event, exception);
+      return;
+    }
+
+    const event = takeUnknown(state, entry.event);
+    if (event === undefined) return;
+    kit.records.add(unknownLogName, entry.level, "log", event === noEvent ? {} : { event });
+  };
+
+  const write = kit.guard.wrap("log", (entry: Entry) => {
     // The engine's word on a lost GPU of the last run counts before a session is open.
     kit.gpu.seen(entry);
 
     // Never the plugin's own entries.
     if (!state.core.on || entry.event.startsWith(ownLogPrefix)) return;
 
-    // An entry the schema does not know becomes `log.unknown`, with its level and its event.
+    // An entry the schema does not know is an error record, a `log.unknown` or nothing.
     const name = `log.${entry.event}`;
     if (!names.has(name) || name === unknownLogName) {
-      const event = takeUnknown(state, entry.event);
-      if (event === undefined) return;
-      kit.records.add(unknownLogName, entry.level, "log", event === noEvent ? {} : { event });
+      unlisted(entry);
       return;
     }
 
