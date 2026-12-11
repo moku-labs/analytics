@@ -118,10 +118,52 @@ most 5 `log.unknown` records of one event a session; entries with no usable even
 and so does every event past the 32nd distinct one. The entries past the cap are not recorded and not
 counted in `dropped`. The plugin's own entries (`analytics:*`) are never taken.
 
+Two kinds of entries the schema does not list are no log record. An entry of level `error` that
+carries an exception is an error record (next section). `flow:error` is left to its hook, which
+records `error.flow`: one fact gives one record.
+
 ## Errors and their context
 
-The page's `error` and `unhandledrejection`, `flow:error` and a lost GPU become `error.*` records with
-the type, the message and the stack. At most 10 distinct errors a session; a repeat only counts.
+The page's `error` and `unhandledrejection`, `flow:error`, a lost GPU and an exception that was
+caught and logged become `error.*` records with the type, the message and the stack. At most 10
+distinct errors a session, all sources together; a repeat only counts. A new session starts the
+count again.
+
+### An exception that was caught and logged
+
+The engine catches most failures itself so that the game keeps running (a ui root that fails to
+render, a system, a listener, the stop of the game graph, a failed hook) and reports them only
+through `ctx.log.error`. Such an entry, from the engine or from the game's own code, is recorded
+as an error and not as a log line, when the schema does not list its event under `log`:
+
+| Field | Value |
+|---|---|
+| `name` | `error.exception` |
+| `by` | `"log"` (an uncaught exception has `"window"`) |
+| `handled` | `true`: the code that caught it went on |
+| `type` | the log event, such as `ui:root-failed` or `[game] The graph stopped.` |
+| `message` | the exception's message; `<name>: <message>` when the exception's own name arrived and is not `Error` |
+| `stack` | the exception's stack, `""` when the entry holds only its text |
+| `screen`, `context` | as for every error |
+
+What counts as an exception is the entry's `data.error`: an `Error`; an object with a `message` or
+a `stack` key, which is what the logger writes for `log.error(event, data, error)`; or a text that
+is not empty (`String(error)`). No other field of the entry's data leaves the phone. An entry with
+no exception, a warning, and an entry of an event the schema lists stay log records.
+
+The logger of `@moku-labs/common` keeps the message and the stack of a third-argument error and
+drops its name, so the event name is the type: it says where the exception was caught, and the
+server groups the issues by it.
+
+To pass an exception from game code:
+
+```ts
+try {
+  openAlbum();
+} catch (error) {
+  ctx.log.error("album:open-failed", { page }, error instanceof Error ? error : new Error(String(error)));
+}
+```
 
 A lost GPU is one `error.gpu-lost` a loss, and its `handled` says how the loss ended, never at the
 loss itself. The engine pauses the game with the lifecycle reason `device-lost` and then restores in

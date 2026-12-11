@@ -38,6 +38,7 @@ export function createState(): State {
     records: { buffer: [], watched: new Map(), unknownLogs: { session: "", counts: new Map() } },
     sessions: { session: undefined, backgroundAt: undefined, backgroundNow: undefined },
     errors: {
+      session: "",
       errors: new Map(),
       lastError: "",
       contextOff: false,

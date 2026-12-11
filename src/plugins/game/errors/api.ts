@@ -1,9 +1,11 @@
 /**
  * @file game plugin — `errors`: the game's errors as records with type, message, stack and, at the
  * first occurrence, the game state as `context`. At most 10 distinct errors a session; a repeat only
- * counts. A context build that throws is counted once and switches the context off for the session;
- * the error is still recorded. The listeners
- * never call `preventDefault` and never swallow; the plugin's own failures stay with `guard`.
+ * counts, and a new session starts the count again. A context build that throws is counted once and switches the context off for the session;
+ * the error is still recorded. An exception the engine or the game caught and logged at level
+ * `error` is recorded too (`caught`), as a handled `error.exception` whose type is the log event.
+ * The listeners never call `preventDefault` and never swallow; the plugin's own failures stay with
+ * `guard`.
  */
 import { limits } from "../../../protocol";
 import type { ErrorContext } from "../../../protocol/context";
@@ -38,6 +40,12 @@ const writers: Readonly<Record<ErrorName, string>> = {
   "error.gpu-lost": "renderer"
 };
 
+/** Who writes the record of an exception that was caught and logged. */
+const logWriter = "log";
+
+/** The name of an error with no name of its own: it says nothing, so it is never shown. */
+const plainErrorName = "Error";
+
 /** The type, the message and the stack of an error, as the record carries them. */
 type ErrorParts = { type: string; message: string; stack: string };
 
@@ -64,12 +72,30 @@ export function partsOf(error: unknown): ErrorParts {
       stack?: unknown;
     };
     return {
-      type: typeof name === "string" && name !== "" ? name : "Error",
+      type: typeof name === "string" && name !== "" ? name : plainErrorName,
       message: typeof message === "string" ? message : "",
       stack: typeof stack === "string" ? stack : ""
     };
   }
   return { type: typeof error, message: String(error), stack: "" };
+}
+
+/**
+ * The parts of an exception that was caught and logged: the type is the log event, since the logger
+ * of `@moku-labs/common` drops the exception's name and the event says where it was caught. A name
+ * other than `Error` that did arrive goes in front of the message; a string is the message.
+ *
+ * @param event - The event of the log entry.
+ * @param error - The exception as the entry's data holds it.
+ * @returns Its parts.
+ * @example
+ * caughtParts("ui:root-failed", new TypeError("x is undefined")); // { type: "ui:root-failed", message: "TypeError: x is undefined", stack: "TypeError: x is …" }
+ */
+export function caughtParts(event: string, error: unknown): ErrorParts {
+  if (typeof error === "string") return { type: event, message: error, stack: "" };
+  const { type, message, stack } = partsOf(error);
+  const named = type === plainErrorName ? message : `${type}: ${message}`;
+  return { type: event, message: named, stack };
 }
 
 /**
@@ -129,11 +155,19 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
 
   // The parts of a new error to record, or `undefined` when the collector is off, the error is a
   // repeat (it only counts) or past the cap of distinct errors (it is dropped).
-  const admit = (error: unknown): ErrorParts | undefined => {
+  const admit = (given: ErrorParts): ErrorParts | undefined => {
     if (!state.core.on) return undefined;
 
+    // The keys and the context switch belong to one session: a new one starts them again.
+    const session = state.sessions.session?.id ?? "";
+    if (state.errors.session !== session) {
+      state.errors.session = session;
+      state.errors.errors.clear();
+      state.errors.contextOff = false;
+    }
+
     // A repeat of an error seen this session only counts; its text never holds the player's id.
-    const parts = withoutId(partsOf(error), playerOf());
+    const parts = withoutId(given, playerOf());
     const key = `${parts.type}|${parts.message}|${parts.stack.split("\n", 1)[0] ?? ""}`;
     const seen = state.errors.errors.get(key);
     if (seen !== undefined) {
@@ -150,8 +184,14 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
     return parts;
   };
 
-  const record: ErrorsApi["record"] = (name, error, handled, flowEvent) => {
-    const parts = admit(error);
+  const write = (
+    name: ErrorName,
+    by: string,
+    given: ErrorParts,
+    handled: boolean,
+    flowEvent?: Parameters<ErrorsApi["record"]>[3]
+  ): void => {
+    const parts = admit(given);
     if (parts === undefined) return;
     const { type, message, stack } = parts;
 
@@ -161,7 +201,7 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
     const hasScreen = state.core.screen !== "" && !holdsPlayer(state.core.screen, player);
     const screen = hasScreen ? { screen: state.core.screen } : {};
     const contextPart = records.accepts(name) ? contextOf(flowEvent) : {};
-    records.add(name, "error", writers[name], {
+    records.add(name, "error", by, {
       type,
       message,
       stack,
@@ -176,15 +216,25 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
     if (state.transport.network.open) transport.flush();
   };
 
-  // An error of an earlier run: what this run would add (context, screen, the session's mark) is
-  // not its own.
-  const late: ErrorsApi["late"] = (name, error, handled) => {
-    const parts = admit(error);
-    if (parts !== undefined) records.add(name, "error", writers[name], { ...parts, handled });
+  const record: ErrorsApi["record"] = (name, error, handled, flowEvent) => {
+    write(name, writers[name], partsOf(error), handled, flowEvent);
   };
 
   const isOwn = (value: unknown) =>
     typeof value === "object" && value !== null && state.guard.own.has(value);
+
+  // An exception that was caught and logged: handled, named by its log event. Never a value the
+  // plugin itself threw, when the entry holds that value and not the logger's copy of its text.
+  const caught: ErrorsApi["caught"] = (event, error) => {
+    if (!isOwn(error)) write("error.exception", logWriter, caughtParts(event, error), true);
+  };
+
+  // An error of an earlier run: what this run would add (context, screen, the session's mark) is
+  // not its own.
+  const late: ErrorsApi["late"] = (name, error, handled) => {
+    const parts = admit(partsOf(error));
+    if (parts !== undefined) records.add(name, "error", writers[name], { ...parts, handled });
+  };
 
   const listen: ErrorsApi["listen"] = () => {
     // A server render or a worker has no page: nothing to listen to.
@@ -214,5 +264,5 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
     };
   };
 
-  return { record, late, listen };
+  return { record, caught, late, listen };
 }
