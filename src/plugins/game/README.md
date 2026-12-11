@@ -126,7 +126,8 @@ records `error.flow`: one fact gives one record.
 
 The page's `error` and `unhandledrejection`, `flow:error`, a lost GPU and an exception that was
 caught and logged become `error.*` records with the type, the message and the stack. At most 10
-distinct errors a session, all sources together; a repeat only counts.
+distinct errors a session, all sources together; a repeat only counts. A new session starts the
+count again.
 
 ### An exception that was caught and logged
 

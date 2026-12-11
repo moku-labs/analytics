@@ -1,7 +1,7 @@
 /**
  * @file game plugin — `errors`: the game's errors as records with type, message, stack and, at the
  * first occurrence, the game state as `context`. At most 10 distinct errors a session; a repeat only
- * counts. A context build that throws is counted once and switches the context off for the session;
+ * counts, and a new session starts the count again. A context build that throws is counted once and switches the context off for the session;
  * the error is still recorded. An exception the engine or the game caught and logged at level
  * `error` is recorded too (`caught`), as a handled `error.exception` whose type is the log event.
  * The listeners never call `preventDefault` and never swallow; the plugin's own failures stay with
@@ -43,6 +43,9 @@ const writers: Readonly<Record<ErrorName, string>> = {
 /** Who writes the record of an exception that was caught and logged. */
 const logWriter = "log";
 
+/** The name of an error with no name of its own: it says nothing, so it is never shown. */
+const plainErrorName = "Error";
+
 /** The type, the message and the stack of an error, as the record carries them. */
 type ErrorParts = { type: string; message: string; stack: string };
 
@@ -69,7 +72,7 @@ export function partsOf(error: unknown): ErrorParts {
       stack?: unknown;
     };
     return {
-      type: typeof name === "string" && name !== "" ? name : "Error",
+      type: typeof name === "string" && name !== "" ? name : plainErrorName,
       message: typeof message === "string" ? message : "",
       stack: typeof stack === "string" ? stack : ""
     };
@@ -91,7 +94,8 @@ export function partsOf(error: unknown): ErrorParts {
 export function caughtParts(event: string, error: unknown): ErrorParts {
   if (typeof error === "string") return { type: event, message: error, stack: "" };
   const { type, message, stack } = partsOf(error);
-  return { type: event, message: type === "Error" ? message : `${type}: ${message}`, stack };
+  const named = type === plainErrorName ? message : `${type}: ${message}`;
+  return { type: event, message: named, stack };
 }
 
 /**
@@ -154,6 +158,14 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
   const admit = (given: ErrorParts): ErrorParts | undefined => {
     if (!state.core.on) return undefined;
 
+    // The keys and the context switch belong to one session: a new one starts them again.
+    const session = state.sessions.session?.id ?? "";
+    if (state.errors.session !== session) {
+      state.errors.session = session;
+      state.errors.errors.clear();
+      state.errors.contextOff = false;
+    }
+
     // A repeat of an error seen this session only counts; its text never holds the player's id.
     const parts = withoutId(given, playerOf());
     const key = `${parts.type}|${parts.message}|${parts.stack.split("\n", 1)[0] ?? ""}`;
@@ -211,7 +223,8 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
   const isOwn = (value: unknown) =>
     typeof value === "object" && value !== null && state.guard.own.has(value);
 
-  // An exception that was caught and logged: handled, named by its log event. Never the plugin's own.
+  // An exception that was caught and logged: handled, named by its log event. Never a value the
+  // plugin itself threw, when the entry holds that value and not the logger's copy of its text.
   const caught: ErrorsApi["caught"] = (event, error) => {
     if (!isOwn(error)) write("error.exception", logWriter, caughtParts(event, error), true);
   };

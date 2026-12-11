@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { limits } from "../../../../protocol";
 import { createLogSink } from "../../records/sink";
 import type { State } from "../../types";
-import { fakeSeams, started } from "../fixtures/scope";
+import { drain, fakeSeams, sentPackets, started } from "../fixtures/scope";
 
 /** What a person typed into the game, which a log entry's data may hold. */
 const typed = "typed by a person";
@@ -208,6 +208,38 @@ describe("records: a caught exception in the log", () => {
       sink.write({ level: "error", event: "time: frame failed", ts: 0 });
     }
     expect(recordsOf(state).filter(({ name }) => name === "log.unknown")).toHaveLength(5);
+  });
+
+  // Bug: the keys of the errors outlive their session, so a long run with many sessions uses up the
+  // 10 distinct errors once and every later session sends no error at all.
+  it("a new session starts the distinct errors again", () => {
+    const { sink, state } = withSink();
+    for (let index = 0; index < limits.errors; index += 1) {
+      sink.write(merged("time: frame failed", new Error(`distinct ${index}`)));
+    }
+    expect(recordsOf(state)).toHaveLength(limits.errors);
+    const session = state.sessions.session;
+    if (session === undefined) throw new Error("the fixture has an open session");
+
+    state.sessions.session = { ...session, id: `${session.id}-next` };
+    sink.write(merged("time: frame failed", new Error("distinct 0")));
+    sink.write(merged("time: frame failed", new Error("distinct 0")));
+
+    expect(recordsOf(state)).toHaveLength(limits.errors + 1);
+    expect([...state.errors.errors.values()]).toEqual([2]);
+  });
+
+  // Bug: a caught error waits in the buffer for the next rest, and a game that then dies takes the
+  // only account of its last error with it.
+  it("a caught exception is sent at once when the network is open", async () => {
+    const fake = fakeSeams();
+    const { sink, state } = withSink(fake);
+    state.transport.network.open = true;
+
+    sink.write(merged("ui:root-failed", new Error("no width")));
+    await drain();
+
+    expect(JSON.stringify(sentPackets(fake))).toContain("ui:root-failed");
   });
 
   // Bug: the player's id travels inside an error's text, which links the error to the player; or

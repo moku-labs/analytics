@@ -234,7 +234,11 @@ export type ErrorsApi = {
   /**
    * Records an exception that was caught and written to the log at level `error`: an
    * `error.exception` by `log`, `handled: true`, its type the log event, keyed, capped, marked and
-   * flushed as `record`. A value the plugin itself threw is not recorded.
+   * flushed as `record`. A value the plugin itself threw is not recorded when the entry holds the
+   * value itself; the logger's copy of its message and stack cannot be told apart.
+   *
+   * @param event - The event of the log entry.
+   * @param error - The exception as the entry's data holds it.
    */
   caught(event: string, error: unknown): void;
   /**

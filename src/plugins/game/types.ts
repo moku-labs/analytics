@@ -454,6 +454,7 @@ export type GpuSlice = {
  *
  * @example
  * const errors: ErrorsSlice = {
+ *   session: "s1",
  *   errors: new Map([["TypeError|x|at a", 2]]),
  *   lastError: "TypeError",
  *   contextOff: false,
@@ -461,6 +462,8 @@ export type GpuSlice = {
  * };
  */
 export type ErrorsSlice = {
+  /** The session the keys and `contextOff` belong to, `""` before the first error. */
+  session: string;
   /** Distinct error keys this session and how often each came, at most 10 keys. */
   errors: Map<string, number>;
   /** The type of the last error, for the support link. */

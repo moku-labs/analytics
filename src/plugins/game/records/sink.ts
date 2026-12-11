@@ -45,7 +45,8 @@ function exceptionOf(data: unknown): unknown {
   const error = isObject(data) ? data.error : undefined;
   if (typeof error === "string") return error === "" ? undefined : error;
   if (!isObject(error)) return undefined;
-  return error instanceof Error || "message" in error || "stack" in error ? error : undefined;
+  const isErrorLike = error instanceof Error || "message" in error || "stack" in error;
+  return isErrorLike ? error : undefined;
 }
 
 /**
