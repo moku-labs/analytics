@@ -170,6 +170,7 @@ export function configOf(fake: Fake, patch: Partial<Config> = {}): Config {
     timeKey: "",
     version: "1.0.3",
     build: 31,
+    commit: "",
     schema,
     transport: { dev: "send" },
     sessions: { backgroundSeconds: 30 },

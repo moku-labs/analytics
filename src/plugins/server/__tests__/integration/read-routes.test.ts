@@ -260,6 +260,8 @@ const cases: Case[] = [
       expect(keysOf(page.rows[0] ?? {})).toEqual([
         "at",
         "atExact",
+        "build",
+        "commit",
         "day",
         "device",
         "held",

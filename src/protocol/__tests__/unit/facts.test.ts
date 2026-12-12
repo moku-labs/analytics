@@ -181,6 +181,25 @@ describe("factsOf: makes no players.* cell", () => {
   });
 });
 
+const sessionRecords = (state: Record<string, string>): PacketRecord[] => [
+  record("session.start", { firstScreenMs: 3200, clock: "server", ...state }, 0),
+  record("progress.start", { track: "main", step: "intro" }),
+  error("TypeError", "x is not a function", ["at a (a.js:1:1)"]),
+  record("session.end", { status: "crashed", screen: "board", seconds: 90, ...state }, 300)
+];
+
+describe("factsOf: reads no state and no commit", () => {
+  // Catches a cell, an error or a step keyed by the state text or by the commit: a metric key
+  // from either would multiply rows with every build and every level.
+  it("a packet with state on its session records and commit in from gives the facts, errors and steps of the same packet without them", () => {
+    const without = factsOf(packetOf(sessionRecords({})), schema);
+    const withBoth = packetOf(sessionRecords({ state: "L12 X15 E05:4/tea" }));
+    withBoth.from = { ...withBoth.from, commit: "a1b2c3d-dirty" };
+    const result = factsOf(withBoth, schema);
+    expect(result).toEqual(without);
+  });
+});
+
 describe("factsOf: the three dist cells, the last balance of a currency wins", () => {
   // Catches a bucket of the wrong value or scale, and a balance counted once per record instead
   // of once per currency with the last balance.

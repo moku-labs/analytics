@@ -3,13 +3,25 @@
  * random id, the player id and the sampling of `control`, and follows background and resume. A
  * session's length is its time in the foreground: the ticks since its start less those in the
  * background, sent as `seconds` on `session.end` and kept in the note while in the background.
+ * `state`, the text of the game's function (`state-text.ts`), goes on a `session.start` that is not
+ * late and, built at every background, into the note and onto an end in that background: the own
+ * end and the late end of a session killed there.
  */
 import type { FieldValue } from "../../../protocol";
 import { keptAt } from "../../../protocol";
+import { holdsPlayer } from "../../../protocol/context";
 import { defaultBackgroundSeconds, secondMs } from "../calendar";
 import { blown } from "../fuse";
-import type { IdentityApi, PerfApi, RecordsApi, SessionsApi, TransportApi } from "../modules";
+import type {
+  ClockApi,
+  IdentityApi,
+  PerfApi,
+  RecordsApi,
+  SessionsApi,
+  TransportApi
+} from "../modules";
 import { setOn } from "../state";
+import { stateTextOf } from "../state-text";
 import { clearTrail, readTrail, type Trail, writeTrail } from "../trail";
 import type { Scope, SessionState } from "../types";
 import { maxTextChars } from "../wire";
@@ -21,6 +33,7 @@ type SessionsDeps = {
   identity: IdentityApi;
   perf: PerfApi;
   transport: TransportApi;
+  clock: ClockApi;
 };
 
 /** The id of a session is this prefix and the random text of the seam. */
@@ -40,38 +53,52 @@ function foregroundSeconds(session: SessionState, ticks: number): number {
 
 /**
  * The note of a session that a restart reads: its id, what it counted, the screen when there is
- * one and, written in the background, its seconds in the foreground.
+ * one and, written in the background, its seconds in the foreground and the state text of that
+ * background. The text is kept only in the background (`backgroundState`), so a note written in
+ * the foreground carries none.
  *
  * @param session - The running session.
  * @param screen - The current flow node, `""` for none.
  * @param seconds - The foreground seconds at the background, `undefined` in the foreground.
+ * @param state - The state text of the current background, `undefined` for none.
  * @returns The note.
  */
-function trailOf(session: SessionState, screen: string, seconds: number | undefined): Trail {
+function trailOf(
+  session: SessionState,
+  screen: string,
+  seconds: number | undefined,
+  state: string | undefined
+): Trail {
   return {
     id: session.id,
     background: session.background,
     error: session.error,
     kept: session.kept,
     ...(seconds === undefined ? {} : { seconds }),
-    ...(screen === "" ? {} : { screen })
+    ...(screen === "" ? {} : { screen }),
+    ...(state === undefined ? {} : { state })
   };
 }
 
 /**
  * The fields of the late `session.end` of a session the note left open: its status and id, the
- * screen when the note has it, and its seconds when it was killed in the background.
+ * screen when the note has it, and, when it was killed in the background, its seconds and the
+ * state text of that background unless the text holds the new session's player id.
  *
  * @param previous - The note.
+ * @param player - The player id of the session that begins.
  * @returns The fields of the record.
  */
-function lateEndOf(previous: Trail): { [field: string]: FieldValue } {
-  const { screen, seconds } = previous;
+function lateEndOf(previous: Trail, player: string): { [field: string]: FieldValue } {
+  const { screen, seconds, state } = previous;
+  const keptLength = previous.background && seconds !== undefined;
+  const keptState = previous.background && state !== undefined && !holdsPlayer(state, player);
   return {
     status: endStatusOf(previous),
     session: previous.id,
     ...(screen === undefined ? {} : { screen }),
-    ...(previous.background && seconds !== undefined ? { seconds } : {})
+    ...(keptLength ? { seconds } : {}),
+    ...(keptState ? { state } : {})
   };
 }
 
@@ -93,7 +120,7 @@ export function createSessionsApi(
   onConsentOff: () => void
 ): SessionsApi {
   const { state, seams, config } = scope;
-  const { records, identity, perf, transport } = deps;
+  const { records, identity, perf, transport, clock } = deps;
 
   // The tick a session's length is read at: its background's while it is in the background.
   const lengthTicks = (session: SessionState): number =>
@@ -105,21 +132,42 @@ export function createSessionsApi(
     const seconds = session.background
       ? foregroundSeconds(session, lengthTicks(session))
       : undefined;
-    writeTrail(scope, trailOf(session, state.core.screen, seconds));
+    const note = trailOf(session, state.core.screen, seconds, state.sessions.backgroundState);
+    writeTrail(scope, note);
   };
 
-  const announce = (firstScreen: boolean, put: RecordsApi["add"] = records.add) => {
+  // The state of a start: the game's function is called only when the record would be taken.
+  const stated = (session: SessionState, name: string): { state?: string } => {
+    if (!records.accepts(name)) return {};
+    const text = stateTextOf(scope, session.player, clock.now);
+    return text === undefined ? {} : { state: text };
+  };
+
+  const announce = (firstScreen: boolean, late = false) => {
     const session = state.sessions.session;
     if (session === undefined || session.announced) return;
+
     session.announced = true;
-    const clock = state.clock.clock?.source ?? "device";
-    const fields = firstScreen ? { firstScreenMs: Math.round(seams.ticks()), clock } : { clock };
-    put("session.start", "info", "session", fields);
+
+    // The fields of the start: the clock's source, and the first screen's time when there is one.
+    const source = state.clock.clock?.source ?? "device";
+    const fields = firstScreen
+      ? { firstScreenMs: Math.round(seams.ticks()), clock: source }
+      : { clock: source };
+
+    // A late `session.start` still goes first in the buffer, and carries no state.
+    if (late) {
+      records.addFirst("session.start", "info", "session", fields);
+      return;
+    }
+    records.add("session.start", "info", "session", {
+      ...fields,
+      ...stated(session, "session.start")
+    });
   };
 
-  // A late `session.start` still goes first in the buffer.
   const announceLate: SessionsApi["announce"] = () => {
-    announce(false, records.addFirst);
+    announce(false, true);
   };
 
   const open = (player: string, previous: Trail | undefined) => {
@@ -144,7 +192,7 @@ export function createSessionsApi(
 
     // Close the session the trail left open, when both sessions are sampled in.
     if (previous?.kept && session.kept) {
-      records.add("session.end", "info", "session", lateEndOf(previous));
+      records.add("session.end", "info", "session", lateEndOf(previous, player));
     }
 
     // Announce the start once the network is open, and write the trail.
@@ -159,10 +207,12 @@ export function createSessionsApi(
     if (state.sessions.session !== undefined) return;
     const previous = readTrail(scope);
     setOn(state, false);
+
     const canCollect = state.core.started && state.core.consent;
     const player = canCollect ? identity.player() : undefined;
     const isCollectionOff =
       player === undefined || blown(state) || !state.transport.control.collect;
+
     if (isCollectionOff) {
       clearTrail(scope);
 
@@ -183,10 +233,13 @@ export function createSessionsApi(
       announceLate();
       perf.summary();
 
-      // The length stops at the background when the session ends in it.
+      // The length and the state stop at the background when the session ends in it: an end makes
+      // no call of the game's function.
       const screen = state.core.screen === "" ? {} : { screen: state.core.screen };
       const seconds = foregroundSeconds(session, lengthTicks(session));
-      records.add("session.end", "info", "session", { status, ...screen, seconds });
+      const text = state.sessions.backgroundState;
+      const stateOfEnd = session.background && text !== undefined ? { state: text } : {};
+      records.add("session.end", "info", "session", { status, ...screen, seconds, ...stateOfEnd });
     }
     transport.pack();
     clearTrail(scope);
@@ -195,11 +248,15 @@ export function createSessionsApi(
     state.sessions.session = undefined;
     state.sessions.backgroundAt = undefined;
     state.sessions.backgroundNow = undefined;
+    state.sessions.backgroundState = undefined;
   };
 
   const background = (session: SessionState) => {
     if (session.background) return;
     session.background = true;
+
+    // No text of an earlier background may reach this one's note.
+    state.sessions.backgroundState = undefined;
     state.sessions.backgroundAt = seams.ticks();
     state.sessions.backgroundNow = seams.now();
     announceLate();
@@ -207,6 +264,14 @@ export function createSessionsApi(
     perf.summary();
     save();
     transport.flush();
+
+    // The game's function runs last: the packet is asked to go and the note holds `seconds` and
+    // `screen` already, so a function that throws or is slow costs the state and nothing else.
+    if (!records.accepts("session.end")) return;
+    const text = stateTextOf(scope, session.player, clock.now);
+    if (text === undefined) return;
+    state.sessions.backgroundState = text;
+    save();
   };
 
   const resume = (session: SessionState) => {
@@ -232,6 +297,7 @@ export function createSessionsApi(
     session.awayTicks += ticksAway;
     state.sessions.backgroundAt = undefined;
     state.sessions.backgroundNow = undefined;
+    state.sessions.backgroundState = undefined;
     records.add("session.resume", "info", "session", {});
     save();
   };
@@ -251,6 +317,7 @@ export function createSessionsApi(
     changed,
     discard: () => {
       state.sessions.session = undefined;
+      state.sessions.backgroundState = undefined;
     },
     markError: () => {
       if (state.sessions.session === undefined) return;

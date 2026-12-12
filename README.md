@@ -72,6 +72,13 @@ session start to its packing, and `held`, the seconds it waited on the phone bef
 server can work out when each record happened. A log warning or error the schema does not know is
 `log.unknown` with the name of its event (never its data), at most 5 of one event a session.
 
+`session.start` and `session.end` can carry `state`, a short text the game's own function builds
+(level, step, live events): on the start where the player is, on the end where the player was at the
+session's last background, also on the late end of a session the system killed there; the package
+checks it and does not read it. A packet carries `from.commit`, the short hash of the commit the
+build was made from, when the game gives it. The privacy list (`moku-analytics fields`) grows by
+three rows for them: a game that pasted the list into its privacy policy or a store form re-runs it.
+
 ## Server side
 
 The server plugin is a plugin of a `@moku-labs/worker` app. The endpoint lists give it the game

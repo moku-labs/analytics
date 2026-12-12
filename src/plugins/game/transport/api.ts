@@ -6,7 +6,7 @@
  * quiet period, the pause after failed sends) is kept under `control`, the day count under `last`.
  */
 import type { Packet, PacketFrom, Platform } from "../../../protocol";
-import { sign } from "../../../protocol";
+import { isCommit, sign } from "../../../protocol";
 import { utf8Length } from "../../../protocol/context";
 import { dayMs, dayOf, hourMs, secondMs } from "../calendar";
 import type { ClockApi, GuardApi, RecordsApi, TransportApi } from "../modules";
@@ -62,7 +62,8 @@ function onDevelopmentPage(scope: Scope): boolean {
 
 /**
  * The `from` block of a packet: the config and the device, each string cleaned to envelope text.
- * Read once a start: `pack` keeps it in `state.transport.from`.
+ * `commit` is not cleaned: the config's commit goes as it is when it is one (`isCommit`), else the
+ * key is left out. Read once a start: `pack` keeps it in `state.transport.from`.
  *
  * @param scope - The module scope.
  * @returns The block.
@@ -81,7 +82,8 @@ function fromOf(scope: Scope): PacketFrom {
     // oxlint-disable-next-line unicorn/no-null -- `from.ramGb` is `null` where it is unknown
     ramGb: Number.isFinite(device.ramGb) ? device.ramGb : null,
     locale: envelope(device.locale),
-    region: /^[A-Z]{2}$/.test(device.region) ? device.region : ""
+    region: /^[A-Z]{2}$/.test(device.region) ? device.region : "",
+    ...(isCommit(config.commit) ? { commit: config.commit } : {})
   };
 }
 

@@ -23,7 +23,8 @@ Set it through `pluginConfigs: { analytics: { ... } }`. `project: ""` switches t
 |---|---|
 | `project`, `endpoint`, `key` | The project id, the analytics server and the signing key (not a secret). |
 | `timeKey` | Public key that checks the server time. |
-| `version`, `build` | The game version and build number, by hand. |
+| `version`, `build`, `commit` | The game version and build number, by hand, and the short hash of the commit the build was made from, 7 lowercase hex characters, `-dirty` after them for a changed tree; `""` on a dev page: nothing is sent. |
+| `state` | A function `(player, session, now) => string` that says where the player is; see Sessions. Optional. |
 | `schema` | The game's schema from `defineSchema`. |
 | `transport` | Limits, each only lowered: `records`, `packetBytes`, `queuePackets`, `queueDays`, `storageBytes`, `packetsPerDay`, `requestMs`, `dev` (`"auto"`, `"log"`, `"send"`). |
 | `sessions` | `backgroundSeconds`: a longer background ends the session. |
@@ -92,11 +93,41 @@ that stands still while the phone sleeps cannot keep a session going for hours. 
 app is in the background also stops the length at the background.
 
 The session note (key `trail`) is written at the start, at every background and resume, and at an
-error. It carries the current screen at every write, and `seconds` only when written in the
-background. A session the system killed is closed by the next start with a late `session.end`:
-`status`, its `session` id, `screen` when the note has it, and `seconds` when it was killed in the
-background. A session killed in the foreground has no length. The late end takes the day and the
+error. It carries the current screen at every write, and `seconds` and `state` (below) only when
+written in the background. A session the system killed is closed by the next start with a late
+`session.end`: `status`, its `session` id, `screen` when the note has it, and `seconds` and `state`
+when it was killed in the background. A session killed in the foreground has no length. The late end takes the day and the
 version of the next start's packet.
+
+`state` is a short text that says where the player is (level, step, live events), built by the
+game's own function `config.state` (type `StateReader`, exported from `@moku-labs/analytics/game`).
+The function gets the two committed documents of the save, `player` and `session`, and the game time
+in milliseconds (the server time while a signed sample holds). `session.start` carries where the
+player is at the start; a `session.end` carries where the player was at the session's last
+background: the own end of a session that ended in the background, and the late end of a session
+the system killed there (the text is kept in the note). A start written late (before the first
+screen, with the network closed) and an end in the foreground carry none. The function is called
+once at a start and once at every background, never at an end, and only when the record would be
+taken. It must be synchronous and cheap: it reads the two documents and joins a text, with no I/O,
+no walk of a large list and no JSON, as it runs on the game's thread and cannot be stopped. The text
+is at most 160 characters of letters `A-Z a-z`, digits, space and `: . , / -`, and never holds the
+player id. Nothing a person typed (a name, a chat line) may go into it: the package cannot check
+that, it is the game's obligation. A text that breaks a rule, a promise (an `async` function) and a
+throw send no `state` and change nothing else: the record is written, nothing is logged or counted,
+the fuse is not touched. The package does not read the text.
+
+```ts
+pluginConfigs: {
+  analytics: {
+    // "L12 X15 E05:4/tea": level, step, and the live event with its day and its name.
+    state: (player, session) => {
+      const { level, step } = session as { level: number; step: number };
+      const { event } = player as { event: { id: string; day: number; name: string } };
+      return `L${level} X${step} E${event.id}:${event.day}/${event.name}`;
+    }
+  }
+}
+```
 
 ## Sending
 

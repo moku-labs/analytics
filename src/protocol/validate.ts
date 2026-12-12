@@ -4,9 +4,10 @@
  */
 import { checkContext, holdsPlayer, withoutPlayer } from "./context";
 import { factsOf } from "./facts";
-import { logEventPattern } from "./families";
+import { isStateText, logEventPattern } from "./families";
 import { limits } from "./limits";
 import {
+  isCommit,
   isEnvelopeText,
   isIdentifier,
   isNumber,
@@ -59,6 +60,9 @@ const severities: ReadonlySet<unknown> = new Set(["debug", "info", "warn", "erro
 const positions: ReadonlySet<unknown> = new Set(["accept", "drop-field", "quarantine"]);
 const refused: CheckResult = Object.freeze({ verdict: "refuse", reason: "not-a-packet" });
 const dropped = Object.freeze({ drop: true as const });
+
+/** The records whose `state` field is checked as text from code (not by the switches). */
+const stateNames: ReadonlySet<string> = new Set(["session.start", "session.end"]);
 
 /** The fields of an error record that hold text from the game's code. */
 const errorTexts: ReadonlySet<string> = new Set(["type", "message", "stack"]);
@@ -126,7 +130,8 @@ function isPlayer(player: unknown): boolean {
  * Shape check of the envelope only: the type of every field of contract 01, `records` an array, a
  * `player.id` of 22 base64url characters, a `from.region` of two capital letters or `""`, and every
  * envelope string at most 64 characters of `[A-Za-z0-9 ._+/()-]`. `held` is not read: a packet with
- * or without it passes, and `checkPacket` keeps only a valid one. Never throws.
+ * or without it passes, and `checkPacket` keeps only a valid one. `from.commit` is not read
+ * either: `checkPacket` keeps only a valid one. Never throws.
  *
  * @param value - The parsed request body.
  * @returns Whether the envelope is a packet.
@@ -324,8 +329,22 @@ function isBadLogEvent(value: unknown, player: string): boolean {
 }
 
 /**
+ * Whether the `state` of a session record is dropped: it is not a state text (not a string, empty,
+ * over 160 characters, a character outside the alphabet), or it holds the player's id. It is never
+ * cut: a cut state would decode to something the game never said.
+ *
+ * @param value - The value as sent.
+ * @param player - The packet's player id.
+ * @returns Whether it may not be stored.
+ */
+function isBadState(value: unknown, player: string): boolean {
+  return !isStateText(value) || holdsPlayer(value, player);
+}
+
+/**
  * Whether a field is dropped before it is checked: the `trail` of an error record of an older
- * build; on every record, a `screen` that holds the player's id (it would reach
+ * build; the `state` of `session.start` and `session.end` that is no state text or holds the
+ * player's id; on every record, a `screen` that holds the player's id (it would reach
  * `sessions.byScreen`, `issue_days.screen` and `issues.get`; a replacement by `…` is no
  * identifier and would quarantine the packet); and the `event` of `log.unknown` that is not the
  * name of a log event or holds the player's id.
@@ -339,13 +358,14 @@ function isBadLogEvent(value: unknown, player: string): boolean {
 function isDroppedField(name: string, field: string, value: unknown, player: string): boolean {
   if (field === "trail") return name.startsWith("error.");
   if (field === "event" && name === unknownLogName) return isBadLogEvent(value, player);
+  if (field === "state" && stateNames.has(name)) return isBadState(value, player);
   return field === "screen" && typeof value === "string" && holdsPlayer(value, player);
 }
 
 /**
- * The check of one record (steps 4 to 8). The `trail` of an error record of an older build and, on
- * any record, a `screen` that holds the player's id are dropped and counted, whatever the
- * switches say.
+ * The check of one record (steps 4 to 8). The `trail` of an error record of an older build, a bad
+ * `state` of `session.start` or `session.end` and, on any record, a `screen` that holds the
+ * player's id are dropped and counted, whatever the switches say.
  *
  * @param raw - The record.
  * @param pass - The pass.
@@ -417,7 +437,8 @@ function isHeld(held: unknown): held is number {
 
 /**
  * The packet with only the fields of the contract and the clean records. A `held` that is not a
- * finite number `>= 0` is left out; the packet stays.
+ * finite number `>= 0` is left out; the packet stays. A `from.commit` that is not a commit is left
+ * out; the packet stays.
  *
  * @param packet - The packet that passed `isPacket`.
  * @param records - Its clean records.
@@ -426,12 +447,24 @@ function isHeld(held: unknown): held is number {
 function cleanPacket(packet: Packet, records: PacketRecord[]): Packet {
   const { game, version, build, platform, os, device, ramGb, locale, region } = packet.from;
   const held: unknown = packet.held;
+  const commit: unknown = packet.from.commit;
   return {
     packet: packet.packet,
     schema: packet.schema,
     sentAfter: packet.sentAfter,
     ...(isHeld(held) ? { held } : {}),
-    from: { game, version, build, platform, os, device, ramGb, locale, region },
+    from: {
+      game,
+      version,
+      build,
+      ...(isCommit(commit) ? { commit } : {}),
+      platform,
+      os,
+      device,
+      ramGb,
+      locale,
+      region
+    },
     player: { id: packet.player.id },
     session: { id: packet.session.id, sample: packet.session.sample },
     records,

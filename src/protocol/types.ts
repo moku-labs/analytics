@@ -34,7 +34,7 @@ export type FieldValue = number | boolean | string | null | ErrorContext;
  *
  * @example
  * const from: PacketFrom = {
- *   game: "memory-missing", version: "1.0.3", build: 31, platform: "android",
+ *   game: "memory-missing", version: "1.0.3", build: 31, commit: "a1b2c3d", platform: "android",
  *   os: "14", device: "SM-A266B", ramGb: 4, locale: "ru", region: "UA"
  * };
  */
@@ -45,6 +45,12 @@ export type PacketFrom = {
   version: string;
   /** Build number. Source maps are stored under it. */
   build: number;
+  /**
+   * The short hash of the commit the build was made from: 7 lowercase hex characters, `-dirty`
+   * after them when the tree had changes. Absent from a client before this field, from a dev page
+   * and when the game gave none. Plain text: the commit may not exist on GitHub.
+   */
+  commit?: string;
   /** The platform. */
   platform: Platform;
   /** OS version. */

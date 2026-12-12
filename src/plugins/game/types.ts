@@ -136,6 +136,42 @@ export type Seams = {
 export type ChaosKind = "throws" | "stalls" | "full" | "jumps";
 
 /**
+ * The game's function that says where the player is: it builds the `state` text of
+ * `session.start` and of `session.end` from the save. `player` and `session` are the two committed
+ * documents of the save (`model.store.snapshot()`), typed `unknown` because the plugin does not
+ * know the game's save types: the game narrows them inside. `now` is the game time in
+ * milliseconds: the server time while a signed sample holds, else the device clock.
+ *
+ * The contract, which the plugin keeps by leaving the field out and never by more:
+ * - Synchronous. An `async` function returns a promise, which is not a text: no `state` is sent.
+ * - At most 160 characters (`limits.stateChars`) of the letters `A-Z a-z`, the digits, the space
+ *   and `: . , / -`. The empty text, a longer text or any other character sends no `state`; a text
+ *   is never cut.
+ * - Never the player id: a text that holds it sends no `state`.
+ * - Never anything a person typed (a name, a chat line). The package cannot check that: it is the
+ *   game's obligation.
+ * - A throw or any other return value sends no `state` and has no other effect: the record is
+ *   written, nothing is logged, nothing is counted, the fuse is not touched.
+ * - Called at most once for a session's start and once at every background, never at an end: a
+ *   `session.end` carries the text of the session's last background.
+ * - It cannot be interrupted, so it must be cheap: no I/O, no walk of a large list, no JSON. It
+ *   reads the two documents and joins a text.
+ *
+ * @param player - The committed player document of the save.
+ * @param session - The committed session document of the save.
+ * @param now - The game time in milliseconds.
+ * @returns The state text.
+ * @example
+ * // Level, step and live event: "L12 X15 E05:4/tea".
+ * const state: StateReader = (player, session) => {
+ *   const { level, step } = session as { level: number; step: number };
+ *   const { event } = player as { event: { id: string; day: number; name: string } };
+ *   return `L${level} X${step} E${event.id}:${event.day}/${event.name}`;
+ * };
+ */
+export type StateReader = (player: unknown, session: unknown, now: number) => string;
+
+/**
  * The config of the game plugin. `project: ""` switches the plugin off. `transport` and `seams` are
  * partial: config merge is shallow, so `settings` fills every missing member from the defaults.
  *
@@ -155,6 +191,17 @@ export type Config = {
   version: string;
   /** Build number, by hand until engine request E-2. */
   build: number;
+  /**
+   * The short hash of the commit the build was made from: 7 lowercase hex characters, `-dirty`
+   * after them for a build from a changed tree. `""` (the default) or any text that is not a commit
+   * sends no `from.commit`: leave it `""` on dev, scenario and test pages.
+   */
+  commit: string;
+  /**
+   * Builds the `state` text of `session.start` and `session.end`; see `StateReader`. Absent: no
+   * `state` is sent.
+   */
+  state?: StateReader;
   /** The game's schema, from `defineSchema`. */
   schema: Schema;
   /** Transport limits; each may only be lowered. */
@@ -394,11 +441,13 @@ export type RecordsSlice = {
 };
 
 /**
- * The slice of `sessions/`: the open session and the moment of the background, by the tick counter
- * and by the device clock.
+ * The slice of `sessions/`: the open session, the moment of the background, by the tick counter
+ * and by the device clock, and the state text built at that background.
  *
  * @example
- * const sessions: SessionsSlice = { session: undefined, backgroundAt: undefined, backgroundNow: undefined };
+ * const sessions: SessionsSlice = {
+ *   session: undefined, backgroundAt: undefined, backgroundNow: undefined, backgroundState: undefined
+ * };
  */
 export type SessionsSlice = {
   /** The open session, if any. */
@@ -410,6 +459,12 @@ export type SessionsSlice = {
    * differences, so a tick counter that stood still while the phone slept cannot keep a session.
    */
   backgroundNow: number | undefined;
+  /**
+   * The state text the game's function gave at the current background, kept while the session is
+   * in it: every write of the note in that background and an end in it carry it without a second
+   * call. Cleared at the top of a background, at a resume, at an end and at a discard.
+   */
+  backgroundState: string | undefined;
 };
 
 /**

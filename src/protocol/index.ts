@@ -5,8 +5,9 @@
 export { bucketOf, edgeOf } from "./buckets";
 export type { ErrorContext } from "./context";
 export { factsOf } from "./facts";
-export { families } from "./families";
+export { families, isStateText } from "./families";
 export { limits } from "./limits";
+export { isCommit } from "./read";
 export { isCrash, keptAt } from "./sample";
 export {
   defineSchema,
