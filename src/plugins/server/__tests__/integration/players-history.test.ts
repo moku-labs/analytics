@@ -1,7 +1,7 @@
 /* oxlint-disable unicorn/no-null -- `held: null` of a row and `range: null` of a page are the wire values under test */
-// `players.history` over HTTP and in process: one player's session, purchase, economy and error
-// records by the exact id, newest first, paged over the player's held days. Each test fills a fresh
-// local D1, through the real ingest path or the read fixture.
+// `players.history` over HTTP and in process: one player's session, purchase, economy, error,
+// progress and game records by the exact id, newest first, paged over the player's held days. Each
+// test fills a fresh local D1, through the real ingest path or the read fixture.
 import { describe, expect, it } from "vitest";
 import { defineSchema, schemaData } from "../../../../protocol";
 import { playerHash } from "../../hash";
@@ -210,6 +210,63 @@ async function farDay(): Promise<Bench> {
   return test;
 }
 
+/** A schema with progress steps and two free events, one with a dot in its name. */
+const withStory = defineSchema({
+  version: "1-1-0",
+  game: "memory-missing",
+  progress: { main: { steps: ["intro", "board"] } },
+  economy: { gold: ["wallet", "gold"] },
+  events: {
+    "album.packOpened": { rarity: ["common", "rare"], cards: "number" },
+    taskDone: { count: "number" }
+  }
+});
+
+/**
+ * `withStory` registered, then at 12-05 10:00 `playerA`'s `p-a-1` of eight records (session,
+ * progress, free events, economy, a `perf.summary`) and `playerB`'s `p-b-1` with a `progress.fail`
+ * and a `game.taskDone`.
+ */
+async function storyDay(): Promise<Bench> {
+  const test = await bench();
+  await test.app.analytics.read.projects.registerSchema(test.env, admin, {
+    project,
+    data: schemaData(withStory)
+  });
+  at("2026-12-05T10:00:00Z");
+  const start = record("session.start", { firstScreenMs: 2100, clock: "server" }, 0);
+  const sent = [
+    await send(test, {
+      ...packet("p-a-1", playerA),
+      schema: "1-1-0",
+      sentAfter: 100,
+      session: { id: "s-a1", sample: 1 },
+      records: [
+        start,
+        record("progress.start", { track: "main", step: "intro", attempt: 1 }, 2),
+        record("game.taskDone", { count: 3 }, 4),
+        record("economy.earn", gold(10, 120), 5),
+        record("game.album.packOpened", { rarity: "rare", cards: 5 }, 6),
+        record("perf.summary", { fps: 60, slowShare: 0, textureMb: 100 }, 7),
+        record("progress.complete", { track: "main", step: "intro", attempt: 1 }, 8),
+        record("session.end", { status: "exited", screen: "board", seconds: 60 }, 60)
+      ]
+    }),
+    await send(test, {
+      ...packet("p-b-1", playerB),
+      schema: "1-1-0",
+      session: { id: "s-b1", sample: 1 },
+      records: [
+        start,
+        record("progress.fail", { track: "main", step: "board", attempt: 2 }, 3),
+        record("game.taskDone", { count: 9 }, 5)
+      ]
+    })
+  ];
+  for (const answer of sent) expect(answer.body).toMatchObject({ status: "accepted" });
+  return test;
+}
+
 describe("players.history", { timeout: 60_000 }, () => {
   // Catches another player's records in the answer, an info-level record left out, a family that
   // gets in (`perf.summary`), an order other than newest packet first and last record first, a row
@@ -304,6 +361,154 @@ describe("players.history", { timeout: 60_000 }, () => {
     }
   });
 
+  // Catches a progress or game record left out of the answer, a game event with a dotted name
+  // given another kind or none, a record returned without its fields, new rows grouped at the end
+  // instead of in packet order, `perf.summary` let in with them, and another player's progress or
+  // event in the answer.
+  it("players.history end to end: a player's progress steps and game events sent through ingest come back as progress and game rows with the whole record, in their place among the other rows", async () => {
+    const test = await storyDay();
+    const answer = await history(test, { player: playerA });
+    expect(answer.status).toBe(200);
+    const page = answer.body;
+    expect(pairsOf(page.rows)).toEqual([
+      ["p-a-1", "session.end"],
+      ["p-a-1", "progress.complete"],
+      ["p-a-1", "game.album.packOpened"],
+      ["p-a-1", "economy.earn"],
+      ["p-a-1", "game.taskDone"],
+      ["p-a-1", "progress.start"],
+      ["p-a-1", "session.start"]
+    ]);
+    expect(page.rows.map(row => row.kind)).toEqual([
+      "session",
+      "progress",
+      "game",
+      "economy",
+      "game",
+      "progress",
+      "session"
+    ]);
+    expect(page.rows[1]?.record).toEqual({
+      name: "progress.complete",
+      t: 8,
+      sev: "info",
+      by: "app",
+      a: { track: "main", step: "intro", attempt: 1 }
+    });
+    expect(page.rows[2]?.record).toEqual({
+      name: "game.album.packOpened",
+      t: 6,
+      sev: "info",
+      by: "app",
+      a: { rarity: "rare", cards: 5 }
+    });
+    expect(page.rows[4]?.record).toEqual({
+      name: "game.taskDone",
+      t: 4,
+      sev: "info",
+      by: "app",
+      a: { count: 3 }
+    });
+    for (const row of [page.rows[1], page.rows[2]]) {
+      expect(keysOf(row ?? {})).toEqual([
+        "at",
+        "atExact",
+        "day",
+        "device",
+        "held",
+        "kind",
+        "os",
+        "packet",
+        "platform",
+        "ramGb",
+        "receivedAt",
+        "record",
+        "sentAfter",
+        "session",
+        "version"
+      ]);
+      expect(row).toMatchObject({ day: "2026-12-05", session: "s-a1" });
+    }
+    expect(page.more).toBe(false);
+    expect(keysOf(page)).toEqual(["more", "range", "rows"]);
+    expect(answer.text).not.toContain(playerA);
+    expect(answer.text).not.toContain("p-b-1");
+    expect(answer.text).not.toContain("progress.fail");
+  });
+
+  // Catches the guard refusing a new kind, a filter that keeps `game` rows for `progress` or the
+  // other way, a list of the four old kinds that lets a new kind in (a console built for 0.10.0
+  // keeps its old answer), and a default that is not all six.
+  it("players.history: kinds progress and game each alone keep only their rows, the four kinds of 0.10.0 named keep the answer of 0.10.0, and no list changes more, the cursor or the range", async () => {
+    const test = await storyDay();
+    const all = await history(test, { player: playerA });
+    const named = async (kinds: string[]) => {
+      const answer = await history(test, { player: playerA, kinds });
+      expect(answer.status, kinds.join(",")).toBe(200);
+      expect(keysOf(answer.body)).toEqual(keysOf(all.body));
+      expect(answer.body.more).toBe(all.body.more);
+      expect(answer.body.range).toEqual(all.body.range);
+      return answer.body.rows.map(row => row.record.name);
+    };
+    expect(await named(["progress"])).toEqual(["progress.complete", "progress.start"]);
+    expect(await named(["game"])).toEqual(["game.album.packOpened", "game.taskDone"]);
+    expect(await named(["progress", "game"])).toEqual([
+      "progress.complete",
+      "game.album.packOpened",
+      "game.taskDone",
+      "progress.start"
+    ]);
+    expect(await named(["session", "purchase", "economy", "error"])).toEqual([
+      "session.end",
+      "economy.earn",
+      "session.start"
+    ]);
+    expect(await named(["session", "purchase", "economy", "error", "progress", "game"])).toEqual(
+      all.body.rows.map(row => row.record.name)
+    );
+  });
+
+  // Catches a history that drops a record with no fields, or that asks the schema whether an event
+  // is declared, and an accepted name of another prefix getting in with the game events.
+  it("players.history: a game event the schema does not know, stored through the unknownName accept switch, is a game row with empty fields, and an unknown log event stored the same way is not a row", async () => {
+    const test = await bench();
+    await test.shared
+      .prepare("UPDATE projects SET switches = ?")
+      .bind(
+        JSON.stringify({
+          unknownName: "accept",
+          unknownField: "drop-field",
+          wrongType: "quarantine"
+        })
+      )
+      .run();
+    at("2026-12-05T10:00:00Z");
+    const sent = await send(test, {
+      ...packet("p-1", playerA),
+      records: [
+        record("session.start", { firstScreenMs: 2100, clock: "server" }, 0),
+        record("game.secretRoom", { door: 3 }, 4),
+        record("log.mystery", { door: 3 }, 6)
+      ]
+    });
+    expect(sent.body).toMatchObject({ status: "accepted" });
+    const answer = await history(test, { player: playerA });
+    expect(answer.status).toBe(200);
+    expect(pairsOf(answer.body.rows)).toEqual([
+      ["p-1", "game.secretRoom"],
+      ["p-1", "session.start"]
+    ]);
+    expect(answer.body.rows[0]?.kind).toBe("game");
+    expect(answer.body.rows[0]?.record).toEqual({
+      name: "game.secretRoom",
+      t: 4,
+      sev: "info",
+      by: "app",
+      a: {}
+    });
+    expect(answer.text).not.toContain("log.mystery");
+  });
+
   // Catches a history open to a role other than admin.
   it("players.history is refused for dev and read with 403 forbidden and answers admin", async () => {
     const test = await bench();
@@ -331,12 +536,15 @@ describe("players.history", { timeout: 60_000 }, () => {
     expect(second.status).toBe(200);
     expect(keysOf(second.body)).toEqual(["more", "range", "rows"]);
     expect(second.body).toMatchObject({ more: false, range });
-    // Both calls together: each of P1's 10 history records once, in order, and nothing else.
+    // Both calls together: each of P1's 12 history records once, in order, and nothing else
+    // (`perf.summary` of `p-3` is not a row).
     expect(pairsOf([...first.body.rows, ...second.body.rows])).toEqual([
       ["p-12", "economy.spend"],
       ["p-12", "session.start"],
       ["p-11", "session.start"],
       ["p-3", "session.end"],
+      ["p-3", "progress.complete"],
+      ["p-3", "progress.start"],
       ["p-3", "purchase.done"],
       ["p-3", "economy.spend"],
       ["p-3", "economy.spend"],
@@ -491,8 +699,9 @@ describe("players.history", { timeout: 60_000 }, () => {
     expect(answer.body).toEqual({ rows: [], more: false, range: null });
   });
 
-  // Catches a history that makes more D1 calls than the four it is bounded by: a read per range,
-  // a second read of what is held, a statement run outside the batch, bodies read one by one.
+  // Catches a history that makes more D1 calls than the five it is bounded by: a read per range,
+  // a second read of what is held, a statement run outside the batch, bodies read one by one. P1
+  // has 12 rows (2 + 7 + 1 + 2): the progress and game rows add rows, never calls.
   it("players.history makes 5 D1 calls on a fresh isolate: the lookup, the read of what is held, one batch of packet columns, one batch of bodies and the audit row", async () => {
     const test = await readBench();
     const { env, log } = tracked(test.env);
@@ -502,7 +711,7 @@ describe("players.history", { timeout: 60_000 }, () => {
       player: P1
     });
     expect(answer).toMatchObject({ ok: true, value: { more: false } });
-    expect(answer.ok && answer.value.rows).toHaveLength(10);
+    expect(answer.ok && answer.value.rows).toHaveLength(12);
     expect(log.calls).toBe(5);
   });
 

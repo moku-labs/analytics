@@ -270,7 +270,7 @@ describe("read input: the set-methods and the by-id methods", () => {
   // Catches a history input that takes the id under another name or of another length, a cursor
   // that is not a row id (a player id pasted there would reach the audit row raw), and a kinds
   // list that is empty, repeated, unknown or not a list.
-  it("players.history: the exact 22-character id as player, a cursor of 1 to 16 digits, one to four distinct known kinds", () => {
+  it("players.history: the exact 22-character id as player, a cursor of 1 to 16 digits, one to six distinct known kinds", () => {
     const base = { project, player };
     expect(isHistoryInput(base)).toBe(true);
     for (const cursor of ["0", "50001", "1234567890123456"]) {
@@ -279,11 +279,30 @@ describe("read input: the set-methods and the by-id methods", () => {
     expect(
       isHistoryInput({ ...base, kinds: ["error", "economy", "purchase", "session"], cursor: "52" })
     ).toBe(true);
-    expect(isHistoryInput({ ...base, kinds: ["purchase"] })).toBe(true);
+    expect(
+      isHistoryInput({
+        ...base,
+        kinds: ["session", "purchase", "economy", "error", "progress", "game"]
+      })
+    ).toBe(true);
+    for (const kinds of [["purchase"], ["progress"], ["game"]]) {
+      expect(isHistoryInput({ ...base, kinds }), JSON.stringify(kinds)).toBe(true);
+    }
     for (const cursor of ["abc", "1e3", "-5", "12345678901234567", "", 5, player]) {
       expect(isHistoryInput({ ...base, cursor }), String(cursor)).toBe(false);
     }
-    for (const kinds of [[], ["session", "session"], ["log"], "session", ["Session"]]) {
+    for (const kinds of [
+      [],
+      ["session", "session"],
+      ["log"],
+      "session",
+      ["Session"],
+      ["perf"],
+      ["offer"],
+      ["game", "game"],
+      ["Game"],
+      ["session", "purchase", "economy", "error", "progress", "game", "session"]
+    ]) {
       expect(isHistoryInput({ ...base, kinds }), JSON.stringify(kinds)).toBe(false);
     }
     expect(isHistoryInput({ project, player: `${player}x` })).toBe(false);

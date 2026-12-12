@@ -523,7 +523,7 @@ export function isPlayerInput(input: unknown): input is PlayerInput {
 }
 
 /**
- * Whether a value is absent or a list of one to four distinct history kinds.
+ * Whether a value is absent or a list of one to six distinct history kinds.
  *
  * @param value - The value.
  * @returns Whether it is.
@@ -537,7 +537,7 @@ function isHistoryKinds(value: unknown): boolean {
 
 /**
  * Whether the input is a `players.history`: the exact id as `player`, a cursor that is a row id
- * (1 to 16 digits, so a player id pasted there never reaches the audit row), and one to four
+ * (1 to 16 digits, so a player id pasted there never reaches the audit row), and one to six
  * distinct kinds, each optional.
  *
  * @param input - The input.
