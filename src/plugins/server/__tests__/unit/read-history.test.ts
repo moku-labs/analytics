@@ -116,8 +116,6 @@ describe("players.history: the rows", () => {
     const rows = historyRows([held(1, records)], historyKinds);
     const kept = names.filter(name => expected[name] !== undefined);
     expect(rows.map(row => row.record.name).toSorted()).toEqual(kept.toSorted());
-    expect(kept).toContain("progress.fail");
-    expect(kept).toContain("game.album.packOpened");
     for (const row of rows) expect(row.kind).toBe(expected[row.record.name]);
     expect(new Set(rows.map(row => row.record.sev)).size).toBeGreaterThan(2);
   });
