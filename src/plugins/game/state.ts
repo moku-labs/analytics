@@ -36,7 +36,12 @@ export function createState(): State {
     identity: { player: undefined },
     guard: { failures: 0, warned: new Set(), own: new WeakSet() },
     records: { buffer: [], watched: new Map(), unknownLogs: { session: "", counts: new Map() } },
-    sessions: { session: undefined, backgroundAt: undefined, backgroundNow: undefined },
+    sessions: {
+      session: undefined,
+      backgroundAt: undefined,
+      backgroundNow: undefined,
+      backgroundState: undefined
+    },
     errors: {
       session: "",
       errors: new Map(),

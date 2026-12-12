@@ -3,6 +3,7 @@
  * junk): the shapes the protocol trusts, the two text patterns, and the net that keeps every export
  * from throwing (rule 1). Internal to the protocol.
  */
+import { limits } from "./limits";
 import type { Schema, SchemaList } from "./types";
 
 /** An identifier: 1 to 64 characters of `[A-Za-z0-9._/-]` (`by`, `reason`, `screen`, names). */
@@ -39,6 +40,24 @@ export function isIdentifier(value: unknown): value is string {
  */
 export function isEnvelopeText(value: unknown): value is string {
   return typeof value === "string" && envelopePattern.test(value);
+}
+
+/** A commit: 7 lowercase hex characters, then `-dirty` for a build from a changed tree. */
+const commitPattern = new RegExp(`^[0-9a-f]{${limits.commitHex}}(?:-dirty)?$`);
+
+/**
+ * Whether a value is a commit hash as `from.commit` carries it: 7 lowercase hex characters,
+ * optionally followed by `-dirty`. A value that is not a string is never one.
+ *
+ * @param value - The value.
+ * @returns Whether it is one.
+ * @example
+ * isCommit("a1b2c3d"); // true
+ * isCommit("a1b2c3d-dirty"); // true
+ * isCommit("A1B2C3D"); // false
+ */
+export function isCommit(value: unknown): value is string {
+  return typeof value === "string" && commitPattern.test(value);
 }
 
 /**

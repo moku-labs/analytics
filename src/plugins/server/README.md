@@ -95,6 +95,21 @@ the key of the rate limit.
 
 ## Read answers
 
+### The build of a record
+
+A `records.search` row and a `players.history` row carry two keys of their packet, read from its
+stored body (`from.build` and `from.commit`), so no column, no migration and no further D1 call is
+behind them:
+
+| Key | Meaning |
+|---|---|
+| `build` | The packet's `from.build`, a whole number; `0` when the game set none. |
+| `commit` | The short hash of the commit the build was made from, as sent: 7 lowercase hex characters, `-dirty` after them for a build from a changed tree. `null` for a packet stored without one (a client before contract 0.12.0, a dev page). Plain text: the commit may not exist on GitHub. |
+
+The `sample` of `issues.get` is `{ record, trail, build, commit }`, the two keys being those of the
+sample's packet. `records.session` and `players.export` return the stored packet whole, so
+`from.commit` is there when it was sent and absent when it was not.
+
 ### The time of a record
 
 A `records.search` row carries, beside the record:
@@ -125,9 +140,13 @@ with `id` is refused with `400`. The answer is `{ rows, more, cursor?, range }`:
 
 - A row is one stored record with the columns of its packet: `kind` (the text of `record.name`
   before its first `.`), `day`, `version`, `platform`, `os`, `device`, `ramGb`, `session`,
-  `packet`, the time keys of "The time of a record" above (`receivedAt`, `sentAfter`, `held`, `at`,
-  `atExact`) and `record` as stored (`{ name, t, sev, by, a }`). The server pairs nothing: a
-  session's start and end are two rows. A `game` row is a free event as stored; in a project whose
+  `packet`, `build` and `commit` ("The build of a record" above), the time keys of "The time of a
+  record" above (`receivedAt`, `sentAfter`, `held`, `at`, `atExact`) and `record` as stored
+  (`{ name, t, sev, by, a }`). The server pairs nothing: a session's start and end are two rows. A
+  `session.start` row and a `session.end` row carry `record.a.state` when the game sends it: on the
+  start where the player was at the start, on an end (the late end of a killed session included)
+  where the player was at that session's last background; a text the game builds, stored as sent,
+  not read by the server. A `game` row is a free event as stored; in a project whose
   `unknownName` switch is `accept`, an event the schema does not know is a row too, with `record.a`
   `{}`.
 - Order: packets by row id descending (the order the server received them), and inside a packet

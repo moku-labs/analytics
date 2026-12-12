@@ -309,6 +309,8 @@ describe("players.history", { timeout: 60_000 }, () => {
       expect(keysOf(row)).toEqual([
         "at",
         "atExact",
+        "build",
+        "commit",
         "day",
         "device",
         "held",
@@ -413,6 +415,8 @@ describe("players.history", { timeout: 60_000 }, () => {
       expect(keysOf(row ?? {})).toEqual([
         "at",
         "atExact",
+        "build",
+        "commit",
         "day",
         "device",
         "held",

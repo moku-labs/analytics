@@ -11,6 +11,10 @@
 export const limits = Object.freeze({
   /** Records in a packet (§2). */
   records: 300,
+  /** Characters of the `state` of `session.start` and `session.end`: at most 160. */
+  stateChars: 160,
+  /** Hex characters of `from.commit`: 7, then `-dirty` for a build from a changed tree. */
+  commitHex: 7,
   /** Packet size in bytes of the UTF-8 body: 48 KB (§2). */
   packetBytes: 48_000,
   /** Distinct errors in a session (§2). */

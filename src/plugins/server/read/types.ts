@@ -526,9 +526,16 @@ export type IssueView = IssueRow & {
    * One sample: the error record and the records before it in its packet. The record's
    * `a.context` is the game state at the moment of the error as stored (the protocol's
    * `ErrorContext`, trimmed on the phone and re-checked at ingest): it holds no player id and no
-   * path to a player. An error from an older build has no `a.context`.
+   * path to a player. An error from an older build has no `a.context`. `build` and `commit` are
+   * those of the sample's packet, read from its stored body (see `RecordRow`); the sample holds no
+   * player id.
    */
-  sample?: { record: PacketRecord; trail: PacketRecord[] };
+  sample?: {
+    record: PacketRecord;
+    trail: PacketRecord[];
+    build: number;
+    commit: string | null;
+  };
 };
 
 /**
@@ -579,16 +586,25 @@ export type RecordsQuery = RangeInput & {
  * D17, D18). The row carries the time of its record (delta T4): `at`, worked out on the server
  * from the time the packet was received, how long it waited on the phone (`held`, clients of 0.0.6
  * and later) and the record's place in the session (`sentAfter - record.t`). A packet of an older
- * client has no `held`: `at` then leaves the wait out and `atExact` is `false`.
+ * client has no `held`: `at` then leaves the wait out and `atExact` is `false`. It also carries the
+ * `build` and the `commit` of its packet, read from the stored body.
  *
  * @example
- * const row: RecordRow = { day: "2026-12-05", version: "1.0.3", device: "SM-A266B", session: "s-91c2", packet: "p-7f3a", receivedAt: 1_765_000_000_000, sentAfter: 100, held: 7200, at: 1_764_992_740_000, atExact: true, record };
+ * const row: RecordRow = { day: "2026-12-05", version: "1.0.3", build: 31, commit: "a1b2c3d", device: "SM-A266B", session: "s-91c2", packet: "p-7f3a", receivedAt: 1_765_000_000_000, sentAfter: 100, held: 7200, at: 1_764_992_740_000, atExact: true, record };
  */
 export type RecordRow = {
   /** UTC day. */
   day: string;
   /** App version. */
   version: string;
+  /** The packet's build number, `from.build` as stored; `0` when the game set none. */
+  build: number;
+  /**
+   * The short hash of the commit the build was made from, as sent: 7 lowercase hex characters,
+   * `-dirty` after them for a build from a changed tree. `null` for a packet that carries none: a
+   * client before contract 0.12.0, a dev page. Plain text: the commit may not exist on GitHub.
+   */
+  commit: string | null;
   /** Phone model. */
   device: string | null;
   /** Session id. */
@@ -673,11 +689,13 @@ export type HistoryInput = ProjectInput & {
 
 /**
  * One row of `players.history`: one stored record with the columns of its packet. The keys of a
- * `records.search` row (`RecordRow`, the time of the record included) and the kind, the platform,
- * the OS version and the device memory of the packet. No row holds a player id.
+ * `records.search` row (`RecordRow`, the build, the commit and the time of the record included) and
+ * the kind, the platform, the OS version and the device memory of the packet. A `session.start` row
+ * and a `session.end` row carry `record.a.state` when the game sent it, as stored. No row holds a
+ * player id.
  *
  * @example
- * const row: HistoryRow = { kind: "purchase", day: "2026-12-12", version: "1.0.3", platform: "android", os: "14", device: "SM-A266B", ramGb: 4, session: "s-91c2", packet: "p-7f3a", receivedAt: 1_797_076_830_000, sentAfter: 100, held: 30, at: 1_797_076_708_000, atExact: true, record: { name: "purchase.done", t: 8, sev: "info", by: "app", a: { product: "pack.small" } } };
+ * const row: HistoryRow = { kind: "purchase", day: "2026-12-12", version: "1.0.3", build: 31, commit: "a1b2c3d", platform: "android", os: "14", device: "SM-A266B", ramGb: 4, session: "s-91c2", packet: "p-7f3a", receivedAt: 1_797_076_830_000, sentAfter: 100, held: 30, at: 1_797_076_708_000, atExact: true, record: { name: "purchase.done", t: 8, sev: "info", by: "app", a: { product: "pack.small" } } };
  */
 export type HistoryRow = RecordRow & {
   /** The kind: the text of `record.name` before its first `.`. */
@@ -1094,7 +1112,8 @@ export type ReadIssuesApi = {
    * One issue with its phones, screens, source line and one sample with its trail. All roles.
    * `players` counts the players of the issue's last 13 months up to 1 000; at 1 000
    * `playersCapped` is `true` and the value means "at least". The sample carries no player id; its
-   * record carries the error's `a.context` as stored. The `days`, `phones`, `screens` and `screen`
+   * record carries the error's `a.context` as stored, and the sample carries the `build` and the
+   * `commit` of its packet (`commit` is `null` for a packet that has none). The `days`, `phones`, `screens` and `screen`
    * are over the last 90 days ending today (UTC), not the issue's whole life: at most 90 days, 20
    * phones and 20 screens are returned. `screen` is the screen with the most packets over those
    * days (a tie: the one seen last, then the smaller name).
@@ -1107,7 +1126,7 @@ export type ReadIssuesApi = {
    * ```ts
    * // The console opens one issue from the list: a crash seen by 1 000 players and more.
    * const issue = await app.analytics.read.issues.get(env, actor, { project: "mm7k2", issue: "1" });
-   * issue; // { ok: true, value: { id: "1", type: "TypeError", players: 1000, playersCapped: true, screens: [{ screen: "board", count: 1 }], … } }
+   * issue; // { ok: true, value: { id: "1", type: "TypeError", players: 1000, playersCapped: true, screens: [{ screen: "board", count: 1 }], sample: { build: 31, commit: "a1b2c3d", … }, … } }
    * ```
    */
   get(env: WorkerEnv, actor: Actor, input: IssueInput): Promise<ReadResult<IssueView>>;
@@ -1139,7 +1158,8 @@ export type ReadRecordsApi = {
   /**
    * Records of level warn and above that match, at most 200 packets a page. Returned packets carry
    * no player id unless the `player` filter named it. Each row carries the record's time `at`,
-   * exact (`atExact: true`) when the packet reports how long it waited on the phone.
+   * exact (`atExact: true`) when the packet reports how long it waited on the phone, and the
+   * `build` and the `commit` of its packet (`commit` is `null` for a packet that has none).
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
@@ -1148,7 +1168,7 @@ export type ReadRecordsApi = {
    * @example
    * ```ts
    * const found = await app.analytics.read.records.search(env, dev, { project: "mm7k2", range: { from: "2026-12-04", to: "2026-12-05" }, sev: "error" });
-   * found; // { ok: true, value: { rows: [{ day: "2026-12-05", version: "1.0.3", held: 7200, at: 1_764_992_740_000, atExact: true, record: { name: "error.uncaught", … }, … }], more: true, cursor: "41230" } }
+   * found; // { ok: true, value: { rows: [{ day: "2026-12-05", version: "1.0.3", build: 31, commit: "a1b2c3d", held: 7200, at: 1_764_992_740_000, atExact: true, record: { name: "error.uncaught", … }, … }], more: true, cursor: "41230" } }
    * ```
    */
   search(env: WorkerEnv, actor: Actor, input: RecordsQuery): Promise<ReadResult<Page<RecordRow>>>;
@@ -1227,8 +1247,9 @@ export type ReadPlayersApi = {
    * One player's sessions, purchases, economy events, errors, progress steps and the game's own
    * events over the days still held, newest first: every stored `session.*`, `purchase.*`,
    * `economy.*`, `error.*`, `progress.*` and `game.*` record, `info` level included, each with the
-   * columns of its packet and the time of the record. `kinds` keeps one to six of those; all six
-   * when left out. At most 200 packets and 50 000 packet ids a call. Each call reads up to 50 000
+   * columns of its packet (its `build` and `commit` included) and the time of the record. A
+   * `session.start` row and a `session.end` row carry `record.a.state` when the game sent it, as
+   * stored. `kinds` keeps one to six of those; all six when left out. At most 200 packets and 50 000 packet ids a call. Each call reads up to 50 000
    * packet rows (`playerCallIds`), also when it answers `rows: []` with `more: true`, so a console
    * pages on demand: one call per "load more" with the cursor of the page before, never a loop to
    * the end. Admin. The exact id is named `player` here, as in `records.search`, while
@@ -1246,7 +1267,7 @@ export type ReadPlayersApi = {
    * // Support opens a player's page: what she bought and which errors she met, latest first.
    * const input: HistoryInput = { project: "mm7k2", player: "Qm3x0c1bq7yJfT2aV9dKzA", kinds: ["purchase", "error"] };
    * const page = await app.analytics.read.players.history(env, admin, input);
-   * page; // { ok: true, value: { range: { from: "2026-11-11", to: "2026-12-12" }, rows: [{ kind: "purchase", day: "2026-12-12", session: "s-91c2", at: 1_797_076_800_000, atExact: true, record: { name: "purchase.done", a: { product: "pack.small" }, … }, … }], more: true, cursor: "50001" } }
+   * page; // { ok: true, value: { range: { from: "2026-11-11", to: "2026-12-12" }, rows: [{ kind: "purchase", day: "2026-12-12", build: 31, commit: "a1b2c3d", session: "s-91c2", at: 1_797_076_800_000, atExact: true, record: { name: "purchase.done", a: { product: "pack.small" }, … }, … }], more: true, cursor: "50001" } }
    * // She presses "load more": one more call, with the cursor of that page.
    * const older = await app.analytics.read.players.history(env, admin, { ...input, cursor: "50001" });
    * ```

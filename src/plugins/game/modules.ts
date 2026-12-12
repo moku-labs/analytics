@@ -172,17 +172,23 @@ export type EndStatus = "ok" | "exited" | "unhandled" | "crashed" | "abnormal";
 export type SessionsApi = {
   /**
    * Starts a session: a note left open first gets its `session.end` with the note's `screen` and,
-   * for a session killed in the background, its `seconds`; then a random id, the player id from
+   * for a session killed in the background, its `seconds` and the note's `state` when it is a state
+   * text that does not hold the new session's player id; then a random id, the player id from
    * `identity`, `sample` from `control.sample` and `kept` from `keptAt`. A session left out
    * records and sends nothing but still writes its note. No session while consent is off, the fuse
    * is blown or `control.collect` is false. A session that opens writes the late record of a lost
    * GPU the last run left (`GpuApi.settle`); a start that finds consent off forgets that loss and
-   * its note (`GpuApi.discard`), while the other reasons keep the note.
+   * its note (`GpuApi.discard`), while the other reasons keep the note. With the network open the
+   * `session.start` is written at once and carries `state` from the game's function.
    */
   begin(): void;
   /**
    * Ends the open session with `session.end` of this status, the `screen` and `seconds`, its time
-   * in the foreground: up to now, or up to the background when it ends in the background.
+   * in the foreground: up to now, or up to the background when it ends in the background. An end in
+   * the background carries the `state` built at that background; the game's function is never
+   * called at an end.
+   *
+   * @param status - How the session ended.
    */
   end(status: EndStatus): void;
   /**
@@ -190,16 +196,22 @@ export type SessionsApi = {
    * player's data is deleted.
    */
   discard(): void;
-  /** A `flow:rest`: the first one puts `session.start` with `firstScreenMs` into the buffer. */
+  /**
+   * A `flow:rest`: the first one puts `session.start` with `firstScreenMs` and the `state` of the
+   * game's function into the buffer.
+   */
   rest(): void;
   /**
    * A packet is made before the first `flow:rest` (the engine emits none for the start node of
-   * `run()`): `session.start`, without `firstScreenMs`, goes first into the buffer.
+   * `run()`): `session.start`, without `firstScreenMs` and without `state`, goes first into the
+   * buffer; the game's function is not called.
    */
   announce(): void;
   /**
    * Background → `session.background`, the note is written with the foreground seconds and a
-   * flush asked; resume within `backgroundSeconds` → `session.resume` and the time away leaves the
+   * flush asked; then, when the session's end would be taken, the game's function is called once
+   * and its text is kept and written into the note as `state`. Resume within `backgroundSeconds` →
+   * `session.resume`, the text is dropped and the time away leaves the
    * length; after it the old session ends `exited` with its seconds at the background, and a new
    * one starts. The time away is the larger of the tick and the device-clock differences (a clock
    * that went back counts as 0), so a tick counter that stood still while the phone slept cannot

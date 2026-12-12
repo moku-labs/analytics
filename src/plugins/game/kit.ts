@@ -94,7 +94,7 @@ export function createKit(scope: Scope): Kit {
   // session opens.
   const sessions = createSessionsApi(
     scope,
-    { records, identity, perf, transport },
+    { records, identity, perf, transport, clock },
     () => gpu.settle(),
     () => gpu.discard()
   );

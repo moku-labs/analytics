@@ -87,6 +87,31 @@ describe("transport: the from block", () => {
       region: "UA"
     });
   });
+
+  // Catches a commit that never reaches the packet: the game set one and the build cannot be told
+  // from the next one built from the same version.
+  it.each([
+    "a1b2c3d",
+    "a1b2c3d-dirty"
+  ])("G13 from.commit is the config's commit when it is 7 lowercase hex, alone or with -dirty (%s)", commit => {
+    const parts = started(fakeSeams(), { commit, transport: { dev: "send" } });
+    expect(queuedPacket(parts).from.commit).toBe(commit);
+  });
+
+  // Catches a commit sent unchecked (the server leaves it out, and an odd value says nothing) or
+  // a bad commit that stops the packet.
+  it.each([
+    "",
+    "a1b2c3",
+    "A1B2C3D",
+    "a1b2c3d4",
+    "a1b2c3d-wip",
+    1_234_567 as unknown as string
+  ])("G14 a commit that is not one is left out and the packet is still queued (%j)", commit => {
+    const parts = started(fakeSeams(), { commit, transport: { dev: "send" } });
+    expect("commit" in queuedPacket(parts).from).toBe(false);
+    expect(parts.state.transport.queue).toHaveLength(1);
+  });
 });
 
 describe("transport: a packet that cannot be sent", () => {

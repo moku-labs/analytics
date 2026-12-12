@@ -174,9 +174,18 @@ describe("fieldsOf", () => {
       "record.t",
       "record.sev",
       "record.by",
-      ...["game", "version", "build", "platform", "os", "device", "ramGb", "locale", "region"].map(
-        field => `from.${field}`
-      )
+      ...[
+        "game",
+        "version",
+        "build",
+        "commit",
+        "platform",
+        "os",
+        "device",
+        "ramGb",
+        "locale",
+        "region"
+      ].map(field => `from.${field}`)
     ];
     const recordFields = schema.names.flatMap(name =>
       Object.keys(schema.fields[name] ?? {}).map(field => `${name}.${field}`)
@@ -240,6 +249,23 @@ describe("fieldsOf", () => {
       kind: "text from code, at most 64 characters",
       note: "the name of a log event in the game's or the engine's code, never its data"
     });
+  });
+});
+
+describe("fieldsOf: commit and state", () => {
+  // Catches the commit or the state leaving the phone without a line in the privacy list, and the
+  // state described as an error's text ("never typed") when it is the game's own promise.
+  it("lists from.commit and the state of session.start and of session.end, the state rows with the state note", () => {
+    const rows = fieldsOf(schema);
+    const row = (where: string, field: string) =>
+      rows.find(listed => listed.where === where && listed.field === field);
+    expect(row("from", "commit")).toMatchObject({ kind: "text or absent" });
+    for (const name of ["session.start", "session.end"]) {
+      const state = row(name, "state");
+      expect(state?.kind, name).toBe("text from code, at most 160 characters");
+      expect(state?.note, name).toContain("never text a person typed");
+      expect(state?.note, name).not.toContain("error");
+    }
   });
 });
 

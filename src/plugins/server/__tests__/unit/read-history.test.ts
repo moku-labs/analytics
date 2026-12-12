@@ -154,6 +154,8 @@ describe("players.history: the rows", () => {
       expect(Object.keys(row).toSorted()).toEqual([
         "at",
         "atExact",
+        "build",
+        "commit",
         "day",
         "device",
         "held",
@@ -173,6 +175,8 @@ describe("players.history: the rows", () => {
       kind: "purchase",
       day: "2026-12-05",
       version: "1.0.3",
+      build: 31,
+      commit: null,
       platform: "android",
       os: "14",
       device: "SM-A266B",

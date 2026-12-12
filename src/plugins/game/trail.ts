@@ -2,9 +2,10 @@
  * @file game plugin — the trail of the open session under `moku.analytics.trail`, written
  * synchronously so a session the system kills leaves it: at start, at every background and resume,
  * and at an error. Nothing else writes it. Every write carries the screen; a write in the
- * background also carries the session's seconds in the foreground, so a session killed there is
- * closed with its length at the next start.
+ * background also carries the session's seconds in the foreground and the state text of that
+ * background, so a session killed there is closed with its length and its state at the next start.
  */
+import { isStateText } from "../../protocol";
 import { isObject, readKey, removeKey, writeKey } from "./store";
 import type { Scope } from "./types";
 
@@ -33,11 +34,19 @@ export type Trail = {
   seconds?: number;
   /** The current flow node at the write; absent when there was none and before 0.0.6. */
   screen?: string;
+  /**
+   * The state text the game's function gave at the session's last background; written only in the
+   * background, as `seconds` is, so the late end of a session killed there carries it. Absent in a
+   * note written in the foreground and in a note of an install before contract 0.12.0.
+   */
+  state?: string;
 };
 
 /**
  * Reads the trail a previous start left, or `undefined` when there is none or it is unreadable.
- * `seconds` is read when it is a finite number `>= 0`, `screen` when it is a non-empty string.
+ * `seconds` is read when it is a finite number `>= 0`, `screen` when it is a non-empty string,
+ * `state` when it is a state text (`isStateText`): a damaged note or one written by hand is not
+ * trusted.
  *
  * @param scope - The module scope.
  * @returns The trail, or `undefined`.
@@ -59,6 +68,9 @@ export function readTrail(scope: Scope): Trail | undefined {
     trail.seconds = seconds;
   }
   if (typeof screen === "string" && screen !== "") trail.screen = screen;
+
+  // The state of the last background, of a note of contract 0.12.0 or later.
+  if (isStateText(stored.state)) trail.state = stored.state;
   return trail;
 }
 

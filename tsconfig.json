@@ -16,5 +16,5 @@
     "types": ["bun"]
   },
   "include": ["src", "tests", "*.config.ts"],
-  "exclude": ["src/plugins/server", "src/server.ts", "tests/integration/package.test.ts", "tests/integration/caught-error.test.ts"]
+  "exclude": ["src/plugins/server", "src/server.ts", "tests/integration/package.test.ts", "tests/integration/caught-error.test.ts", "tests/integration/state-and-build.test.ts"]
 }

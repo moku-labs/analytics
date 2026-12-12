@@ -1,13 +1,13 @@
 /**
  * @file `players.history` of the read API: one player's `session.*`, `purchase.*`, `economy.*`,
  * `error.*`, `progress.*` and `game.*` records over the days still held, newest first, whatever
- * their severity. A row is one stored record with the columns of its packet and the time of the
- * record (`timeOf`, as `records.search`); no row holds a player id. The packets come from the
+ * their severity. A row is one stored record with the columns of its packet, its build and commit
+ * (`buildOf`) and the time of the record (`timeOf`, as `records.search`); no row holds a player id. The packets come from the
  * players module, injected from `api-root.ts`.
  */
 import type { HeldPacket, PlayersModule, ReadResult } from "../types";
 import { ok, type ReadScope, refused } from "./guard";
-import { timeOf } from "./records";
+import { buildOf, timeOf } from "./records";
 import type { HistoryInput, HistoryKind, HistoryPage, HistoryRow } from "./types";
 
 /**
@@ -77,6 +77,7 @@ export function historyRows(
         ramGb,
         session,
         packet: held.packet.packet,
+        ...buildOf(held.packet),
         ...timeOf(held.packet, record),
         record
       });

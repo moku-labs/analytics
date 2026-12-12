@@ -6,4 +6,4 @@
 export { analyticsPlugin } from "./plugins/game";
 export { trackOf } from "./plugins/game/effect";
 export { chaos } from "./plugins/game/seams";
-export type { ChaosKind } from "./plugins/game/types";
+export type { ChaosKind, StateReader } from "./plugins/game/types";

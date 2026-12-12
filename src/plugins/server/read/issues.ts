@@ -19,6 +19,7 @@ import {
   type ReadScope,
   refused
 } from "./guard";
+import { buildOf } from "./records";
 import type {
   IssuePage,
   IssueRow,
@@ -98,8 +99,9 @@ function issueRowOf(
 }
 
 /**
- * The sample of an issue: the record at `sample_index` of `sample_packet` and the records before
- * it, read through `store`; `undefined` when the packet is gone.
+ * The sample of an issue: the record at `sample_index` of `sample_packet`, the records before it
+ * and the build and commit of that packet (`buildOf`), read through `store`; `undefined` when the
+ * packet is gone.
  *
  * @param database - The game database.
  * @param row - The stored issue.
@@ -113,7 +115,7 @@ async function sampleOf(
   const stored = await readStored(database, row.sample_packet);
   const record = stored?.records[row.sample_index];
   if (!stored || !record) return;
-  return { record, trail: stored.records.slice(0, row.sample_index) };
+  return { record, trail: stored.records.slice(0, row.sample_index), ...buildOf(stored) };
 }
 
 /** A row of the `screens` statement of `issues.get`: the packets of a screen and its last day. */

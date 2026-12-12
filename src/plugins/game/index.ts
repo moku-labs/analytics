@@ -27,6 +27,7 @@ const defaultConfig: Config = {
   timeKey: "",
   version: "0",
   build: 0,
+  commit: "",
   schema: emptySchema,
   transport: defaultTransport,
   sessions: { backgroundSeconds: defaultBackgroundSeconds },

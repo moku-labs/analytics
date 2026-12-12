@@ -1,6 +1,7 @@
 /**
  * @file The family table of contract 01: every framework record name with its fields and kinds.
  */
+import { limits } from "./limits";
 import type { FamilyFields } from "./types";
 
 const noFields = Object.freeze<FamilyFields>({});
@@ -18,6 +19,31 @@ const logEventChars = 64;
  * logEventPattern.test("{ secret }"); // false
  */
 export const logEventPattern = new RegExp(`^[\\w :.,-]{1,${logEventChars}}$`);
+
+/**
+ * The `state` of `session.start` and `session.end`: where the player is in the game, as the game's
+ * own function builds it, 1 to 160 characters of `[A-Za-z0-9 :.,/-]` (no `_`). The package does not
+ * read it.
+ *
+ * @example
+ * statePattern.test("L12 X15 E05:4/tea T:done"); // true
+ * statePattern.test("L12_X15"); // false
+ */
+export const statePattern = new RegExp(`^[A-Za-z0-9 :.,/-]{1,${limits.stateChars}}$`);
+
+/**
+ * Whether a value is a state text: a string of 1 to 160 characters of letters, digits, space and
+ * `: . , / -`. A value that is not a string is never one (a pattern would test its text).
+ *
+ * @param value - The value.
+ * @returns Whether it is a state text.
+ * @example
+ * isStateText("L12 X15 E05:4/tea T:done"); // true
+ * isStateText("L12_X15"); // false
+ */
+export function isStateText(value: unknown): value is string {
+  return typeof value === "string" && statePattern.test(value);
+}
 
 const progressFields = Object.freeze<FamilyFields>({
   track: { list: "track" },
@@ -66,6 +92,9 @@ const perfFields = Object.freeze<FamilyFields>({
  * state of an error (`ErrorContext`). `session.end.seconds` is the session's time in the
  * foreground; `log.unknown.event` the name of the log event, never its data. `log.<event>` names
  * other than `log.unknown` and the free `game.*` events come from the schema.
+ * `session.start.state` and `session.end.state` are where the player is in the game, a text the
+ * game's own function builds; the package checks its length, its alphabet and that it does not
+ * hold the player id, and does not read it.
  *
  * @example
  * families["error.exception"]?.message; // { text: 300 }
@@ -73,13 +102,15 @@ const perfFields = Object.freeze<FamilyFields>({
 export const families: Readonly<Record<string, FamilyFields>> = Object.freeze({
   "session.start": Object.freeze({
     firstScreenMs: "number",
-    clock: ["server", "counter", "device"]
+    clock: ["server", "counter", "device"],
+    state: { text: limits.stateChars }
   }),
   "session.end": Object.freeze({
     status: ["ok", "exited", "unhandled", "crashed", "abnormal"],
     screen: "identifier",
     session: "identifier",
-    seconds: "number"
+    seconds: "number",
+    state: { text: limits.stateChars }
   }),
   "session.background": noFields,
   "session.resume": noFields,

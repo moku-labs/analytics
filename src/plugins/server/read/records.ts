@@ -2,11 +2,12 @@
  * @file The `records` group of the read API (build stage 6): records of level warn and above from
  * the held packets, through the `store` seam, and one whole packet by its own id. A packet comes
  * without its `player` block unless the call named that very id (`player` filter, body only), and
- * with `receivedAt`; a records row also carries the time of its record (delta T4).
+ * with `receivedAt`; a records row also carries the build and the commit of its packet (read from
+ * the stored body) and the time of its record (delta T4).
  */
-import type { PacketRecord, Severity } from "../../../protocol";
+import { isCommit, type PacketRecord, type Severity } from "../../../protocol";
 import { rowsOf, whereOf } from "../sql";
-import { type IdRange, readPacket, searchPackets, searchPagePackets } from "../store";
+import { type Found, type IdRange, readPacket, searchPackets, searchPagePackets } from "../store";
 import { none } from "../suppress";
 import type { Page, ReadResult, StoredPacket } from "../types";
 import { ok, type ReadScope, refused } from "./guard";
@@ -77,6 +78,29 @@ function matchesOf(packet: StoredPacket, query: RecordsQuery): StoredPacket["rec
 }
 
 /**
+ * The rows of one packet: one per matching record, each with the packet's columns, its id, its
+ * build and commit and the time of the record.
+ *
+ * @param columns - The packet's columns (`Found` without the packet).
+ * @param packet - The packet.
+ * @param query - The query.
+ * @returns The rows, in the order of the records.
+ */
+function rowsOfPacket(
+  columns: Omit<Found, "packet">,
+  packet: StoredPacket,
+  query: RecordsQuery
+): RecordRow[] {
+  return matchesOf(packet, query).map(record => ({
+    ...columns,
+    packet: packet.packet,
+    ...buildOf(packet),
+    ...timeOf(packet, record),
+    record
+  }));
+}
+
+/**
  * The packet's `held`: the seconds it waited on the phone before it was sent, when its stored body
  * has one (a client of 0.0.6 or later). The type says `number`, but the body is stored JSON, so the
  * value is checked at run time: a body that holds anything else, a negative number or one that is
@@ -88,6 +112,27 @@ function matchesOf(packet: StoredPacket, query: RecordsQuery): StoredPacket["rec
 function heldOf(packet: StoredPacket): number | null {
   const { held } = packet;
   return typeof held === "number" && Number.isFinite(held) && held >= 0 ? held : none;
+}
+
+/**
+ * The build and the commit of a row, read from the packet's stored body: `from.build` and
+ * `from.commit`. The type says what a packet that passed ingest holds, but the body is stored JSON,
+ * so both are checked at run time: a `build` that is not a whole number reads `0` (what a game with
+ * no build number sends) and a `commit` that is not a commit, or is absent (a packet of a client
+ * before contract 0.12.0), reads `null`. No column and no SQL statement is behind it. A
+ * `players.history` row and an `issues.get` sample carry the same two keys.
+ *
+ * @param packet - The stored packet.
+ * @returns The two keys of the row.
+ * @example
+ * buildOf({ ...stored, from: { ...from, build: 31, commit: "a1b2c3d-dirty" } }); // { build: 31, commit: "a1b2c3d-dirty" }
+ */
+export function buildOf(packet: StoredPacket): Pick<RecordRow, "build" | "commit"> {
+  const { build, commit }: { build: unknown; commit?: unknown } = packet.from;
+  return {
+    build: typeof build === "number" && Number.isInteger(build) ? build : 0,
+    commit: isCommit(commit) ? commit : none
+  };
 }
 
 /**
@@ -122,7 +167,8 @@ export function timeOf(
  * `records.search`: one page of the records of a range, newest packet first. A page scans one
  * window of at most `searchPagePackets` packet ids; `more` and `cursor` (the first id past the next
  * window) while ids of the range are left. `400` `bad-input` for a cursor of another range. Each
- * row carries the time of its record (`timeOf`).
+ * row carries the build and the commit of its packet (`buildOf`) and the time of its record
+ * (`timeOf`).
  *
  * @param query - The checked query.
  * @param scope - The game database.
@@ -157,12 +203,7 @@ export async function searchRecords(
     values,
     query.player
   );
-  const rows: RecordRow[] = [];
-  for (const { packet, ...columns } of found) {
-    for (const record of matchesOf(packet, query)) {
-      rows.push({ ...columns, packet: packet.packet, ...timeOf(packet, record), record });
-    }
-  }
+  const rows = found.flatMap(({ packet, ...columns }) => rowsOfPacket(columns, packet, query));
 
   // Answer with the cursor of the next window while ids of the range are left.
   return ok(from > ids.from ? { rows, more: true, cursor: String(from) } : { rows, more: false });

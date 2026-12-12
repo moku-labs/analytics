@@ -183,6 +183,12 @@ const envelopeRows: readonly FieldRow[] = [
   { where: "from", field: "game", kind: "text", note: "the game's name" },
   { where: "from", field: "version", kind: "text", note: "app version" },
   { where: "from", field: "build", kind: "number", note: "build number" },
+  {
+    where: "from",
+    field: "commit",
+    kind: "text or absent",
+    note: "the short hash of the commit the build was made from, with -dirty when the tree had changes"
+  },
   { where: "from", field: "platform", kind: "one of: android, ios, web", note: "platform" },
   { where: "from", field: "os", kind: "text", note: "OS version" },
   { where: "from", field: "device", kind: "text or empty", note: "phone model, where readable" },
@@ -265,6 +271,24 @@ function described(kind: FamilyKind, schema: Schema): [kind: string, note: strin
 /** The note of the `event` of `log.unknown`: text from code, but the name of a log event. */
 const logEventNote = "the name of a log event in the game's or the engine's code, never its data";
 
+/** The note of the `state` of `session.start` and `session.end`: text from the game's code. */
+const stateNote =
+  "where the player is in the game, a text the game's code builds from the save (level, step, event ids), never text a person typed";
+
+/**
+ * The note of a field whose text is from code and is not an error's: the `event` of `log.unknown`
+ * and the `state` of a session record. `undefined` for any other field.
+ *
+ * @param name - The record name.
+ * @param field - The field.
+ * @returns The note, or `undefined`.
+ */
+function codeNote(name: string, field: string): string | undefined {
+  if (name === "log.unknown" && field === "event") return logEventNote;
+  const isSession = name === "session.start" || name === "session.end";
+  return isSession && field === "state" ? stateNote : undefined;
+}
+
 /**
  * The rows of every field of every record name of a schema.
  *
@@ -275,8 +299,7 @@ function recordRows(source: Schema): FieldRow[] {
   return Object.entries(source.fields).flatMap(([name, kinds]) =>
     Object.entries(kinds).map(([field, kind]): FieldRow => {
       const [kindText, note] = described(kind, source);
-      const isLogEvent = name === "log.unknown" && field === "event";
-      return { where: name, field, kind: kindText, note: isLogEvent ? logEventNote : note };
+      return { where: name, field, kind: kindText, note: codeNote(name, field) ?? note };
     })
   );
 }
