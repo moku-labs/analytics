@@ -114,18 +114,22 @@ other row is read.
 ### A player's history
 
 `players.history` (`POST /v1/read/projects/{project}/players/history`, admin only), body
-`{ player, cursor?, kinds? }`: the stored `session.*`, `purchase.*`, `economy.*` and `error.*`
-records of one player, reached by the exact id, over the days the server still holds for that
-player, whatever their severity (`info` included, which `records.search` never returns). `kinds`
-keeps one to four of those families; all four when left out. The exact id is named `player` here,
-as in `records.search`, while `players.get`, `players.export` and `players.delete` name it `id`; a
-body with `id` is refused with `400`. The answer is `{ rows, more, cursor?, range }`:
+`{ player, cursor?, kinds? }`: the stored `session.*`, `purchase.*`, `economy.*`, `error.*`,
+`progress.*` and `game.*` records of one player, reached by the exact id, over the days the server
+still holds for that player, whatever their severity (`info` included, which `records.search`
+never returns). `game.*` is the schema's free events. `kinds` keeps one to six of `session`,
+`purchase`, `economy`, `error`, `progress`, `game`; all six when left out. `offer.*`, `perf.*`,
+`log.*` and `support.*` records are not rows. The exact id is named `player` here, as in
+`records.search`, while `players.get`, `players.export` and `players.delete` name it `id`; a body
+with `id` is refused with `400`. The answer is `{ rows, more, cursor?, range }`:
 
-- A row is one stored record with the columns of its packet: `kind` (the family of `record.name`),
-  `day`, `version`, `platform`, `os`, `device`, `ramGb`, `session`, `packet`, the time keys of
-  "The time of a record" above (`receivedAt`, `sentAfter`, `held`, `at`, `atExact`) and `record`
-  as stored (`{ name, t, sev, by, a }`). The server pairs nothing: a session's start and end are
-  two rows.
+- A row is one stored record with the columns of its packet: `kind` (the text of `record.name`
+  before its first `.`), `day`, `version`, `platform`, `os`, `device`, `ramGb`, `session`,
+  `packet`, the time keys of "The time of a record" above (`receivedAt`, `sentAfter`, `held`, `at`,
+  `atExact`) and `record` as stored (`{ name, t, sev, by, a }`). The server pairs nothing: a
+  session's start and end are two rows. A `game` row is a free event as stored; in a project whose
+  `unknownName` switch is `accept`, an event the schema does not know is a row too, with `record.a`
+  `{}`.
 - Order: packets by row id descending (the order the server received them), and inside a packet
   the last record first. Rows are not sorted again by `at`.
 - `range`: the first and the last day the player has a `player_days` row for, `null` when none; the

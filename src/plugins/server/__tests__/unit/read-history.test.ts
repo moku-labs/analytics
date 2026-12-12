@@ -1,6 +1,7 @@
 /* oxlint-disable unicorn/no-null -- `held: null` of a row and `range: null` of a page are the wire values under test */
 // The rows of `players.history` (`kindOf`, `historyRows`) and its answer over a fake players
-// module (`historyOf`): which records are rows, their order, their columns and time, and the
+// module (`historyOf`): which records are rows (the `session.*`, `purchase.*`, `economy.*`,
+// `error.*`, `progress.*` and `game.*` ones), their order, their columns and time, and the
 // refusals the module's answer maps to.
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { PacketRecord } from "../../../../protocol";
@@ -88,29 +89,32 @@ const database = {} as unknown as D1Database;
 const scope = { database } as unknown as ReadScope;
 
 describe("players.history: the rows", () => {
-  // Catches a family that is left out (an info-level session, purchase or economy record), a
-  // family that gets in (progress, offer, perf, log, support, a game event), a name with no `.`
-  // read as its own kind, and a filter by severity.
-  it("history rows: session, purchase, economy and error records only, each with its kind, whatever the severity", () => {
+  // Catches a kind that is left out (an info-level session, purchase, economy, error or progress
+  // record, a free game event), a family that gets in (offer, perf, log, support), a name with no
+  // `.` read as its own kind, a dotted game event name given no kind, and a filter by severity.
+  it("history rows: session, purchase, economy, error, progress and game records only, each with its kind, whatever the severity", () => {
+    const kindsKept = new Set(["session", "purchase", "economy", "error", "progress", "game"]);
     const expected: Record<string, string | undefined> = {};
     for (const name of Object.keys(families)) {
       const family = name.slice(0, name.indexOf("."));
-      expected[name] = ["session", "purchase", "economy", "error"].includes(family)
-        ? family
-        : undefined;
+      expected[name] = kindsKept.has(family) ? family : undefined;
       expect(kindOf(name), name).toBe(expected[name]);
     }
-    expect(kindOf("game.album.packOpened")).toBeUndefined();
+    expect(kindOf("game.album.packOpened")).toBe("game");
+    expect(kindOf("game.taskDone")).toBe("game");
     expect(kindOf("log.unknown")).toBeUndefined();
     expect(kindOf("session")).toBeUndefined();
     expect(kindOf("purchase")).toBeUndefined();
+    expect(kindOf("game")).toBeUndefined();
 
     const severities: PacketRecord["sev"][] = ["debug", "info", "warn", "error", "fatal"];
-    const records = Object.keys(families).map((name, index) =>
+    const names = [...Object.keys(families), "game.album.packOpened"];
+    expected["game.album.packOpened"] = "game";
+    const records = names.map((name, index) =>
       record(name, index, severities[index % severities.length])
     );
     const rows = historyRows([held(1, records)], historyKinds);
-    const kept = Object.keys(families).filter(name => expected[name] !== undefined);
+    const kept = names.filter(name => expected[name] !== undefined);
     expect(rows.map(row => row.record.name).toSorted()).toEqual(kept.toSorted());
     for (const row of rows) expect(row.kind).toBe(expected[row.record.name]);
     expect(new Set(rows.map(row => row.record.sev)).size).toBeGreaterThan(2);

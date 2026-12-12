@@ -1,9 +1,9 @@
 /**
- * @file `players.history` of the read API: one player's `session.*`, `purchase.*`, `economy.*` and
- * `error.*` records over the days still held, newest first, whatever their severity. A row is one
- * stored record with the columns of its packet and the time of the record (`timeOf`, as
- * `records.search`); no row holds a player id. The packets come from the players module, injected
- * from `api-root.ts`.
+ * @file `players.history` of the read API: one player's `session.*`, `purchase.*`, `economy.*`,
+ * `error.*`, `progress.*` and `game.*` records over the days still held, newest first, whatever
+ * their severity. A row is one stored record with the columns of its packet and the time of the
+ * record (`timeOf`, as `records.search`); no row holds a player id. The packets come from the
+ * players module, injected from `api-root.ts`.
  */
 import type { HeldPacket, PlayersModule, ReadResult } from "../types";
 import { ok, type ReadScope, refused } from "./guard";
@@ -11,27 +11,31 @@ import { timeOf } from "./records";
 import type { HistoryInput, HistoryKind, HistoryPage, HistoryRow } from "./types";
 
 /**
- * The kinds of record `players.history` returns, the families of their names; all of them when an
- * input names none.
+ * The kinds of record `players.history` returns, each the text of a record name before its first
+ * `.`: five framework families and `game`, the prefix of the schema's free events; all of them
+ * when an input names none.
  *
  * @example
- * const kinds = input.kinds ?? historyKinds; // ["session", "purchase", "economy", "error"]
+ * const kinds = input.kinds ?? historyKinds; // ["session", "purchase", "economy", "error", "progress", "game"]
  */
 export const historyKinds: readonly HistoryKind[] = Object.freeze([
   "session",
   "purchase",
   "economy",
-  "error"
+  "error",
+  "progress",
+  "game"
 ]);
 
 /**
  * The kind of a record name: its text before the first `.` when that is a history kind.
  *
  * @param name - The record name.
- * @returns The kind, or `undefined` for a name of another family or with no `.`.
+ * @returns The kind, or `undefined` for a name of another prefix or with no `.`.
  * @example
  * kindOf("purchase.done"); // "purchase"
- * kindOf("progress.start"); // undefined
+ * kindOf("game.album.packOpened"); // "game"
+ * kindOf("perf.summary"); // undefined
  */
 export function kindOf(name: string): HistoryKind | undefined {
   const dot = name.indexOf(".");

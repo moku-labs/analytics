@@ -648,13 +648,13 @@ export type PlayerInput = PlayerIdInput & {
 };
 
 /**
- * A kind of record `players.history` returns: the family of the record name, its text before the
- * first `.`.
+ * A kind of record `players.history` returns: the text of the record name before its first `.`.
+ * `game` is the schema's free events (`game.<name>`), the other five are framework families.
  *
  * @example
- * const kind: HistoryKind = "purchase";
+ * const kind: HistoryKind = "progress";
  */
-export type HistoryKind = "session" | "purchase" | "economy" | "error";
+export type HistoryKind = "session" | "purchase" | "economy" | "error" | "progress" | "game";
 
 /**
  * The input of `players.history`: one player by the exact id, in a `POST` body.
@@ -667,7 +667,7 @@ export type HistoryInput = ProjectInput & {
   player: string;
   /** The cursor of the next call: `cursor` of the answer before, as given. */
   cursor?: string;
-  /** Only these kinds, one to four distinct; all four when left out. */
+  /** Only these kinds, one to six distinct; all six when left out. */
   kinds?: HistoryKind[];
 };
 
@@ -680,7 +680,7 @@ export type HistoryInput = ProjectInput & {
  * const row: HistoryRow = { kind: "purchase", day: "2026-12-12", version: "1.0.3", platform: "android", os: "14", device: "SM-A266B", ramGb: 4, session: "s-91c2", packet: "p-7f3a", receivedAt: 1_797_076_830_000, sentAfter: 100, held: 30, at: 1_797_076_708_000, atExact: true, record: { name: "purchase.done", t: 8, sev: "info", by: "app", a: { product: "pack.small" } } };
  */
 export type HistoryRow = RecordRow & {
-  /** The kind: the family of `record.name`. */
+  /** The kind: the text of `record.name` before its first `.`. */
   kind: HistoryKind;
   /** The platform of the packet (`packets.platform`). */
   platform: Platform;
@@ -1224,15 +1224,17 @@ export type ReadPlayersApi = {
    */
   export(env: WorkerEnv, actor: Actor, input: PlayerInput): Promise<ReadResult<PlayerExport>>;
   /**
-   * One player's sessions, purchases, economy events and errors over the days still held, newest
-   * first: every stored `session.*`, `purchase.*`, `economy.*` and `error.*` record, `info` level
-   * included, each with the columns of its packet and the time of the record. At most 200 packets
-   * and 50 000 packet ids a call. Each call reads up to 50 000 packet rows (`playerCallIds`), also
-   * when it answers `rows: []` with `more: true`, so a console pages on demand: one call per "load
-   * more" with the cursor of the page before, never a loop to the end. Admin. The exact id is named
-   * `player` here, as in `records.search`, while `players.get`, `players.export` and
-   * `players.delete` name it `id`; a body with `id` is refused with `400`. The answer holds no
-   * player id. `range` is the first and the last day held for the player, `null` when none is.
+   * One player's sessions, purchases, economy events, errors, progress steps and the game's own
+   * events over the days still held, newest first: every stored `session.*`, `purchase.*`,
+   * `economy.*`, `error.*`, `progress.*` and `game.*` record, `info` level included, each with the
+   * columns of its packet and the time of the record. `kinds` keeps one to six of those; all six
+   * when left out. At most 200 packets and 50 000 packet ids a call. Each call reads up to 50 000
+   * packet rows (`playerCallIds`), also when it answers `rows: []` with `more: true`, so a console
+   * pages on demand: one call per "load more" with the cursor of the page before, never a loop to
+   * the end. Admin. The exact id is named `player` here, as in `records.search`, while
+   * `players.get`, `players.export` and `players.delete` name it `id`; a body with `id` is refused
+   * with `400`. The answer holds no player id. `range` is the first and the last day held for the
+   * player, `null` when none is.
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
