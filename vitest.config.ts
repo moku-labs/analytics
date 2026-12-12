@@ -17,6 +17,10 @@ export default defineConfig({
       {
         test: {
           name: "integration",
+          // each fork starts its own workerd; nine of them oversubscribe ten cores
+          maxWorkers: 4,
+          // a test costs statements times the round trip to workerd, which grows under load; files with their own describe limit keep it
+          testTimeout: 30_000,
           include: [
             "tests/integration/**/*.test.ts",
             "src/plugins/**/__tests__/integration/**/*.test.ts"

@@ -14,61 +14,80 @@ const fifty = Array.from({ length: 50 }, (_, index) =>
 const days = ["2026-12-03", "2026-12-04", "2026-12-05"];
 
 /**
+ * One statement that inserts the rows of `list`, in order, from one JSON literal: a statement per
+ * row would cost a call into the worker each. `select` holds SQL over `value`, one element.
+ */
+const fill = (table: string, columns: string, select: string, list: unknown[]): string =>
+  `INSERT INTO ${table} (${columns}) SELECT ${select} FROM json_each('${JSON.stringify(list).replaceAll("'", "''")}') ORDER BY key`;
+
+/** The SQL that reads one key of the element of a `fill` row. */
+const pick = (key: string): string => `json_extract(value, '$.${key}')`;
+
+/**
  * 50 players with one packet on each of 12-03, 12-04 and 12-05 (ids 1 to 150), the newest packet
  * of the table B's (151), 20 quarantine rows (one holding the first id) and 40 issue pairs of other
- * players; the clock is 12-05 10:05.
+ * players, all in one `exec` call; the clock is 12-05 10:05.
  */
 async function fiftyBench(): Promise<Bench> {
   const test = await bench();
-  const statements: D1PreparedStatement[] = [];
-  const packetSql =
-    "INSERT INTO packets (id, packet, day, received_at, schema, version, build, platform, os, locale, country, player, install_week, sample, session, records, dropped, facts, steps, body) VALUES (?, ?, ?, 0, '1-0-0', '1.0.3', 31, 'android', '14', 'en', 'UA', ?, '2026-W49', 1, 's', 1, 0, '[]', '', '{}')";
+  const packets: { id: number; packet: string; day: string; player: string }[] = [];
+  const playerDays: { day: string; player: string }[] = [];
   for (const [dayIndex, day] of days.entries()) {
-    statements.push(
-      test.game
-        .prepare("INSERT INTO days (day, first_id) VALUES (?, ?)")
-        .bind(day, dayIndex * 50 + 1)
-    );
     for (const [index, player] of fifty.entries()) {
       const id = dayIndex * 50 + index + 1;
-      statements.push(
-        test.game.prepare(packetSql).bind(id, `p-${id}`, day, player),
-        test.game
-          .prepare(
-            "INSERT INTO player_days (day, player, version, platform, country, sample) VALUES (?, ?, '1.0.3', 'android', 'UA', 1)"
-          )
-          .bind(day, player)
-      );
+      packets.push({ id, packet: `p-${id}`, day, player });
+      playerDays.push({ day, player });
     }
   }
-  statements.push(test.game.prepare(packetSql).bind(151, "p-151", "2026-12-05", playerB));
-  for (const player of fifty) {
-    statements.push(
-      test.game
-        .prepare(
-          "INSERT INTO players (player, first_day, first_week, version, platform, country, last_month) VALUES (?, '2026-12-03', '2026-W49', '1.0.3', 'android', 'UA', '2026-12')"
-        )
-        .bind(player)
-    );
-  }
-  for (let index = 0; index < 20; index += 1) {
-    const body = index === 0 ? `{"player":{"id":"${fifty[0]}"}}` : `{"player":{"id":"q${index}"}}`;
-    statements.push(
-      test.game
-        .prepare(
-          "INSERT INTO quarantine (day, received_at, reason, detail, schema, version, build, platform, size, body) VALUES ('2026-12-04', 0, 'unknown-name', 'x', '1-0-0', '1.0.3', 31, 'android', 10, ?)"
-        )
-        .bind(body)
-    );
-  }
-  for (let index = 0; index < 40; index += 1) {
-    statements.push(
-      test.game
-        .prepare("INSERT INTO issue_players (raw, player, month) VALUES (?, ?, '2026-12')")
-        .bind(`r${index % 4}`, `other${index}`.padEnd(22, "x"))
-    );
-  }
-  await test.game.batch(statements);
+  packets.push({ id: 151, packet: "p-151", day: "2026-12-05", player: playerB });
+  const bodies = Array.from({ length: 20 }, (_, index) =>
+    index === 0 ? `{"player":{"id":"${fifty[0]}"}}` : `{"player":{"id":"q${index}"}}`
+  );
+  const pairs = Array.from({ length: 40 }, (_, index) => ({
+    raw: `r${index % 4}`,
+    player: `other${index}`.padEnd(22, "x")
+  }));
+  await test.game.exec(
+    [
+      fill(
+        "days",
+        "day, first_id",
+        `${pick("day")}, ${pick("firstId")}`,
+        days.map((day, dayIndex) => ({ day, firstId: dayIndex * 50 + 1 }))
+      ),
+      fill(
+        "packets",
+        "id, packet, day, received_at, schema, version, build, platform, os, locale, country, player, install_week, sample, session, records, dropped, facts, steps, body",
+        `${pick("id")}, ${pick("packet")}, ${pick("day")}, 0, '1-0-0', '1.0.3', 31, 'android', '14', 'en', 'UA', ${pick("player")}, '2026-W49', 1, 's', 1, 0, '[]', '', '{}'`,
+        packets
+      ),
+      fill(
+        "player_days",
+        "day, player, version, platform, country, sample",
+        `${pick("day")}, ${pick("player")}, '1.0.3', 'android', 'UA', 1`,
+        playerDays
+      ),
+      fill(
+        "players",
+        "player, first_day, first_week, version, platform, country, last_month",
+        "value, '2026-12-03', '2026-W49', '1.0.3', 'android', 'UA', '2026-12'",
+        fifty
+      ),
+      fill(
+        "quarantine",
+        "day, received_at, reason, detail, schema, version, build, platform, size, body",
+        "'2026-12-04', 0, 'unknown-name', 'x', '1-0-0', '1.0.3', 31, 'android', 10, value",
+        bodies
+      ),
+      fill(
+        "issue_players",
+        "raw, player, month",
+        `${pick("raw")}, ${pick("player")}, '2026-12'`,
+        pairs
+      )
+    ].join(";\n")
+  );
+  test.alive();
   at("2026-12-05T10:05:00Z");
   return test;
 }
