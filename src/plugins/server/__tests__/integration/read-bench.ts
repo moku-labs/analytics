@@ -29,22 +29,30 @@ export const nobody = signedInOnly as Actor;
 // oxlint-disable-next-line unicorn/no-null -- `value: null` is the wire form of a hidden value
 export const hidden = { value: null, suppressed: true };
 
-/** Inserts the read fixture into the game database. */
+/**
+ * Inserts the read fixture into the game database: one `exec` call for all tables, one statement
+ * per table that reads the table's rows (in file order) from one JSON literal. Every `prepare` and
+ * `bind` on a miniflare binding is a call into the worker, so a statement per row costs a call
+ * each. The rows of a table share their keys.
+ */
 export async function loadRead(game: D1Database): Promise<void> {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const file = path.join(here, "..", "fixtures", "read", "read.json");
   const fixture: Record<string, Record<string, string | number | null>[]> = JSON.parse(
     readFileSync(file, "utf8")
   );
-  const statements: D1PreparedStatement[] = [];
+  const lines: string[] = [];
   for (const [table, list] of Object.entries(fixture)) {
-    for (const row of list) {
-      const keys = Object.keys(row);
-      const sql = `INSERT INTO ${table} (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`;
-      statements.push(game.prepare(sql).bind(...Object.values(row)));
-    }
+    const first = list[0];
+    if (first === undefined) continue;
+    const keys = Object.keys(first);
+    const picks = keys.map(key => `json_extract(value, '$.${key}')`).join(", ");
+    const literal = JSON.stringify(list).replaceAll("'", "''");
+    lines.push(
+      `INSERT INTO ${table} (${keys.join(", ")}) SELECT ${picks} FROM json_each('${literal}') ORDER BY key`
+    );
   }
-  await game.batch(statements);
+  await game.exec(lines.join(";\n"));
 }
 
 /**
@@ -54,12 +62,15 @@ export async function loadRead(game: D1Database): Promise<void> {
 export async function readBench(night = true, options: BenchOptions = {}): Promise<Bench> {
   const test = await bench(options);
   await loadRead(test.game);
+  test.alive();
   at("2026-12-05T03:17:00Z");
   await test.app.analytics.rollup.hourly(test.env);
   if (night) {
+    test.alive();
     at("2026-12-05T03:23:00Z");
     await test.app.analytics.rollup.daily(test.env);
   }
+  test.alive();
   at("2026-12-05T10:00:00Z");
   return test;
 }

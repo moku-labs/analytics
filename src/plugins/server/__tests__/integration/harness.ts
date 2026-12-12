@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createApp, d1Plugin, endpoint, storagePlugin } from "@moku-labs/worker";
 import { Miniflare } from "miniflare";
-import { afterAll, afterEach, vi } from "vitest";
+import { afterAll, afterEach, expect, vi } from "vitest";
 import type { Packet, PacketRecord } from "../../../../protocol";
 import {
   base64url,
@@ -66,14 +66,49 @@ export async function migrate(database: D1Database, file: string): Promise<void>
   await database.exec(lines.join(";\n"));
 }
 
+/**
+ * The generation of the running test. All tests of a file share one pair of databases and each
+ * `bench()` empties them, so a bench belongs to the test that built it: a test that timed out keeps
+ * running and must not write into the databases the next test has just reset. The generation
+ * changes when the running test changes, so benches built by the same test (some tests build two
+ * and use both) share one and a bench of an earlier test is stale.
+ */
+let generation = 0;
+let generationTest: string | undefined;
+
+/** The generation of the test that is running now. */
+function currentGeneration(): number {
+  const name = expect.getState().currentTestName;
+  if (name !== generationTest) {
+    generationTest = name;
+    generation += 1;
+  }
+  return generation;
+}
+
+/**
+ * A check that throws "stale bench" once the test that built a bench is no longer the running one.
+ * `bench()` returns it as `alive`: a builder calls it before it moves the faked clock with `at`, so
+ * a timed-out builder that resumes cannot change the clock of the test now running.
+ */
+type Alive = () => void;
+
+/** The check of a bench built now. */
+function aliveNow(): Alive {
+  const mine = currentGeneration();
+  return () => {
+    if (currentGeneration() !== mine) throw new Error("stale bench");
+  };
+}
+
 /** What the counting wrapper saw. */
 export type Tally = { written: number; read: number; fail: boolean };
 
 /**
  * A D1 binding that adds up `meta.rows_written` of every statement run through it and can be told
- * to fail like a database that refuses writes.
+ * to fail like a database that refuses writes. It throws "stale bench" once its bench is stale.
  */
-function counting(database: D1Database, tally: Tally): D1Database {
+function counting(database: D1Database, tally: Tally, alive: Alive): D1Database {
   const inner = new WeakMap<object, D1PreparedStatement>();
   const note = <T extends D1Result>(result: T): T => {
     tally.written += result.meta.rows_written;
@@ -81,11 +116,15 @@ function counting(database: D1Database, tally: Tally): D1Database {
     return result;
   };
   const failIfAsked = () => {
+    alive();
     if (tally.fail) throw new Error("D1_ERROR: the daily limit of written rows is used up");
   };
   const wrap = (statement: D1PreparedStatement): D1PreparedStatement => {
     const outer = {
-      bind: (...values: unknown[]) => wrap(statement.bind(...values)),
+      bind: (...values: unknown[]) => {
+        alive();
+        return wrap(statement.bind(...values));
+      },
       run: async () => {
         failIfAsked();
         return note(await statement.run());
@@ -94,17 +133,23 @@ function counting(database: D1Database, tally: Tally): D1Database {
         failIfAsked();
         return note(await statement.all());
       },
-      first: (column?: string) => {
+      first: async (column?: string) => {
         failIfAsked();
         return column === undefined ? statement.first() : statement.first(column);
       },
-      raw: () => statement.raw()
+      raw: async () => {
+        alive();
+        return statement.raw();
+      }
     };
     inner.set(outer, statement);
     return outer as unknown as D1PreparedStatement;
   };
   const outer = {
-    prepare: (sql: string) => wrap(database.prepare(sql)),
+    prepare: (sql: string) => {
+      alive();
+      return wrap(database.prepare(sql));
+    },
     batch: async (statements: D1PreparedStatement[]) => {
       failIfAsked();
       const results = await database.batch(
@@ -113,9 +158,30 @@ function counting(database: D1Database, tally: Tally): D1Database {
       for (const result of results) note(result);
       return results;
     },
-    exec: (sql: string) => database.exec(sql)
+    exec: async (sql: string) => {
+      alive();
+      return database.exec(sql);
+    }
   };
   return outer as unknown as D1Database;
+}
+
+/**
+ * A raw local database whose `prepare`, `batch` and `exec` throw "stale bench" once its bench is
+ * stale. Everything else, and the statements it hands out, are the real ones: no tally moves.
+ */
+function guardedDatabase(database: D1Database, alive: Alive): D1Database {
+  const guarded = new Set<string | symbol>(["prepare", "batch", "exec"]);
+  return new Proxy(database, {
+    get: (target, property) => {
+      const value: unknown = Reflect.get(target, property);
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        if (guarded.has(property)) alive();
+        return Reflect.apply(value, target, args);
+      };
+    }
+  });
 }
 
 /** The test's ECDSA P-256 pair: the private half as the plugin's secret reads it. */
@@ -142,17 +208,30 @@ const miniflare = new Miniflare({
 /** One `get` the plugin made on the bucket, with its range. */
 export type BucketRead = { key: string; range: R2Range | undefined };
 
-/** An R2 binding that records every `get` with its options. */
-function recordingBucket(bucket: R2Bucket, reads: BucketRead[]): R2Bucket {
+/** An R2 binding that records every `get` with its options and throws once its bench is stale. */
+function recordingBucket(bucket: R2Bucket, reads: BucketRead[], alive: Alive): R2Bucket {
   const outer = {
     get: (key: string, options?: R2GetOptions) => {
+      alive();
       reads.push({ key, range: options?.range as R2Range | undefined });
       return bucket.get(key, options);
     },
-    put: (key: string, value: ArrayBuffer | Uint8Array | string | null) => bucket.put(key, value),
-    head: (key: string) => bucket.head(key),
-    delete: (keys: string | string[]) => bucket.delete(keys),
-    list: (options?: R2ListOptions) => bucket.list(options)
+    put: (key: string, value: ArrayBuffer | Uint8Array | string | null) => {
+      alive();
+      return bucket.put(key, value);
+    },
+    head: (key: string) => {
+      alive();
+      return bucket.head(key);
+    },
+    delete: (keys: string | string[]) => {
+      alive();
+      return bucket.delete(keys);
+    },
+    list: (options?: R2ListOptions) => {
+      alive();
+      return bucket.list(options);
+    }
   };
   return outer as unknown as R2Bucket;
 }
@@ -233,10 +312,12 @@ const googleHosts = new Set(["oauth2.googleapis.com", "androidpublisher.googleap
  * Puts a fake network in place of the global `fetch` for the Google hosts.
  *
  * @param fake - The fake.
+ * @param alive - The check of the bench that puts it in place: the fake throws once it is stale.
  */
-function fakeGoogle(fake: NonNullable<BenchOptions["fetch"]>): void {
+function fakeGoogle(fake: NonNullable<BenchOptions["fetch"]>, alive: Alive): void {
   const real = globalThis.fetch;
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    alive();
     const url = input instanceof Request ? input.url : String(input);
     if (googleHosts.has(new URL(url).hostname)) return fake(url, init ?? {});
     return real(input, init);
@@ -250,7 +331,10 @@ export function buildKeyHash(key: string): string {
 
 /** One fresh bench: empty databases with the migrations, a project row, an app. */
 export async function bench(options: BenchOptions = {}) {
-  const { shared, game } = await databases();
+  const alive = aliveNow();
+  const { shared: rawShared, game: rawGame } = await databases();
+  const shared = guardedDatabase(rawShared, alive);
+  const game = guardedDatabase(rawGame, alive);
   // Miniflare types its bucket with Node's fetch types; the plugin sees the workers' R2Bucket.
   const maps = (await miniflare.getR2Bucket("MAPS")) as unknown as R2Bucket;
   await emptied(shared);
@@ -297,7 +381,7 @@ export async function bench(options: BenchOptions = {}) {
       )
       .run();
   }
-  if (options.fetch) fakeGoogle(options.fetch);
+  if (options.fetch) fakeGoogle(options.fetch, alive);
   await shared
     .prepare("INSERT INTO schemas (project, schema, data, registered_at) VALUES (?, ?, ?, 0)")
     .bind(project, schema.version, JSON.stringify(schemaData(schema)))
@@ -306,9 +390,9 @@ export async function bench(options: BenchOptions = {}) {
   const allow = options.allow;
   const reads: BucketRead[] = [];
   const env: Record<string, unknown> = {
-    DB_SHARED: counting(shared, tally),
-    DB_GAME: counting(game, tally),
-    MAPS: recordingBucket(maps, reads),
+    DB_SHARED: counting(rawShared, tally, alive),
+    DB_GAME: counting(rawGame, tally, alive),
+    MAPS: recordingBucket(maps, reads, alive),
     ...(allow ? { LIMITER: { limit: async () => ({ success: allow() }) } } : {})
   };
   const secret = options.keys?.pkcs8;
@@ -344,7 +428,7 @@ export async function bench(options: BenchOptions = {}) {
     passThroughOnException: () => {},
     props: {}
   } as unknown as ExecutionContext;
-  return { app: newApp(), newApp, env, exec, tally, shared, game, maps, reads };
+  return { app: newApp(), newApp, env, exec, tally, shared, game, maps, reads, alive };
 }
 
 export type Bench = Awaited<ReturnType<typeof bench>>;
