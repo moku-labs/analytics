@@ -1,13 +1,14 @@
-/* oxlint-disable unicorn/no-null -- `held: null` and `days: null` are the wire values under test */
+/* oxlint-disable unicorn/no-null -- `held: null` of a row and `range: null` of a page are the wire values under test */
 // The rows of `players.history` (`kindOf`, `historyRows`) and its answer over a fake players
 // module (`historyOf`): which records are rows, their order, their columns and time, and the
 // refusals the module's answer maps to.
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import type { PacketRecord } from "../../../../protocol";
 import { families } from "../../../../protocol";
 import type { ReadScope } from "../../read/guard";
 import { historyKinds, historyOf, historyRows, kindOf } from "../../read/history";
-import type { HeldPacket, PlayersModule, PlayerTrail } from "../../types";
+import type { HistoryInput, HistoryPage, ReadPlayersApi } from "../../read/types";
+import type { HeldPacket, PlayersModule, PlayerTrail, ReadResult } from "../../types";
 
 const player = "Qm3x0c1bq7yJfT2aV9dKzA";
 
@@ -232,22 +233,45 @@ describe("players.history: the answer", () => {
 
     const packets = [held(2, [record("session.start", 0), record("perf.summary", 9)])];
     const last = await historyOf(
-      playersAnswering({ days: null, packets, more: false }).players,
+      playersAnswering({ range: null, packets, more: false }).players,
       { project: "mm7k2", player },
       scope
     );
     expect(last.ok).toBe(true);
     if (!last.ok) return;
-    expect(Object.keys(last.value).toSorted()).toEqual(["days", "more", "rows"]);
-    expect(last.value).toMatchObject({ days: null, more: false });
+    expect(Object.keys(last.value).toSorted()).toEqual(["more", "range", "rows"]);
+    expect(last.value).toMatchObject({ range: null, more: false });
     expect(pairsOf(last.value.rows)).toEqual([["p-2", "session.start"]]);
 
-    const days = { from: "2026-12-03", to: "2026-12-05" };
+    const span = { from: "2026-12-03", to: "2026-12-05" };
     const going = await historyOf(
-      playersAnswering({ days, packets, more: true, cursor: "52" }).players,
+      playersAnswering({ range: span, packets, more: true, cursor: "52" }).players,
       { project: "mm7k2", player, kinds: ["error"] },
       scope
     );
-    expect(going).toEqual({ ok: true, value: { rows: [], more: true, cursor: "52", days } });
+    expect(going).toEqual({
+      ok: true,
+      value: { rows: [], more: true, cursor: "52", range: span }
+    });
+  });
+});
+
+describe("players.history: the types a console calls with", () => {
+  // Catches an input that takes the id as `id` (the key of `players.get`), an unknown kind let
+  // through, and an answer whose day span is named `days` (a list of days in `players.get`) or
+  // `held` (the wait of a row), or widened to `any`.
+  it("ReadPlayersApi.history takes the id as player and known kinds only, and answers range, not days nor a page-level held", () => {
+    type Input = Parameters<ReadPlayersApi["history"]>[2];
+    type Answer = Awaited<ReturnType<ReadPlayersApi["history"]>>;
+    expectTypeOf<Input>().toEqualTypeOf<HistoryInput>();
+    const takes = (input: Input) => input;
+    // @ts-expect-error -- the exact id is `player` here; `id` is the key of players.get
+    takes({ project: "mm7k2", id: player });
+    // @ts-expect-error -- `log` is not a history kind
+    takes({ project: "mm7k2", player, kinds: ["log"] });
+    expectTypeOf<Answer>().toEqualTypeOf<ReadResult<HistoryPage>>();
+    expectTypeOf<HistoryPage["range"]>().toEqualTypeOf<{ from: string; to: string } | null>();
+    expectTypeOf<HistoryPage>().not.toHaveProperty("days");
+    expectTypeOf<HistoryPage>().not.toHaveProperty("held");
   });
 });

@@ -11,9 +11,12 @@ import {
   dropPlayer,
   heldPackets,
   type IdRange,
+  newestRows,
+  packetBodies,
   packetsOf,
   playerCallIds,
   playerPackets,
+  rowIdPattern,
   searchPagePackets
 } from "../store";
 import { debugKey, devSql, isHidden, none } from "../suppress";
@@ -300,9 +303,9 @@ async function foundOf(database: D1Database, id: string): Promise<Found | undefi
 }
 
 /**
- * What `players.get`, `players.export` and `players.history` may show: the row and its read, or `undefined` for an id
- * with no `players` row or with a deletion asked by the game running (also when a late packet has
- * made its `players` row again, delta spec A3).
+ * What `players.get`, `players.export` and `players.history` may show: the row and its read, or
+ * `undefined` for an id with no `players` row or with a deletion asked by the game running (also
+ * when a late packet has made its `players` row again, delta spec A3).
  *
  * @param found - What is held.
  * @returns The row and what is held.
@@ -381,19 +384,26 @@ export function walkOf<Range extends IdRange>(
   cursor?: string,
   order: "oldest" | "newest" = "oldest"
 ): { ranges: Range[]; next?: number } | undefined {
-  if (cursor !== undefined && !/^\d{1,16}$/.test(cursor)) return;
+  // A cursor that is not a row id is refused; the newest-first walk has its own function.
+  if (cursor !== undefined && !rowIdPattern.test(cursor)) return;
   if (order === "newest")
     return walkDown(ranges, cursor === undefined ? undefined : Number(cursor));
+
+  // Cut the ranges at the cursor: this call reads the ids from it on.
   const after = cursor === undefined ? 0 : Number(cursor);
   const ahead = ranges
     .map(range => ({ ...range, from: Math.max(range.from, after) }))
     .filter(range => range.to > range.from);
   const first = ahead[0];
   if (!first) return { ranges: [] };
+
+  // Walk up at most `playerCallIds` ids from the first id left, the oldest range first.
   const end = first.from + playerCallIds;
   const walked = ahead
     .filter(range => range.from < end)
     .map(range => ({ ...range, to: Math.min(range.to, end) }));
+
+  // The next call starts where this one stopped, when a range reaches past the window.
   const next = ahead.find(range => range.to > end);
   if (!next) return { ranges: walked };
   return { ranges: walked, next: Math.max(next.from, end) };
@@ -449,16 +459,19 @@ export async function exportPlayer(
 /**
  * `players.history`: one call of the held packets of a player, newest first, without the `player`
  * block: the id ranges of this call walked down from the cursor, at most `searchPagePackets`
- * packets over all of them. A call that reaches the bound stops at its last packet, and the next
- * call goes on below it. `undefined` for an id with no `players` row or a `forget` row (as
- * `getPlayer`); `"bad-cursor"` for a cursor that is not an id.
+ * packets over all of them. Two batches after the read of what is held: the columns of the packets
+ * of the ranges (no body), then the bodies of the newest `searchPagePackets` of them by id, so no
+ * more than `searchPagePackets` bodies leave D1. A call that reaches the bound stops at its last
+ * packet, and the next call goes on below it. `undefined` for an id with no `players` row or a
+ * `forget` row (as `getPlayer`); `"bad-cursor"` for a cursor that is not an id. A `forget` row
+ * written after the read of what is held gives no packet.
  *
  * @param database - The game database.
  * @param id - The exact player id.
  * @param cursor - The first id this call does not read.
  * @returns The part.
  * @example
- * await historyPlayer(database, "Qm3x0c1bq7yJfT2aV9dKzA"); // { days: { from: "2026-11-11", to: "2026-12-12" }, packets: [ … ], more: true, cursor: "50001" }
+ * await historyPlayer(database, "Qm3x0c1bq7yJfT2aV9dKzA"); // { range: { from: "2026-11-11", to: "2026-12-12" }, packets: [ … ], more: true, cursor: "50001" }
  */
 export async function historyPlayer(
   database: D1Database,
@@ -472,19 +485,29 @@ export async function historyPlayer(
   if (!walk) return "bad-cursor";
   const first = found.days[0];
   const last = found.days.at(-1);
-  const days = first && last ? { from: first.day, to: last.day } : none;
-  if (walk.ranges.length === 0) return { days, packets: [], more: false };
+  const span = first && last ? { from: first.day, to: last.day } : none;
+  if (walk.ranges.length === 0) return { range: span, packets: [], more: false };
 
-  // One batch over the ranges, newest first; the packet bound counts over all of them.
+  // One batch of columns over the ranges, newest first; the packet bound counts over all of them.
   const statements = walk.ranges.map(range =>
     playerPackets(database, id, range, { limit: searchPagePackets })
   );
-  const packets = heldPackets(await database.batch(statements), searchPagePackets);
+  const rows = newestRows(await database.batch(statements), searchPagePackets);
+
+  // One batch of the bodies of exactly those packets.
+  const bodies = packetBodies(
+    database,
+    id,
+    rows.map(row => row.id)
+  );
+  const packets = heldPackets(rows, bodies.length === 0 ? [] : await database.batch(bodies));
 
   // Stop at the last packet when the bound was reached, else where the walk stopped.
-  const stop = packets.length === searchPagePackets ? packets.at(-1)?.id : walk.next;
+  const stop = rows.length === searchPagePackets ? rows.at(-1)?.id : walk.next;
   const more = stop !== undefined && found.ranges.some(range => range.from < stop);
-  return more ? { days, packets, more, cursor: String(stop) } : { days, packets, more };
+  return more
+    ? { range: span, packets, more, cursor: String(stop) }
+    : { range: span, packets, more };
 }
 
 /** What one statement of a delete call removes, for the counts of the answer. */

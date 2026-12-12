@@ -1,14 +1,14 @@
-/* oxlint-disable unicorn/no-null -- `held: null` and `days: null` are the wire values under test */
+/* oxlint-disable unicorn/no-null -- `held: null` of a row and `range: null` of a page are the wire values under test */
 // `players.history` over HTTP and in process: one player's session, purchase, economy and error
 // records by the exact id, newest first, paged over the player's held days. Each test fills a fresh
 // local D1, through the real ingest path or the read fixture.
 import { describe, expect, it } from "vitest";
 import { defineSchema, schemaData } from "../../../../protocol";
 import { playerHash } from "../../hash";
-import { searchPagePackets } from "../../store";
+import { bodyStatementIds, searchPagePackets } from "../../store";
 import { tracked } from "./calls-bench";
 import { errorRecord } from "./errors-kit";
-import { type Call, forget, heldOf, sweepBench, wrapGame } from "./forget-kit";
+import { type Call, forget, heldOf, raceBefore, sweepBench, wrapGame } from "./forget-kit";
 import {
   at,
   type Bench,
@@ -52,7 +52,7 @@ type HistoryBody = {
   rows: Row[];
   more: boolean;
   cursor?: string;
-  days: { from: string; to: string } | null;
+  range: { from: string; to: string } | null;
 };
 
 /** A schema with a currency, so `economy.*` records pass ingest. */
@@ -81,6 +81,28 @@ function watchGame(test: Bench): Call[] {
     calls.push(call);
   });
   return calls;
+}
+
+/**
+ * `playerA` with `searchPagePackets + 50` packets over two id ranges: `p-1` (id 1) and its copies
+ * at the ids 3 to 251, `playerB`'s `p-b` at id 2, and a day 12-06 from id 152 that `playerA` has a
+ * `player_days` row for. The ranges are `[1, 152)` (150 of her packets) and `[152, 252)` (100).
+ */
+async function twoRanges(): Promise<Bench> {
+  const test = await bench();
+  at("2026-12-05T10:00:00Z");
+  await send(test, packet("p-1", playerA));
+  await send(test, packet("p-b", playerB));
+  await copyRowOne(test, 3, searchPagePackets + 51);
+  await test.game.batch([
+    test.game.prepare("INSERT INTO days (day, first_id) VALUES ('2026-12-06', 152)"),
+    test.game
+      .prepare(
+        "INSERT INTO player_days (day, player, version, platform, country, sample) VALUES ('2026-12-06', ?, '1.0.3', 'android', 'UA', 1)"
+      )
+      .bind(playerA)
+  ]);
+  return test;
 }
 
 /** The ids `from` to `to` of `packets` as copies of row 1, `packet` and its body renamed `p-c<id>`. */
@@ -254,9 +276,9 @@ describe("players.history", { timeout: 60_000 }, () => {
     }
     expect(page.rows.filter(row => row.record.sev === "info")).toHaveLength(6);
     expect(page.rows[3]?.record.a).toEqual({ status: "exited", screen: "board", seconds: 60 });
-    expect(keysOf(page)).toEqual(["days", "more", "rows"]);
+    expect(keysOf(page)).toEqual(["more", "range", "rows"]);
     expect(page.more).toBe(false);
-    expect(page.days).toEqual({ from: "2026-12-04", to: "2026-12-05" });
+    expect(page.range).toEqual({ from: "2026-12-04", to: "2026-12-05" });
     expect(answer.text).not.toContain(playerA);
     expect(answer.text).not.toContain(playerB);
     expect(answer.text).not.toContain("p-b-");
@@ -278,7 +300,7 @@ describe("players.history", { timeout: 60_000 }, () => {
     for (const page of [bought.body, spent.body]) {
       expect(keysOf(page)).toEqual(keysOf(all.body));
       expect(page.more).toBe(all.body.more);
-      expect(page.days).toEqual(all.body.days);
+      expect(page.range).toEqual(all.body.range);
     }
   });
 
@@ -301,14 +323,14 @@ describe("players.history", { timeout: 60_000 }, () => {
   // player's packet in it, and a cursor outside the held ids that is refused.
   it("players.history pages newest first over the playerCallIds boundary: every record exactly once, then more is false with no cursor", async () => {
     const test = await farDay();
-    const days = { from: "2026-12-03", to: "2026-12-06" };
+    const range = { from: "2026-12-03", to: "2026-12-06" };
     const first = await history(test, { player: P1 });
     expect(first.status).toBe(200);
-    expect(first.body).toEqual({ rows: [], more: true, cursor: "50001", days });
+    expect(first.body).toEqual({ rows: [], more: true, cursor: "50001", range });
     const second = await history(test, { player: P1, cursor: "50001" });
     expect(second.status).toBe(200);
-    expect(keysOf(second.body)).toEqual(["days", "more", "rows"]);
-    expect(second.body).toMatchObject({ more: false, days });
+    expect(keysOf(second.body)).toEqual(["more", "range", "rows"]);
+    expect(second.body).toMatchObject({ more: false, range });
     // Both calls together: each of P1's 10 history records once, in order, and nothing else.
     expect(pairsOf([...first.body.rows, ...second.body.rows])).toEqual([
       ["p-12", "economy.spend"],
@@ -324,26 +346,14 @@ describe("players.history", { timeout: 60_000 }, () => {
     ]);
     expect(second.text).not.toContain("p-big");
     const outside = await history(test, { player: P1, cursor: "0" });
-    expect(outside).toMatchObject({ status: 200, body: { rows: [], more: false, days } });
+    expect(outside).toMatchObject({ status: 200, body: { rows: [], more: false, range } });
   });
 
   // Catches a packet bound counted per statement and not over the batch (300 packets, not 200),
   // a next call that starts above the last packet returned (a packet twice) or below it (one
   // lost), and a `kinds` filter that changes the cursor.
   it("players.history returns at most searchPagePackets packets a call and the next call goes on below the last one: every packet exactly once", async () => {
-    const test = await bench();
-    at("2026-12-05T10:00:00Z");
-    await send(test, packet("p-1", playerA));
-    await send(test, packet("p-b", playerB));
-    await copyRowOne(test, 3, searchPagePackets + 51);
-    await test.game.batch([
-      test.game.prepare("INSERT INTO days (day, first_id) VALUES ('2026-12-06', 152)"),
-      test.game
-        .prepare(
-          "INSERT INTO player_days (day, player, version, platform, country, sample) VALUES ('2026-12-06', ?, '1.0.3', 'android', 'UA', 1)"
-        )
-        .bind(playerA)
-    ]);
+    const test = await twoRanges();
     const calls = watchGame(test);
 
     const first = await history(test, { player: playerA });
@@ -359,7 +369,7 @@ describe("players.history", { timeout: 60_000 }, () => {
 
     const second = await history(test, { player: playerA, cursor: "52" });
     expect(idsOf(second.body)).toEqual([...down(51, 3), 1]);
-    expect(keysOf(second.body)).toEqual(["days", "more", "rows"]);
+    expect(keysOf(second.body)).toEqual(["more", "range", "rows"]);
     expect(second.body.more).toBe(false);
     const all = [...idsOf(first.body), ...idsOf(second.body)];
     expect(new Set(all).size).toBe(250);
@@ -368,6 +378,49 @@ describe("players.history", { timeout: 60_000 }, () => {
 
     const none = await history(test, { player: playerA, kinds: ["purchase"] });
     expect(none.body).toMatchObject({ rows: [], more: true, cursor: "52" });
+  });
+
+  // Catches bodies fetched past the packet bound: a range read with its bodies (each statement
+  // has its own limit, so two ranges send 250 bodies to keep 200), a body read of more ids than the
+  // page keeps, or of ids other than the newest ones.
+  it("players.history requests the bodies of at most searchPagePackets packets from D1 when the ranges hold more of the player", async () => {
+    const test = await twoRanges();
+    const calls = watchGame(test);
+    const first = await history(test, { player: playerA });
+    expect(first.status).toBe(200);
+    // Every statement of the call that reads `body` names its ids, at most `bodyStatementIds`.
+    const reads = calls.flatMap(call =>
+      call.sql.flatMap((sql, index) => (sql.includes("body") ? [call.values[index] ?? []] : []))
+    );
+    const asked = reads.map(values => JSON.parse(String(values[0])) as number[]);
+    for (const [index, ids] of asked.entries()) {
+      expect(reads[index]?.[1]).toBe(playerA);
+      expect(ids.length).toBeLessThanOrEqual(bodyStatementIds);
+    }
+    expect(asked.flat()).toEqual(down(251, 52));
+    expect(asked.flat().length).toBeLessThanOrEqual(searchPagePackets);
+  });
+
+  // Catches a `forget` row written after the read of what is held that does not stop the call
+  // from answering the player's records: the body read must check it again.
+  it("players.history: a forget row written after the read of what is held leaves the call with no row of the player", async () => {
+    const test = await readBench();
+    const race = raceBefore(
+      test,
+      call => call.batch === 2,
+      () =>
+        test.game
+          .prepare("INSERT INTO forget (player, day, pass) VALUES (?, '2026-12-05', 0)")
+          .bind(P1)
+          .run()
+    );
+    const answer = await history(test, { player: P1 });
+    race.restore();
+    expect(answer.status).toBe(200);
+    expect(answer.body.rows).toEqual([]);
+    // The body batch still ran: the empty answer is its forget check, not a skipped read.
+    expect(race.batches()).toBe(3);
+    expect(await heldOf(test.game, P1)).toMatchObject({ forget: 1 });
   });
 
   // Catches a history answered for an id nobody has, and one answered while the deletion a game
@@ -427,20 +480,20 @@ describe("players.history", { timeout: 60_000 }, () => {
     expect(JSON.stringify(logged)).not.toContain(P1);
   });
 
-  // Catches a player with no held day answered as unknown, or with `days` of something.
-  it("players.history of a player with no held day answers no rows, days null and more false", async () => {
+  // Catches a player with no held day answered as unknown, or with `range` of something.
+  it("players.history of a player with no held day answers no rows, range null and more false", async () => {
     const test = await bench();
     at("2026-12-05T10:00:00Z");
     await send(test, packet("p-1", playerA));
     await test.game.prepare("DELETE FROM player_days WHERE player = ?").bind(playerA).run();
     const answer = await history(test, { player: playerA });
     expect(answer.status).toBe(200);
-    expect(answer.body).toEqual({ rows: [], more: false, days: null });
+    expect(answer.body).toEqual({ rows: [], more: false, range: null });
   });
 
   // Catches a history that makes more D1 calls than the four it is bounded by: a read per range,
-  // a second read of what is held, a statement run outside the batch.
-  it("players.history makes 4 D1 calls on a fresh isolate: the lookup, the read of what is held, one batch of packets and the audit row", async () => {
+  // a second read of what is held, a statement run outside the batch, bodies read one by one.
+  it("players.history makes 5 D1 calls on a fresh isolate: the lookup, the read of what is held, one batch of packet columns, one batch of bodies and the audit row", async () => {
     const test = await readBench();
     const { env, log } = tracked(test.env);
     const app = test.newApp();
@@ -450,12 +503,13 @@ describe("players.history", { timeout: 60_000 }, () => {
     });
     expect(answer).toMatchObject({ ok: true, value: { more: false } });
     expect(answer.ok && answer.value.rows).toHaveLength(10);
-    expect(log.calls).toBe(4);
+    expect(log.calls).toBe(5);
   });
 
-  // Catches a change of the export's statement through the new parameter of `playerPackets`, and
-  // a history statement without the range condition, the newest order or the packet bound.
-  it("players.export runs the statement it ran before, and players.history the same range condition newest first with a limit", async () => {
+  // Catches a change of the export's statement through the new parameter of `playerPackets`, a
+  // history range statement without the range condition, the newest order or the packet bound, or
+  // with the body, and a body read that is not by the ids kept, of the player, with the forget check.
+  it("players.export runs the statement it ran before, and players.history the same range condition newest first with a limit and no body, then the bodies of the ids kept", async () => {
     const test = await readBench();
     const calls = watchGame(test);
     const part = await readHttp(test, "admin", `${game}/players/export`, { id: P1 });
@@ -472,12 +526,20 @@ describe("players.history", { timeout: 60_000 }, () => {
     calls.length = 0;
     const page = await history(test, { player: P1 });
     expect(page.status).toBe(200);
+    expect(calls).toHaveLength(3);
     const read = calls[1];
     expect(read?.sql).toHaveLength(3);
     for (const [index, sql] of (read?.sql ?? []).entries()) {
-      expect(sql).toContain("WHERE id >= ? AND id < ? AND player = ? ORDER BY id DESC LIMIT ?");
+      expect(sql).toBe(
+        "SELECT id, day, version, platform, os, device, ram_gb AS ramGb, session FROM packets WHERE id >= ? AND id < ? AND player = ? ORDER BY id DESC LIMIT ?"
+      );
       expect(read?.values[index]?.at(-1)).toBe(searchPagePackets);
     }
+    // P1's packets 12, 11, 3 and 1 of the fixture, newest first, in one statement.
+    expect(calls[2]?.sql).toEqual([
+      "SELECT id, body, received_at AS received FROM packets WHERE id IN (SELECT value FROM json_each(?1)) AND player = ?2 AND NOT EXISTS (SELECT 1 FROM forget WHERE player = ?2)"
+    ]);
+    expect(calls[2]?.values).toEqual([["[12,11,3,1]", P1]]);
   });
 
   // Catches a cursor that reaches the audit row raw (a player id pasted there by mistake) or the
@@ -527,6 +589,6 @@ describe("players.history", { timeout: 60_000 }, () => {
     expect(new Set(answer.body.rows.map(row => row.packet)).size).toBe(searchPagePackets);
     expect(answer.body.rows).toHaveLength(searchPagePackets * (1 + errors.length));
     expect(answer.body.more).toBe(false);
-    expect(keysOf(answer.body)).toEqual(["days", "more", "rows"]);
+    expect(keysOf(answer.body)).toEqual(["more", "range", "rows"]);
   });
 });

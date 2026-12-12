@@ -117,8 +117,9 @@ other row is read.
 `{ player, cursor?, kinds? }`: the stored `session.*`, `purchase.*`, `economy.*` and `error.*`
 records of one player, reached by the exact id, over the days the server still holds for that
 player, whatever their severity (`info` included, which `records.search` never returns). `kinds`
-keeps one to four of those families; all four when left out. The answer is
-`{ rows, more, cursor?, days }`:
+keeps one to four of those families; all four when left out. The exact id is named `player` here,
+as in `records.search`, while `players.get`, `players.export` and `players.delete` name it `id`; a
+body with `id` is refused with `400`. The answer is `{ rows, more, cursor?, range }`:
 
 - A row is one stored record with the columns of its packet: `kind` (the family of `record.name`),
   `day`, `version`, `platform`, `os`, `device`, `ramGb`, `session`, `packet`, the time keys of
@@ -127,18 +128,24 @@ keeps one to four of those families; all four when left out. The answer is
   two rows.
 - Order: packets by row id descending (the order the server received them), and inside a packet
   the last record first. Rows are not sorted again by `at`.
-- `days`: the first and the last day the player has a `player_days` row for, `null` when none; the
-  same on every call.
+- `range`: the first and the last day the player has a `player_days` row for, `null` when none; the
+  same on every call. Not `days`: that key of `players.get` and `players.export` is a list of days;
+  not `held`: that key of a row is the wait of its packet on the phone.
 - Bounds of one call: at most 50 000 packet ids walked (`playerCallIds`) and at most 200 packets
-  returned (`searchPagePackets`), counted over all the id ranges of the call. Rows are at most
-  200 × 300.
+  returned (`searchPagePackets`), counted over all the id ranges of the call. The ranges are read
+  first without the body; then the bodies of exactly those 200 packets at most are read by id
+  (`bodyStatementIds` = 100 ids a statement), so no more than 200 bodies leave D1. Rows are at
+  most 200 × 300. D1 calls: at most 5 (the project lookup, the read of what is held, the columns,
+  the bodies, the audit row).
 - Paging: call again with `cursor` unchanged while `more` is `true`; the last call has no `cursor`
   key. `more: true` means ids of held days are left below, not that a row follows: a call may answer
-  `rows: []` and still `more: true`. `kinds` changes neither `more` nor `cursor`. The cursor is a
-  row id of 1 to 16 digits, the first id the next call does not read; a cursor of `players.export`
-  means another thing.
+  `rows: []` and still `more: true`, and it has still read up to 50 000 packet rows. So a console
+  pages on demand, one call per "load more", and never loops to the end. `kinds` changes neither
+  `more` nor `cursor`. The cursor is a row id of 1 to 16 digits, the first id the next call does not
+  read; a cursor of `players.export` means another thing.
 - `404` `not-found` for an id with no `players` row and for an id with a `forget` row, also after a
-  late packet made its `players` row again, as `players.get`. `400` `bad-input` for an id that is
+  late packet made its `players` row again, as `players.get`; a `forget` row written while a call
+  runs leaves that call with no row. `400` `bad-input` for an id that is
   not 22 characters of `[A-Za-z0-9_-]`, a cursor that is not 1 to 16 digits and a `kinds` list that
   is empty, repeated or unknown, before any read of the game database.
 - The answer holds no player id; the audit row holds the hash of the id with the cursor and the

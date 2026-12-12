@@ -58,9 +58,11 @@ export function historyRows(
   const rows: HistoryRow[] = [];
   for (const held of packets) {
     const { day, version, platform, os, device, ramGb, session } = held;
+    // Its records of the kinds asked, the last stored first.
     for (const record of held.packet.records.toReversed()) {
       const kind = kindOf(record.name);
-      if (kind === undefined || !kinds.includes(kind)) continue;
+      const isWanted = kind !== undefined && kinds.includes(kind);
+      if (!isWanted) continue;
       rows.push({
         kind,
         day,
@@ -90,7 +92,7 @@ export function historyRows(
  * @param scope - The game database.
  * @returns The page.
  * @example
- * await historyOf(players, { project: "mm7k2", player: "Qm3x0c1bq7yJfT2aV9dKzA" }, scope); // { ok: true, value: { rows: [ … ], more: false, days: { from: "2026-12-03", to: "2026-12-05" } } }
+ * await historyOf(players, { project: "mm7k2", player: "Qm3x0c1bq7yJfT2aV9dKzA" }, scope); // { ok: true, value: { rows: [ … ], more: false, range: { from: "2026-12-03", to: "2026-12-05" } } }
  */
 export async function historyOf(
   players: PlayersModule,
@@ -101,6 +103,6 @@ export async function historyOf(
   if (part === "bad-cursor") return refused(400, "bad-input");
   if (part === undefined) return refused(404, "not-found");
   const rows = historyRows(part.packets, input.kinds ?? historyKinds);
-  const page = { rows, more: part.more, days: part.days };
+  const page = { rows, more: part.more, range: part.range };
   return ok(part.cursor === undefined ? page : { ...page, cursor: part.cursor });
 }

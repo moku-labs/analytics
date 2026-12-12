@@ -592,11 +592,11 @@ export type HeldPacket = {
  * One call of the players module for `players.history`: held packets, newest first.
  *
  * @example
- * const trail: PlayerTrail = { days: { from: "2026-11-11", to: "2026-12-12" }, packets: [held], more: true, cursor: "50001" };
+ * const trail: PlayerTrail = { range: { from: "2026-11-11", to: "2026-12-12" }, packets: [packet], more: true, cursor: "50001" };
  */
 export type PlayerTrail = {
   /** The first and the last held day, or `null`. */
-  days: Range | null;
+  range: Range | null;
   /** The packets of this call, newest first. */
   packets: HeldPacket[];
   /** Whether another call follows. */

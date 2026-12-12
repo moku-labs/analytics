@@ -4,6 +4,7 @@
  * that fails answers `400` `bad-input`.
  */
 import type { Platform } from "../../../protocol";
+import { rowIdPattern } from "../store";
 import type { AuditQuery, Filters, ProjectInput, Range, UniqueQuery } from "../types";
 import { historyKinds } from "./history";
 import { byKeysOf, shapeOf } from "./roles";
@@ -42,7 +43,6 @@ const healthGroups: ReadonlySet<unknown> = new Set(["day", "version", "device", 
 const issueStatuses: ReadonlySet<unknown> = new Set(["new", "open", "fixed", "ignored"]);
 const listedStatuses: ReadonlySet<unknown> = new Set([...issueStatuses, "returned"]);
 const issueSorts: ReadonlySet<unknown> = new Set(["last", "sessions", "first"]);
-const rowIdPattern = /^\d{1,16}$/;
 const lowestSeverities: ReadonlySet<unknown> = new Set(["warn", "error"]);
 const uniqueGroups: ReadonlySet<unknown> = new Set(["platform", "country"]);
 const runKinds: ReadonlySet<unknown> = new Set<RunKind>(["hourly", "daily", "retention", "forget"]);

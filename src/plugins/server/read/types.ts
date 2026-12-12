@@ -694,11 +694,15 @@ export type HistoryRow = RecordRow & {
  * One call of `players.history`.
  *
  * @example
- * const page: HistoryPage = { rows: [], more: false, days: { from: "2026-11-11", to: "2026-12-12" } };
+ * const page: HistoryPage = { rows: [], more: false, range: { from: "2026-11-11", to: "2026-12-12" } };
  */
 export type HistoryPage = Page<HistoryRow> & {
-  /** The first and the last held day of the player; `null` when no day is held. The same on every call. */
-  days: { from: string; to: string } | null;
+  /**
+   * The first and the last held day of the player; `null` when no day is held. The same on every
+   * call. Not `days`: that key of `players.get` and `players.export` is a list of days; not
+   * `held`: that key of a row is the seconds its packet waited on the phone.
+   */
+  range: { from: string; to: string } | null;
 };
 
 /**
@@ -1223,8 +1227,12 @@ export type ReadPlayersApi = {
    * One player's sessions, purchases, economy events and errors over the days still held, newest
    * first: every stored `session.*`, `purchase.*`, `economy.*` and `error.*` record, `info` level
    * included, each with the columns of its packet and the time of the record. At most 200 packets
-   * and 50 000 packet ids a call; call again with the cursor while `more`. Admin. The answer holds
-   * no player id. `days` is the first and the last day held for the player, `null` when none is.
+   * and 50 000 packet ids a call. Each call reads up to 50 000 packet rows (`playerCallIds`), also
+   * when it answers `rows: []` with `more: true`, so a console pages on demand: one call per "load
+   * more" with the cursor of the page before, never a loop to the end. Admin. The exact id is named
+   * `player` here, as in `records.search`, while `players.get`, `players.export` and
+   * `players.delete` name it `id`; a body with `id` is refused with `400`. The answer holds no
+   * player id. `range` is the first and the last day held for the player, `null` when none is.
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
@@ -1233,13 +1241,12 @@ export type ReadPlayersApi = {
    * one whose deletion runs), `503` `stale`.
    * @example
    * ```ts
-   * // Support reads what a player bought and which errors she met before she wrote in, latest first.
+   * // Support opens a player's page: what she bought and which errors she met, latest first.
    * const input: HistoryInput = { project: "mm7k2", player: "Qm3x0c1bq7yJfT2aV9dKzA", kinds: ["purchase", "error"] };
-   * let page = await app.analytics.read.players.history(env, admin, input);
-   * page; // { ok: true, value: { days: { from: "2026-11-11", to: "2026-12-12" }, rows: [{ kind: "purchase", day: "2026-12-12", session: "s-91c2", at: 1_797_076_800_000, atExact: true, record: { name: "purchase.done", a: { product: "pack.small" }, … }, … }], more: true, cursor: "50001" } }
-   * while (page.ok && page.value.cursor !== undefined) {
-   *   page = await app.analytics.read.players.history(env, admin, { ...input, cursor: page.value.cursor });
-   * }
+   * const page = await app.analytics.read.players.history(env, admin, input);
+   * page; // { ok: true, value: { range: { from: "2026-11-11", to: "2026-12-12" }, rows: [{ kind: "purchase", day: "2026-12-12", session: "s-91c2", at: 1_797_076_800_000, atExact: true, record: { name: "purchase.done", a: { product: "pack.small" }, … }, … }], more: true, cursor: "50001" } }
+   * // She presses "load more": one more call, with the cursor of that page.
+   * const older = await app.analytics.read.players.history(env, admin, { ...input, cursor: "50001" });
    * ```
    */
   history(env: WorkerEnv, actor: Actor, input: HistoryInput): Promise<ReadResult<HistoryPage>>;
