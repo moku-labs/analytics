@@ -5,11 +5,13 @@
  */
 import type { Platform } from "../../../protocol";
 import type { AuditQuery, Filters, ProjectInput, Range, UniqueQuery } from "../types";
+import { historyKinds } from "./history";
 import { byKeysOf, shapeOf } from "./roles";
 import type {
   BudgetInput,
   ControlInput,
   HealthQuery,
+  HistoryInput,
   IssueInput,
   IssueStatusInput,
   IssuesQuery,
@@ -518,4 +520,37 @@ export function isPlayerIdInput(input: unknown): input is PlayerIdInput {
  */
 export function isPlayerInput(input: unknown): input is PlayerInput {
   return isPlayerIdInput(input) && isOptionalText("cursor" in input ? input.cursor : undefined);
+}
+
+/**
+ * Whether a value is absent or a list of one to four distinct history kinds.
+ *
+ * @param value - The value.
+ * @returns Whether it is.
+ */
+function isHistoryKinds(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!Array.isArray(value) || value.length === 0) return false;
+  const known: readonly unknown[] = historyKinds;
+  return value.every(kind => known.includes(kind)) && new Set(value).size === value.length;
+}
+
+/**
+ * Whether the input is a `players.history`: the exact id as `player`, a cursor that is a row id
+ * (1 to 16 digits, so a player id pasted there never reaches the audit row), and one to four
+ * distinct kinds, each optional.
+ *
+ * @param input - The input.
+ * @returns Whether it is.
+ * @example
+ * isHistoryInput({ project: "mm7k2", player: "Qm3x0c1bq7yJfT2aV9dKzA", cursor: "50001", kinds: ["purchase"] }); // true
+ */
+export function isHistoryInput(input: unknown): input is HistoryInput {
+  if (!isProjectInput(input) || !("player" in input) || !isPlayer(input.player)) return false;
+  const cursor = "cursor" in input ? input.cursor : undefined;
+  const kinds = "kinds" in input ? input.kinds : undefined;
+  return (
+    isAbsentOr(cursor, value => typeof value === "string" && rowIdPattern.test(value)) &&
+    isHistoryKinds(kinds)
+  );
 }

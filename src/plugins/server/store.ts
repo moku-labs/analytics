@@ -7,10 +7,11 @@
  */
 import type { Packet } from "../../protocol";
 import { rowsOf } from "./sql";
-import type { StoredPacket } from "./types";
+import type { HeldPacket, StoredPacket } from "./types";
 
 /**
- * Packets one `store.search` page reads at most.
+ * Packets one `store.search` page reads at most, and packets one `players.history` call returns at
+ * most.
  *
  * @example
  * const pages = Math.ceil(packetsInRange / searchPagePackets); // 200 packets a page
@@ -18,7 +19,8 @@ import type { StoredPacket } from "./types";
 export const searchPagePackets = 200;
 
 /**
- * Packet ids one `players.export` or `players.delete` call walks at most (spec 04).
+ * Packet ids one `players.export`, `players.history` or `players.delete` call walks at most
+ * (spec 04).
  *
  * @example
  * const toId = Math.min(fromId + playerCallIds, lastId + 1); // 50 000 ids a call
@@ -170,27 +172,70 @@ export type IdRange = {
   to: number;
 };
 
+/** The `SELECT` list of a `HeldRow`: the columns of a history row, then a `StoredRow`. */
+const heldColumns = `id, day, version, platform, os, device, ram_gb AS ramGb, session, ${storedColumns}`;
+
+/** A row of the `newest` statement of `playerPackets`. */
+type HeldRow = Omit<HeldPacket, "packet"> & StoredRow;
+
 /**
- * The statement that reads the packets of one player inside one id range, oldest first, with the
- * `player` block kept (the call named the id): the read of `players.export`.
+ * The statement that reads the packets of one player inside one id range. Without `newest`, oldest
+ * first with the body only: the read of `players.export` (map its rows with `packetsOf`). With
+ * `newest`, newest first with the columns of a history row, at most `newest.limit` rows: the read
+ * of `players.history` (map its results with `heldPackets`).
  *
  * @param database - The game database.
  * @param player - The exact player id.
  * @param range - The ids to walk.
- * @returns The statement; map its rows with `packetsOf`.
+ * @param newest - Read newest first, at most `limit` rows.
+ * @param newest.limit - The rows the statement returns at most.
+ * @returns The statement.
  * @example
  * const [rows] = await database.batch([playerPackets(database, id, { from: 1, to: 50_001 })]);
  */
 export function playerPackets(
   database: D1Database,
   player: string,
-  range: IdRange
+  range: IdRange,
+  newest?: { limit: number }
 ): D1PreparedStatement {
+  if (!newest) {
+    return database
+      .prepare(
+        `SELECT ${storedColumns} FROM packets WHERE id >= ? AND id < ? AND player = ? ORDER BY id`
+      )
+      .bind(range.from, range.to, player);
+  }
   return database
     .prepare(
-      `SELECT ${storedColumns} FROM packets WHERE id >= ? AND id < ? AND player = ? ORDER BY id`
+      `SELECT ${heldColumns} FROM packets WHERE id >= ? AND id < ? AND player = ? ORDER BY id DESC LIMIT ?`
     )
-    .bind(range.from, range.to, player);
+    .bind(range.from, range.to, player, newest.limit);
+}
+
+/**
+ * The held packets of the results of the `newest` statements of `playerPackets`, in the order of
+ * the results, at most `limit` over all of them. Each packet is without its `player` block; a row
+ * past `limit` is not parsed.
+ *
+ * @param results - The statements' results, in order.
+ * @param limit - The packets to keep at most.
+ * @returns The packets.
+ * @example
+ * const packets = heldPackets(await database.batch(statements), searchPagePackets); // newest first, 200 at most
+ */
+export function heldPackets(
+  results: readonly (D1Result | undefined)[],
+  limit: number
+): HeldPacket[] {
+  const packets: HeldPacket[] = [];
+  for (const result of results) {
+    for (const { body, received, ...columns } of rowsOf<HeldRow>(result)) {
+      if (packets.length >= limit) return packets;
+      packets.push({ ...columns, packet: storedOf({ body, received }) });
+    }
+  }
+  return packets;
 }
 
 /**

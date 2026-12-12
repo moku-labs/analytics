@@ -35,6 +35,7 @@ export type ReadMethod =
   | "players.unique"
   | "players.get"
   | "players.export"
+  | "players.history"
   | "players.delete"
   | "audit.list";
 
@@ -70,6 +71,7 @@ export const roleTable: Readonly<Record<ReadMethod, readonly Role[]>> = Object.f
   "players.unique": everyone,
   "players.get": makers,
   "players.export": admins,
+  "players.history": admins,
   "players.delete": admins,
   "audit.list": admins
 });

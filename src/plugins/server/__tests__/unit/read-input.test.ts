@@ -8,6 +8,7 @@ import {
   isControlInput,
   isFilters,
   isHealthQuery,
+  isHistoryInput,
   isIssueInput,
   isIssueStatusInput,
   isIssuesQuery,
@@ -264,5 +265,32 @@ describe("read input: the set-methods and the by-id methods", () => {
     expect(isPlayerInput({ project, id: player })).toBe(true);
     expect(isPlayerInput({ project, id: player, cursor: "" })).toBe(false);
     expect(isPlayerInput({ project, id: player, cursor: 5 })).toBe(false);
+  });
+
+  // Catches a history input that takes the id under another name or of another length, a cursor
+  // that is not a row id (a player id pasted there would reach the audit row raw), and a kinds
+  // list that is empty, repeated, unknown or not a list.
+  it("players.history: the exact 22-character id as player, a cursor of 1 to 16 digits, one to four distinct known kinds", () => {
+    const base = { project, player };
+    expect(isHistoryInput(base)).toBe(true);
+    for (const cursor of ["0", "50001", "1234567890123456"]) {
+      expect(isHistoryInput({ ...base, cursor }), cursor).toBe(true);
+    }
+    expect(
+      isHistoryInput({ ...base, kinds: ["error", "economy", "purchase", "session"], cursor: "52" })
+    ).toBe(true);
+    expect(isHistoryInput({ ...base, kinds: ["purchase"] })).toBe(true);
+    for (const cursor of ["abc", "1e3", "-5", "12345678901234567", "", 5, player]) {
+      expect(isHistoryInput({ ...base, cursor }), String(cursor)).toBe(false);
+    }
+    for (const kinds of [[], ["session", "session"], ["log"], "session", ["Session"]]) {
+      expect(isHistoryInput({ ...base, kinds }), JSON.stringify(kinds)).toBe(false);
+    }
+    expect(isHistoryInput({ project, player: `${player}x` })).toBe(false);
+    expect(isHistoryInput({ project, player: player.slice(1) })).toBe(false);
+    expect(isHistoryInput({ project })).toBe(false);
+    expect(isHistoryInput({ project, id: player })).toBe(false);
+    expect(isHistoryInput({ player })).toBe(false);
+    expect(isHistoryInput(null)).toBe(false);
   });
 });

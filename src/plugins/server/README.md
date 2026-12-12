@@ -111,6 +111,39 @@ A `records.search` row carries, beside the record:
 with its stored body. The read adds the `received_at` column of the rows it already reads: no
 other row is read.
 
+### A player's history
+
+`players.history` (`POST /v1/read/projects/{project}/players/history`, admin only), body
+`{ player, cursor?, kinds? }`: the stored `session.*`, `purchase.*`, `economy.*` and `error.*`
+records of one player, reached by the exact id, over the days the server still holds for that
+player, whatever their severity (`info` included, which `records.search` never returns). `kinds`
+keeps one to four of those families; all four when left out. The answer is
+`{ rows, more, cursor?, days }`:
+
+- A row is one stored record with the columns of its packet: `kind` (the family of `record.name`),
+  `day`, `version`, `platform`, `os`, `device`, `ramGb`, `session`, `packet`, the time keys of
+  "The time of a record" above (`receivedAt`, `sentAfter`, `held`, `at`, `atExact`) and `record`
+  as stored (`{ name, t, sev, by, a }`). The server pairs nothing: a session's start and end are
+  two rows.
+- Order: packets by row id descending (the order the server received them), and inside a packet
+  the last record first. Rows are not sorted again by `at`.
+- `days`: the first and the last day the player has a `player_days` row for, `null` when none; the
+  same on every call.
+- Bounds of one call: at most 50 000 packet ids walked (`playerCallIds`) and at most 200 packets
+  returned (`searchPagePackets`), counted over all the id ranges of the call. Rows are at most
+  200 × 300.
+- Paging: call again with `cursor` unchanged while `more` is `true`; the last call has no `cursor`
+  key. `more: true` means ids of held days are left below, not that a row follows: a call may answer
+  `rows: []` and still `more: true`. `kinds` changes neither `more` nor `cursor`. The cursor is a
+  row id of 1 to 16 digits, the first id the next call does not read; a cursor of `players.export`
+  means another thing.
+- `404` `not-found` for an id with no `players` row and for an id with a `forget` row, also after a
+  late packet made its `players` row again, as `players.get`. `400` `bad-input` for an id that is
+  not 22 characters of `[A-Za-z0-9_-]`, a cursor that is not 1 to 16 digits and a `kinds` list that
+  is empty, repeated or unknown, before any read of the game database.
+- The answer holds no player id; the audit row holds the hash of the id with the cursor and the
+  kinds.
+
 ### The under-5 rule
 
 A value built from fewer than 5 sessions, or a player value of fewer than 5 players, is not
@@ -179,7 +212,7 @@ None. The plugin emits no events.
 |---|---|---|
 | `projects/` | the cached project row and each game's database | 2, 6 |
 | `ingest/` | `accept` and its steps | 2 |
-| `players/` | player rows, unique counts, export and delete by id | 2, 4, 5, 6 |
+| `players/` | player rows, unique counts, history, export and delete by id | 2, 4, 5, 6 |
 | `time/` | the signed server time | 2 |
 | `retention/` | deletion by term and by size | 2, 5 |
 | `rollup/` | the hourly and the daily run | 2, 4, 5 |
@@ -251,8 +284,8 @@ a slice), and every step changes the cursor by compare-and-set, so two invocatio
 deletion. An invocation stops at 20 s, at 50 D1 calls, at `limits.forgetRead` rows read in
 `deletes.read`, or at a tenth of the budget in `deletes.rows` while no request is 7 days old. An id
 whose packet landed on a day the pass did not walk is put back for the next pass, one hour later.
-`players.get` and `players.export` of an id with a `forget` row answer `404`; `quality.summary`
-carries `deletes`.
+`players.get`, `players.export` and `players.history` of an id with a `forget` row answer `404`;
+`quality.summary` carries `deletes`.
 
 Ingest stores a packet on the newest stored day when the clock is behind it, so the days of
 `packets` never go back (the sweep walks them in order).

@@ -1,0 +1,106 @@
+/**
+ * @file `players.history` of the read API: one player's `session.*`, `purchase.*`, `economy.*` and
+ * `error.*` records over the days still held, newest first, whatever their severity. A row is one
+ * stored record with the columns of its packet and the time of the record (`timeOf`, as
+ * `records.search`); no row holds a player id. The packets come from the players module, injected
+ * from `api-root.ts`.
+ */
+import type { HeldPacket, PlayersModule, ReadResult } from "../types";
+import { ok, type ReadScope, refused } from "./guard";
+import { timeOf } from "./records";
+import type { HistoryInput, HistoryKind, HistoryPage, HistoryRow } from "./types";
+
+/**
+ * The kinds of record `players.history` returns, the families of their names; all of them when an
+ * input names none.
+ *
+ * @example
+ * const kinds = input.kinds ?? historyKinds; // ["session", "purchase", "economy", "error"]
+ */
+export const historyKinds: readonly HistoryKind[] = Object.freeze([
+  "session",
+  "purchase",
+  "economy",
+  "error"
+]);
+
+/**
+ * The kind of a record name: its text before the first `.` when that is a history kind.
+ *
+ * @param name - The record name.
+ * @returns The kind, or `undefined` for a name of another family or with no `.`.
+ * @example
+ * kindOf("purchase.done"); // "purchase"
+ * kindOf("progress.start"); // undefined
+ */
+export function kindOf(name: string): HistoryKind | undefined {
+  const dot = name.indexOf(".");
+  if (dot === -1) return;
+  const family = name.slice(0, dot);
+  return historyKinds.find(kind => kind === family);
+}
+
+/**
+ * The rows of held packets: for each packet in the order given, its records of the kinds asked,
+ * the last stored first (a packet's records are stored as they happened), each with the columns of
+ * its packet and its time.
+ *
+ * @param packets - The held packets, newest first.
+ * @param kinds - The kinds to keep.
+ * @returns The rows.
+ * @example
+ * historyRows(trail.packets, ["purchase"]); // [{ kind: "purchase", packet: "p-7f3a", record: { name: "purchase.done", … }, … }]
+ */
+export function historyRows(
+  packets: readonly HeldPacket[],
+  kinds: readonly HistoryKind[]
+): HistoryRow[] {
+  const rows: HistoryRow[] = [];
+  for (const held of packets) {
+    const { day, version, platform, os, device, ramGb, session } = held;
+    for (const record of held.packet.records.toReversed()) {
+      const kind = kindOf(record.name);
+      if (kind === undefined || !kinds.includes(kind)) continue;
+      rows.push({
+        kind,
+        day,
+        version,
+        platform,
+        os,
+        device,
+        ramGb,
+        session,
+        packet: held.packet.packet,
+        ...timeOf(held.packet, record),
+        record
+      });
+    }
+  }
+  return rows;
+}
+
+/**
+ * `players.history`: one page of a player's history. `404` for an id with no `players` row or a
+ * `forget` row, `400` for a cursor that is not an id (the guard refuses it first; this covers a
+ * caller that is not the guard). `kinds` filters the rows only: the walk, `more` and the cursor
+ * are the same whatever it names.
+ *
+ * @param players - The players module.
+ * @param input - The project, the exact id, the cursor and the kinds.
+ * @param scope - The game database.
+ * @returns The page.
+ * @example
+ * await historyOf(players, { project: "mm7k2", player: "Qm3x0c1bq7yJfT2aV9dKzA" }, scope); // { ok: true, value: { rows: [ … ], more: false, days: { from: "2026-12-03", to: "2026-12-05" } } }
+ */
+export async function historyOf(
+  players: PlayersModule,
+  input: HistoryInput,
+  scope: ReadScope
+): Promise<ReadResult<HistoryPage>> {
+  const part = await players.history(scope.database, input.player, input.cursor);
+  if (part === "bad-cursor") return refused(400, "bad-input");
+  if (part === undefined) return refused(404, "not-found");
+  const rows = historyRows(part.packets, input.kinds ?? historyKinds);
+  const page = { rows, more: part.more, days: part.days };
+  return ok(part.cursor === undefined ? page : { ...page, cursor: part.cursor });
+}

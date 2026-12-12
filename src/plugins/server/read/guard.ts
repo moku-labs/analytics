@@ -179,7 +179,7 @@ function toJson(value: unknown): JsonValue {
 
 /**
  * Whether a field of an input is a player id: the `id` of the player methods or the `player` of
- * `records.search`.
+ * `records.search` and `players.history`.
  *
  * @param key - The field's name.
  * @param value - The field's value.
@@ -202,7 +202,8 @@ function carriesSchemaVersion(key: string, value: unknown): value is { version: 
 
 /**
  * The audit detail of a checked input: its fields but the project (the row has its own column),
- * with a player id (`id` of the player methods, `player` of `records.search`) replaced by its
+ * with a player id (`id` of the player methods, `player` of `records.search` and
+ * `players.history`) replaced by its
  * hash, and the schema data of `registerSchema` by its version (a detail is short).
  *
  * @param input - The checked input.
