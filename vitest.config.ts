@@ -17,6 +17,8 @@ export default defineConfig({
       {
         test: {
           name: "integration",
+          // vitest needs distinct group orders for projects with different maxWorkers; the groups run one after the other
+          sequence: { groupOrder: 1 },
           // each fork starts its own workerd; nine of them oversubscribe ten cores
           maxWorkers: 4,
           // a test costs statements times the round trip to workerd, which grows under load; files with their own describe limit keep it
