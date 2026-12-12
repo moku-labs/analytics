@@ -93,13 +93,16 @@ function heldOf(packet: StoredPacket): number | null {
 /**
  * The time fields of a `records.search` row (delta T4): the packet's received time, `sentAfter`
  * and `held`, and the record's server time worked out from them. Without `held` the wait on the
- * phone is not known, so `at` leaves it out and is approximate.
+ * phone is not known, so `at` leaves it out and is approximate. A `players.history` row carries the
+ * same fields.
  *
  * @param packet - The stored packet.
  * @param record - One of its records.
  * @returns The fields.
+ * @example
+ * timeOf({ ...stored, receivedAt: 1_765_000_100_000, sentAfter: 100, held: 30 }, { ...record, t: 8 }); // { receivedAt: 1_765_000_100_000, sentAfter: 100, held: 30, at: 1_764_999_978_000, atExact: true }
  */
-function timeOf(
+export function timeOf(
   packet: StoredPacket,
   record: PacketRecord
 ): Pick<RecordRow, "receivedAt" | "sentAfter" | "held" | "at" | "atExact"> {

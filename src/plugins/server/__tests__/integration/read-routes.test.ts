@@ -319,6 +319,17 @@ const cases: Case[] = [
     }
   },
   {
+    method: "players.history",
+    route: `${game}/players/history`,
+    body: { player: P1 },
+    check: body => {
+      expect(keysOf(body as object)).toEqual(["more", "range", "rows"]);
+      expect(body).toMatchObject({ more: false, range: { from: "2026-12-03", to: "2026-12-05" } });
+      // P1's records of the history kinds in packets 1, 3, 11 and 12 of the fixture.
+      expect((body as { rows: unknown[] }).rows).toHaveLength(10);
+    }
+  },
+  {
     method: "audit.list",
     route: "/v1/read/audit",
     body: { range: { from: "2026-12-05", to: "2026-12-05" } },

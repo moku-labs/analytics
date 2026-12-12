@@ -1,8 +1,9 @@
 /**
  * @file The `players` group of the read API (spec 04, build stage 6): unique players of a range
- * behind the isolate's `uniqueRows` brake, and the three methods that reach one player by the exact
- * id, given in a `POST` body only. The audit row holds a hash of the id, never the id. The players
- * module is injected from `api-root.ts`.
+ * behind the isolate's `uniqueRows` brake, and three of the four methods that reach one player by
+ * the exact id (the fourth, `players.history`, is `./history`), given in a `POST` body only. The
+ * audit row holds a hash of the id, never the id. The players module is injected from
+ * `api-root.ts`.
  */
 import { dayOf } from "../calendar";
 import type {

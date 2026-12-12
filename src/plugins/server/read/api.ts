@@ -5,8 +5,10 @@
  */
 import type { Page, ServerContext } from "../types";
 import { guarded, ok, type ReadModules, refused } from "./guard";
+import { historyOf } from "./history";
 import {
   isHealthQuery,
+  isHistoryInput,
   isIssueInput,
   isIssueStatusInput,
   isIssuesQuery,
@@ -93,6 +95,9 @@ export function createReadApi(ctx: ServerContext, modules: ReadModules): ReadApi
       ),
       export: guarded(ctx, modules, "players.export", isPlayerInput, (input, scope) =>
         exportOf(modules.players, input, scope)
+      ),
+      history: guarded(ctx, modules, "players.history", isHistoryInput, (input, scope) =>
+        historyOf(modules.players, input, scope)
       ),
       delete: guarded(ctx, modules, "players.delete", isPlayerInput, (input, scope) =>
         deleteOf(modules.players, input, scope)

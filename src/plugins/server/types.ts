@@ -562,6 +562,50 @@ export type PlayerExport = {
 };
 
 /**
+ * A held packet of one player with the columns a history row needs.
+ *
+ * @example
+ * const held: HeldPacket = { id: 41_230, day: "2026-12-05", version: "1.0.3", platform: "android", os: "14", device: "SM-A266B", ramGb: 4, session: "s-91c2", packet: stored };
+ */
+export type HeldPacket = {
+  /** The packet's row id. */
+  id: number;
+  /** The server day. */
+  day: string;
+  /** The app version. */
+  version: string;
+  /** The platform. */
+  platform: Platform;
+  /** The OS version. */
+  os: string;
+  /** The phone model. */
+  device: string | null;
+  /** Device memory in GB. */
+  ramGb: number | null;
+  /** The session id. */
+  session: string;
+  /** The packet as stored, without its `player` block, with `receivedAt`. */
+  packet: StoredPacket;
+};
+
+/**
+ * One call of the players module for `players.history`: held packets, newest first.
+ *
+ * @example
+ * const trail: PlayerTrail = { range: { from: "2026-11-11", to: "2026-12-12" }, packets: [packet], more: true, cursor: "50001" };
+ */
+export type PlayerTrail = {
+  /** The first and the last held day, or `null`. */
+  range: Range | null;
+  /** The packets of this call, newest first. */
+  packets: HeldPacket[];
+  /** Whether another call follows. */
+  more: boolean;
+  /** The cursor of the next call, when `more`. */
+  cursor?: string;
+};
+
+/**
  * One call of `players.delete`.
  *
  * @example
@@ -1241,8 +1285,9 @@ export type RunsModule = {
 };
 
 /**
- * What the players module gives the read API: the unique players of a range and the three reads
- * of one player by the exact id, each over the game database of the call.
+ * What the players module gives the read API: the unique players of a range and the four reads
+ * of one player by the exact id (get, export, history, delete), each over the game database of the
+ * call.
  *
  * @example
  * const view = await players.get(scope.database, "Qm3x0c1bq7yJfT2aV9dKzA");
@@ -1262,6 +1307,16 @@ export type PlayersModule = {
     id: string,
     cursor?: string
   ): Promise<PlayerExport | "bad-cursor" | undefined>;
+  /**
+   * `players.history`: one call of the held packets of a player, newest first, at most
+   * `searchPagePackets` packets and `playerCallIds` ids; `undefined` as `get`, `"bad-cursor"` for a
+   * cursor that is not an id.
+   */
+  history(
+    database: D1Database,
+    id: string,
+    cursor?: string
+  ): Promise<PlayerTrail | "bad-cursor" | undefined>;
   /** `players.delete`: one batch a call over the same id ranges as `export`. */
   delete(
     database: D1Database,

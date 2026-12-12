@@ -6,7 +6,7 @@
  * `Api`. Plain types; no runtime code.
  */
 import type { WorkerEnv } from "@moku-labs/worker";
-import type { PacketRecord, SchemaData, Severity } from "../../../protocol";
+import type { PacketRecord, Platform, SchemaData, Severity } from "../../../protocol";
 import type {
   Actor,
   BudgetStep,
@@ -648,6 +648,64 @@ export type PlayerInput = PlayerIdInput & {
 };
 
 /**
+ * A kind of record `players.history` returns: the family of the record name, its text before the
+ * first `.`.
+ *
+ * @example
+ * const kind: HistoryKind = "purchase";
+ */
+export type HistoryKind = "session" | "purchase" | "economy" | "error";
+
+/**
+ * The input of `players.history`: one player by the exact id, in a `POST` body.
+ *
+ * @example
+ * const input: HistoryInput = { project: "mm7k2", player: "Qm3x0c1bq7yJfT2aV9dKzA", kinds: ["purchase", "error"] };
+ */
+export type HistoryInput = ProjectInput & {
+  /** The exact player id: 22 characters of `[A-Za-z0-9_-]`. */
+  player: string;
+  /** The cursor of the next call: `cursor` of the answer before, as given. */
+  cursor?: string;
+  /** Only these kinds, one to four distinct; all four when left out. */
+  kinds?: HistoryKind[];
+};
+
+/**
+ * One row of `players.history`: one stored record with the columns of its packet. The keys of a
+ * `records.search` row (`RecordRow`, the time of the record included) and the kind, the platform,
+ * the OS version and the device memory of the packet. No row holds a player id.
+ *
+ * @example
+ * const row: HistoryRow = { kind: "purchase", day: "2026-12-12", version: "1.0.3", platform: "android", os: "14", device: "SM-A266B", ramGb: 4, session: "s-91c2", packet: "p-7f3a", receivedAt: 1_797_076_830_000, sentAfter: 100, held: 30, at: 1_797_076_708_000, atExact: true, record: { name: "purchase.done", t: 8, sev: "info", by: "app", a: { product: "pack.small" } } };
+ */
+export type HistoryRow = RecordRow & {
+  /** The kind: the family of `record.name`. */
+  kind: HistoryKind;
+  /** The platform of the packet (`packets.platform`). */
+  platform: Platform;
+  /** The OS version of the packet (`packets.os`). */
+  os: string;
+  /** Device memory in GB of the packet (`packets.ram_gb`); `null` where unknown. */
+  ramGb: number | null;
+};
+
+/**
+ * One call of `players.history`.
+ *
+ * @example
+ * const page: HistoryPage = { rows: [], more: false, range: { from: "2026-11-11", to: "2026-12-12" } };
+ */
+export type HistoryPage = Page<HistoryRow> & {
+  /**
+   * The first and the last held day of the player; `null` when no day is held. The same on every
+   * call. Not `days`: that key of `players.get` and `players.export` is a list of days; not
+   * `held`: that key of a row is the seconds its packet waited on the phone.
+   */
+  range: { from: string; to: string } | null;
+};
+
+/**
  * The input of `projects.setControl`.
  *
  * @example
@@ -1166,6 +1224,33 @@ export type ReadPlayersApi = {
    */
   export(env: WorkerEnv, actor: Actor, input: PlayerInput): Promise<ReadResult<PlayerExport>>;
   /**
+   * One player's sessions, purchases, economy events and errors over the days still held, newest
+   * first: every stored `session.*`, `purchase.*`, `economy.*` and `error.*` record, `info` level
+   * included, each with the columns of its packet and the time of the record. At most 200 packets
+   * and 50 000 packet ids a call. Each call reads up to 50 000 packet rows (`playerCallIds`), also
+   * when it answers `rows: []` with `more: true`, so a console pages on demand: one call per "load
+   * more" with the cursor of the page before, never a loop to the end. Admin. The exact id is named
+   * `player` here, as in `records.search`, while `players.get`, `players.export` and
+   * `players.delete` name it `id`; a body with `id` is refused with `400`. The answer holds no
+   * player id. `range` is the first and the last day held for the player, `null` when none is.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project, the exact id, the cursor and the kinds.
+   * @returns One page, or `400` `bad-input`, `403` `forbidden`, `404` `not-found` (an unknown id, or
+   * one whose deletion runs), `503` `stale`.
+   * @example
+   * ```ts
+   * // Support opens a player's page: what she bought and which errors she met, latest first.
+   * const input: HistoryInput = { project: "mm7k2", player: "Qm3x0c1bq7yJfT2aV9dKzA", kinds: ["purchase", "error"] };
+   * const page = await app.analytics.read.players.history(env, admin, input);
+   * page; // { ok: true, value: { range: { from: "2026-11-11", to: "2026-12-12" }, rows: [{ kind: "purchase", day: "2026-12-12", session: "s-91c2", at: 1_797_076_800_000, atExact: true, record: { name: "purchase.done", a: { product: "pack.small" }, … }, … }], more: true, cursor: "50001" } }
+   * // She presses "load more": one more call, with the cursor of that page.
+   * const older = await app.analytics.read.players.history(env, admin, { ...input, cursor: "50001" });
+   * ```
+   */
+  history(env: WorkerEnv, actor: Actor, input: HistoryInput): Promise<ReadResult<HistoryPage>>;
+  /**
    * Deletes every row of one player, one batch a call; call again with the cursor while `more`.
    * Aggregated metrics stay. Admin.
    *
@@ -1257,8 +1342,8 @@ export type ReadApi = {
   records: ReadRecordsApi;
   /**
    * Unique players over a range for every role, and the support tools for one player by the exact
-   * id: the view (admin, dev), the export and the delete (admin). The console's players screen
-   * and its support tools call it.
+   * id: the view (admin, dev), the export, the history and the delete (admin). The console's
+   * players screen and its support tools call it.
    *
    * @example
    * ```ts

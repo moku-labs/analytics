@@ -3,14 +3,15 @@
  * body lives. v1 keeps it in the `body` column; nothing outside this module reads or deletes
  * `packets.body`, and ingest writes only what `storeColumn` gives. The growth path (a Durable
  * Object buffer writing to R2) replaces this module alone and is not built in v1. `search` and
- * `dropPlayer` come with the read API (stage 6).
+ * `dropPlayer` come with the read API (stage 6), `packetBodies` with `players.history`.
  */
 import type { Packet } from "../../protocol";
 import { rowsOf } from "./sql";
-import type { StoredPacket } from "./types";
+import type { HeldPacket, StoredPacket } from "./types";
 
 /**
- * Packets one `store.search` page reads at most.
+ * Packets one `store.search` page reads at most, and packets one `players.history` call returns
+ * and reads the body of at most.
  *
  * @example
  * const pages = Math.ceil(packetsInRange / searchPagePackets); // 200 packets a page
@@ -18,7 +19,26 @@ import type { StoredPacket } from "./types";
 export const searchPagePackets = 200;
 
 /**
- * Packet ids one `players.export` or `players.delete` call walks at most (spec 04).
+ * Packet ids one body statement of `players.history` names at most: half of `searchPagePackets`,
+ * so the bodies of a full page are two statements. The ids are bound as one JSON array, so a
+ * statement has two bound parameters whatever their number, under the 100 of D1.
+ *
+ * @example
+ * const statements = Math.ceil(ids.length / bodyStatementIds); // 2 for a full page of 200
+ */
+export const bodyStatementIds = searchPagePackets / 2;
+
+/**
+ * A packet row id as a cursor gives it: 1 to 16 digits, so `Number` of it is exact.
+ *
+ * @example
+ * if (cursor !== undefined && !rowIdPattern.test(cursor)) return "bad-cursor";
+ */
+export const rowIdPattern = /^\d{1,16}$/;
+
+/**
+ * Packet ids one `players.export`, `players.history` or `players.delete` call walks at most
+ * (spec 04).
  *
  * @example
  * const toId = Math.min(fromId + playerCallIds, lastId + 1); // 50 000 ids a call
@@ -170,27 +190,123 @@ export type IdRange = {
   to: number;
 };
 
+/** The `SELECT` list of a `HeldRow`: the columns of a history row, the body left out. */
+const heldColumns = "id, day, version, platform, os, device, ram_gb AS ramGb, session";
+
 /**
- * The statement that reads the packets of one player inside one id range, oldest first, with the
- * `player` block kept (the call named the id): the read of `players.export`.
+ * A row of the `newest` statement of `playerPackets`: a held packet without its body.
+ *
+ * @example
+ * const row: HeldRow = { id: 41_230, day: "2026-12-05", version: "1.0.3", platform: "android", os: "14", device: "SM-A266B", ramGb: 4, session: "s-91c2" };
+ */
+export type HeldRow = Omit<HeldPacket, "packet">;
+
+/** A row of a `packetBodies` statement: the row id, then a `StoredRow`. */
+type BodyRow = StoredRow & { id: number };
+
+/**
+ * The read of `packetBodies`: the bodies of the ids of one JSON array (`?1`) that are still of the
+ * player (`?2`), and none once a deletion asked by the game runs for the id (a `forget` row).
+ */
+const bodiesSql = `SELECT id, ${storedColumns} FROM packets WHERE id IN (SELECT value FROM json_each(?1)) AND player = ?2 AND NOT EXISTS (SELECT 1 FROM forget WHERE player = ?2)`;
+
+/**
+ * The statement that reads the packets of one player inside one id range. Without `newest`, oldest
+ * first with the body only: the read of `players.export` (map its rows with `packetsOf`). With
+ * `newest`, newest first with the columns of a history row and no body, at most `newest.limit`
+ * rows: the first read of `players.history` (take its rows with `newestRows`, then the bodies of
+ * those with `packetBodies`).
  *
  * @param database - The game database.
  * @param player - The exact player id.
  * @param range - The ids to walk.
- * @returns The statement; map its rows with `packetsOf`.
+ * @param newest - Read newest first, at most `limit` rows.
+ * @param newest.limit - The rows the statement returns at most.
+ * @returns The statement.
  * @example
  * const [rows] = await database.batch([playerPackets(database, id, { from: 1, to: 50_001 })]);
  */
 export function playerPackets(
   database: D1Database,
   player: string,
-  range: IdRange
+  range: IdRange,
+  newest?: { limit: number }
 ): D1PreparedStatement {
+  if (!newest) {
+    return database
+      .prepare(
+        `SELECT ${storedColumns} FROM packets WHERE id >= ? AND id < ? AND player = ? ORDER BY id`
+      )
+      .bind(range.from, range.to, player);
+  }
   return database
     .prepare(
-      `SELECT ${storedColumns} FROM packets WHERE id >= ? AND id < ? AND player = ? ORDER BY id`
+      `SELECT ${heldColumns} FROM packets WHERE id >= ? AND id < ? AND player = ? ORDER BY id DESC LIMIT ?`
     )
-    .bind(range.from, range.to, player);
+    .bind(range.from, range.to, player, newest.limit);
+}
+
+/**
+ * The rows of the results of the `newest` statements of `playerPackets`, in the order of the
+ * results, the first `limit` over all of them.
+ *
+ * @param results - The statements' results, in order.
+ * @param limit - The rows to keep at most.
+ * @returns The rows.
+ * @example
+ * const rows = newestRows(await database.batch(statements), searchPagePackets); // newest first, 200 at most
+ */
+export function newestRows(results: readonly (D1Result | undefined)[], limit: number): HeldRow[] {
+  return results.flatMap(result => rowsOf<HeldRow>(result)).slice(0, limit);
+}
+
+/**
+ * The statements that read the bodies of exactly the given packet ids of one player, at most
+ * `bodyStatementIds` ids a statement. A row whose packet is no longer the player's, and every row
+ * once a `forget` row exists for the id, is not returned.
+ *
+ * @param database - The game database.
+ * @param player - The exact player id.
+ * @param ids - The packet row ids.
+ * @returns The statements, none for no id; map their results with `heldPackets`.
+ * @example
+ * const bodies = await database.batch(packetBodies(database, id, rows.map(row => row.id)));
+ */
+export function packetBodies(
+  database: D1Database,
+  player: string,
+  ids: readonly number[]
+): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  for (let start = 0; start < ids.length; start += bodyStatementIds) {
+    const chunk = ids.slice(start, start + bodyStatementIds);
+    statements.push(database.prepare(bodiesSql).bind(JSON.stringify(chunk), player));
+  }
+  return statements;
+}
+
+/**
+ * The held packets of `rows`, in their order, each with its body from the results of
+ * `packetBodies` and without its `player` block. A row with no body in the results (gone since
+ * the first read, or held back by a `forget` row) is left out.
+ *
+ * @param rows - The rows of `newestRows`.
+ * @param results - The results of the `packetBodies` statements.
+ * @returns The packets.
+ * @example
+ * const packets = heldPackets(rows, await database.batch(packetBodies(database, id, ids))); // newest first
+ */
+export function heldPackets(
+  rows: readonly HeldRow[],
+  results: readonly (D1Result | undefined)[]
+): HeldPacket[] {
+  const bodies = new Map(
+    results.flatMap(result => rowsOf<BodyRow>(result)).map(row => [row.id, row])
+  );
+  return rows.flatMap(row => {
+    const stored = bodies.get(row.id);
+    return stored ? [{ ...row, packet: storedOf(stored) }] : [];
+  });
 }
 
 /**

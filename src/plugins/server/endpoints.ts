@@ -159,6 +159,7 @@ export function readEndpoints(
     factory(`${game}/players/unique`).post(handle(api => api.read.players.unique)),
     factory(`${game}/players/get`).post(handle(api => api.read.players.get)),
     factory(`${game}/players/export`).post(handle(api => api.read.players.export)),
+    factory(`${game}/players/history`).post(handle(api => api.read.players.history)),
     factory(`${game}/players/delete`).post(handle(api => api.read.players.delete)),
     factory("/v1/read/audit").post(handle(api => api.audit.list))
   ];
