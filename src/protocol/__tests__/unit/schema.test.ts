@@ -294,3 +294,13 @@ describe("defineSchema: context.exclude", () => {
     expect(schemaFrom(schemaData(defined)).context).toEqual({ exclude: [["logs"]] });
   });
 });
+
+describe("fieldsOf: the split of the losses", () => {
+  // Catches a field that leaves the phone and is missing from the privacy list.
+  it("fieldsOf lists the split of the losses", () => {
+    const row = fieldsOf(schema).find(
+      ({ where, field }) => where === "packet" && field === "droppedBy"
+    );
+    expect(row).toBeDefined();
+  });
+});
