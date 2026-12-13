@@ -52,9 +52,10 @@ describe("ingest at midnight", { timeout: 30_000 }, () => {
       playerA
     );
     expect(days).toEqual([{ day: "2026-12-05" }, { day: "2026-12-06" }]);
-    // The rows of stage 2: a new player's first packet of a day 5 (the days row too), a known
-    // player's first packet of the day 3; the player's own facts keep the handler's day.
-    expect([firstOfNextDay, late]).toEqual([5, 3]);
+    // The rows of stage 2: a new player's first packet of a day 6 (the days row and the calendar
+    // row too), a known player's first packet of the day 3 (its calendar day, 12-05, already has
+    // its row); the player's own facts keep the handler's day.
+    expect([firstOfNextDay, late]).toEqual([6, 3]);
     const player = await rows(test.game, "SELECT first_day FROM players WHERE player = ?", playerA);
     expect(player).toEqual([{ first_day: "2026-12-05" }]);
   });

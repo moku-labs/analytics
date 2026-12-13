@@ -348,6 +348,25 @@ export function counted(spent: Spent, env: WorkerEnv): WorkerEnv {
 export const playerDaysKept = 32;
 
 /**
+ * Days a cell of a player's calendar may lie before the handler's day (P1, equal to
+ * `limits.queueDays`): a record that happened further back, or after the handler's day, counts on
+ * the handler's day, so a phone can mark at most these past days of its own player.
+ *
+ * @example
+ * calendarOf(packet, Date.parse("2026-12-13T09:00:00Z"), "2026-12-13"); // a record of 12-06 keeps 12-06, one of 12-05 counts on 12-13
+ */
+export const calendarBackDays = 7;
+
+/**
+ * Distinct calendar days one accepted packet may write (P2): the newest of its days; the flags of
+ * an older day count on the oldest day kept.
+ *
+ * @example
+ * calendarOf(packetOverFourDays, receivedAt, "2026-12-13").length; // 2
+ */
+export const calendarPacketDays = 2;
+
+/**
  * The share of the day's packet budget that the nightly delete of `players` rows may take (N27).
  *
  * @example

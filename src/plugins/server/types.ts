@@ -480,7 +480,8 @@ export type UniqueAnswer = {
 };
 
 /**
- * One held day of a player.
+ * One day of a player: in `days` a held day, the day the server stored a packet of the player on;
+ * in `calendar` a played day, the day a record of the player happened on (server time).
  *
  * @example
  * const day: PlayerDay = { day: "2026-12-05", version: "1.0.3", crashed: false, paid: true };
@@ -493,6 +494,22 @@ export type PlayerDay = {
   /** A crash that day. */
   crashed: boolean;
   /** A purchase that day. */
+  paid: boolean;
+};
+
+/**
+ * One day of the calendar of one accepted packet: a day a record of it happened on, by server time
+ * (`calendarOf`), with the flags of the records that fell on it.
+ *
+ * @example
+ * const day: CalendarDay = { day: "2026-12-12", crashed: true, paid: false };
+ */
+export type CalendarDay = {
+  /** UTC day. */
+  day: string;
+  /** A `session.end` whose status is a crash fell on it. */
+  crashed: boolean;
+  /** A `purchase.done` fell on it. */
   paid: boolean;
 };
 
@@ -522,11 +539,17 @@ export type PlayerRow = {
  * One player as `players.get` returns it.
  *
  * @example
- * const view: PlayerView = { ...player, days: [{ day: "2026-12-05", version: "1.0.3", crashed: false, paid: true }] };
+ * const view: PlayerView = { ...player, days: [{ day: "2026-12-13", version: "1.0.3", crashed: false, paid: false }], calendar: [{ day: "2026-12-12", version: "1.0.3", crashed: true, paid: false }, { day: "2026-12-13", version: "1.0.3", crashed: false, paid: false }] };
  */
 export type PlayerView = PlayerRow & {
-  /** The held days. */
+  /** The held days: the days the server stored a packet of the player on. */
   days: PlayerDay[];
+  /**
+   * The played days, one cell a day by the server time of the records, sorted by day: the
+   * `player_calendar` rows, and the held days up to the first retention run of a server that
+   * writes the calendar (all of them before it), flags OR-ed.
+   */
+  calendar: PlayerDay[];
 };
 
 /**
@@ -547,13 +570,15 @@ export type IssuePair = {
  * on the last call only, `[]` before it (delta spec F).
  *
  * @example
- * const part: PlayerExport = { player, days: [], packets: [], issues: [], more: false };
+ * const part: PlayerExport = { player, days: [], calendar: [{ day: "2026-12-12", version: "1.0.3", crashed: true, paid: false }], packets: [], issues: [], more: false };
  */
 export type PlayerExport = {
   /** The player row. */
   player: PlayerRow;
   /** The held days. */
   days: PlayerDay[];
+  /** The played days, as `PlayerView.calendar`, on every call. */
+  calendar: PlayerDay[];
   /** The held packets of this call. */
   packets: StoredPacket[];
   /** The player's issue pairs, on the last call; `[]` before it. */
@@ -1315,7 +1340,7 @@ export type RunsModule = {
  * call.
  *
  * @example
- * const view = await players.get(scope.database, "Qm3x0c1bq7yJfT2aV9dKzA");
+ * const view = await players.get(scope.database, "Qm3x0c1bq7yJfT2aV9dKzA", "2026-12-13");
  */
 export type PlayersModule = {
   /** Whether a range of days is longer than a `players.unique` range may be, both days counted. */
@@ -1324,25 +1349,32 @@ export type PlayersModule = {
   uniqueRows(database: D1Database, query: UniqueQuery): Promise<number>;
   /** `players.unique` from `player_days` at query time. */
   unique(database: D1Database, query: UniqueQuery): Promise<UniqueAnswer>;
-  /** `players.get`: the row and the held days, or `undefined`. */
-  get(database: D1Database, id: string): Promise<PlayerView | undefined>;
-  /** `players.export`: one call of what is held of a player. */
+  /**
+   * `players.get`: the row, the held days and the calendar of the played days, or `undefined`.
+   * `today` (server UTC day) picks the 33 days the calendar is read on.
+   */
+  get(database: D1Database, id: string, today: string): Promise<PlayerView | undefined>;
+  /** `players.export`: one call of what is held of a player, the calendar on every call. */
   export(
     database: D1Database,
     id: string,
+    today: string,
     cursor?: string
   ): Promise<PlayerExport | "bad-cursor" | undefined>;
   /**
    * `players.history`: one call of the held packets of a player, newest first, at most
    * `searchPagePackets` packets and `playerCallIds` ids; `undefined` as `get`, `"bad-cursor"` for a
-   * cursor that is not an id.
+   * cursor that is not an id. It reads no calendar.
    */
   history(
     database: D1Database,
     id: string,
     cursor?: string
   ): Promise<PlayerTrail | "bad-cursor" | undefined>;
-  /** `players.delete`: one batch a call over the same id ranges as `export`. */
+  /**
+   * `players.delete`: one batch a call over the same id ranges as `export`; the last call also
+   * deletes the id's `player_calendar` rows.
+   */
   delete(
     database: D1Database,
     id: string,
@@ -1356,7 +1388,7 @@ export type PlayersModule = {
  * What the player statements of one accepted packet need.
  *
  * @example
- * const facts: PlayerFacts = { packet: "p-7f3a", player: "Qm3x0c1bq7yJfT2aV9dKzA", receivedAt: 1796472000000, day: "2026-12-05", week: "2026-W49", month: "2026-12", version: "1.0.3", platform: "android", country: "UA", sample: 1, crashed: false, paid: true };
+ * const facts: PlayerFacts = { packet: "p-7f3a", player: "Qm3x0c1bq7yJfT2aV9dKzA", receivedAt: 1796472000000, day: "2026-12-05", week: "2026-W49", month: "2026-12", version: "1.0.3", platform: "android", country: "UA", sample: 1, crashed: false, paid: true, calendar: [{ day: "2026-12-05", crashed: false, paid: true }] };
  */
 export type PlayerFacts = {
   /** The packet id, for the gate. */
@@ -1383,6 +1415,11 @@ export type PlayerFacts = {
   crashed: boolean;
   /** `flags.paid` of the check. */
   paid: boolean;
+  /**
+   * The played days of the packet by the server time of its records (`calendarOf`): 1 or 2
+   * entries, oldest first. Keyed by these days, not by the stored day.
+   */
+  calendar: CalendarDay[];
 };
 
 /**

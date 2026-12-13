@@ -49,42 +49,43 @@ export async function uniqueOf(
 }
 
 /**
- * `players.get`: the player row and the held days; `404` for an id with no `players` row, or with
- * a `forget` row (a deletion the player asked for still runs, delta spec A5).
+ * `players.get`: the player row, the held days and the calendar of the played days (read on the
+ * 33 days around today's server day); `404` for an id with no `players` row, or with a `forget`
+ * row (a deletion the player asked for still runs, delta spec A5).
  *
  * @param players - The players module.
  * @param input - The project and the exact id.
  * @param scope - The game database.
  * @returns The player.
  * @example
- * await playerOf(players, { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" }, scope); // { ok: true, value: { firstDay: "2026-11-02", … } }
+ * await playerOf(players, { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" }, scope); // { ok: true, value: { firstDay: "2026-11-02", …, calendar: [ … ] } }
  */
 export async function playerOf(
   players: PlayersModule,
   input: PlayerIdInput,
   scope: ReadScope
 ): Promise<ReadResult<PlayerView>> {
-  const player = await players.get(scope.database, input.id);
+  const player = await players.get(scope.database, input.id, dayOf(Date.now()));
   return player ? ok(player) : refused(404, "not-found");
 }
 
 /**
- * `players.export`: one call of what is held; `404` for an unknown id or one with a `forget` row,
- * `400` for a bad cursor.
+ * `players.export`: one call of what is held, the calendar on every call; `404` for an unknown id
+ * or one with a `forget` row, `400` for a bad cursor.
  *
  * @param players - The players module.
  * @param input - The project, the exact id and the cursor.
  * @param scope - The game database.
  * @returns The part.
  * @example
- * await exportOf(players, { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" }, scope); // { ok: true, value: { player, days, packets, issues: [], more: true, cursor: "50005" } }
+ * await exportOf(players, { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" }, scope); // { ok: true, value: { player, days, calendar, packets, issues: [], more: true, cursor: "50005" } }
  */
 export async function exportOf(
   players: PlayersModule,
   input: PlayerInput,
   scope: ReadScope
 ): Promise<ReadResult<PlayerExport>> {
-  const part = await players.export(scope.database, input.id, input.cursor);
+  const part = await players.export(scope.database, input.id, dayOf(Date.now()), input.cursor);
   if (part === "bad-cursor") return refused(400, "bad-input");
   return part ? ok(part) : refused(404, "not-found");
 }

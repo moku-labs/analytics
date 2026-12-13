@@ -40,13 +40,22 @@ export type Trail = {
    * note written in the foreground and in a note of an install before contract 0.12.0.
    */
   state?: string;
+  /**
+   * The device wall clock in milliseconds (`seams.now()`) at the write of the note, so the next
+   * start can say how long ago the session was last alive (`ago` of the late `session.end`).
+   * Absent in a note of an install before this field.
+   *
+   * @example
+   * const trail: Trail = { id: "s-91c2", background: false, error: false, kept: true, at: 1_765_620_000_000 };
+   */
+  at?: number;
 };
 
 /**
  * Reads the trail a previous start left, or `undefined` when there is none or it is unreadable.
  * `seconds` is read when it is a finite number `>= 0`, `screen` when it is a non-empty string,
- * `state` when it is a state text (`isStateText`): a damaged note or one written by hand is not
- * trusted.
+ * `state` when it is a state text (`isStateText`), `at` when it is a finite number `>= 0`: a
+ * damaged note or one written by hand is not trusted.
  *
  * @param scope - The module scope.
  * @returns The trail, or `undefined`.
@@ -71,6 +80,10 @@ export function readTrail(scope: Scope): Trail | undefined {
 
   // The state of the last background, of a note of contract 0.12.0 or later.
   if (isStateText(stored.state)) trail.state = stored.state;
+
+  // The time of the write: a finite number `>= 0`, as the time of a queued packet is.
+  const { at } = stored;
+  if (typeof at === "number" && Number.isFinite(at) && at >= 0) trail.at = at;
   return trail;
 }
 

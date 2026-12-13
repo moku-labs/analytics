@@ -15,6 +15,7 @@ import {
 } from "../../../protocol";
 import { entryKeyOf, errorKeyOf } from "../../../protocol/facts";
 import { isRecord, ownValue } from "../../../protocol/read";
+import { recordAt } from "../player-calendar";
 import { rowsOf, whereOf } from "../sql";
 import {
   type Found,
@@ -265,9 +266,10 @@ export function buildOf(packet: StoredPacket): Pick<RecordRow, "build" | "commit
 
 /**
  * The time fields of a `records.search` row (delta T4): the packet's received time, `sentAfter`
- * and `held`, and the record's server time worked out from them. Without `held` the wait on the
- * phone is not known, so `at` leaves it out and is approximate. A `players.history` row carries the
- * same fields.
+ * and `held`, and the record's server time worked out from them by `recordAt` (the formula the
+ * player's calendar is written with), so a late `session.end` is placed `ago` seconds before. Without
+ * `held` the wait on the phone is not known, so `at` leaves it out and is approximate. A
+ * `players.history` row carries the same fields.
  *
  * @param packet - The stored packet.
  * @param record - One of its records.
@@ -280,13 +282,11 @@ export function timeOf(
   record: PacketRecord
 ): Pick<RecordRow, "receivedAt" | "sentAfter" | "held" | "at" | "atExact"> {
   const held = heldOf(packet);
-  const waited = Math.round((held ?? 0) * 1000);
-  const before = Math.round((packet.sentAfter - record.t) * 1000);
   return {
     receivedAt: packet.receivedAt,
     sentAfter: packet.sentAfter,
     held,
-    at: packet.receivedAt - waited - before,
+    at: recordAt({ sentAfter: packet.sentAfter, held: held ?? 0 }, record, packet.receivedAt),
     atExact: held !== none
   };
 }

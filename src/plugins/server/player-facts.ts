@@ -5,6 +5,7 @@
  * the ingest module, owned by the players' tables.
  */
 import { issuePlayersCap } from "./bounds";
+import { calendarStatements } from "./player-calendar";
 import type { PlayerFacts } from "./types";
 
 /**
@@ -99,15 +100,17 @@ export function pairStatements(
 
 /**
  * The player statements of one accepted packet, in batch order: insert the player, move its last
- * month, insert its day, then set `crashed` and `paid` when the flags say so. The player's own
- * facts (`first_day`, `first_week`, `last_month`) keep the handler's day; the `player_days` row and
- * its flags take the stored day (`storedDay`), the row of the packet's own batch.
+ * month, insert its day, then set `crashed` and `paid` when the flags say so, then the calendar
+ * statements of its played days (`calendarStatements`). The player's own facts (`first_day`,
+ * `first_week`, `last_month`) keep the handler's day; the `player_days` row and its flags take the
+ * stored day (`storedDay`), the row of the packet's own batch; the calendar rows take the played
+ * days of `facts.calendar`.
  *
  * @param database - The game database of the request.
  * @param facts - The packet's player facts.
  * @returns The statements.
  * @example
- * playerStatements(database, facts).length; // 3 without flags, 5 with a crash and a purchase
+ * playerStatements(database, facts).length; // 4 for one day without flags, 7 for one day with a crash and a purchase
  */
 export function playerStatements(database: D1Database, facts: PlayerFacts): D1PreparedStatement[] {
   const { player, day, week, month, version, platform, country, sample } = facts;
@@ -128,5 +131,6 @@ export function playerStatements(database: D1Database, facts: PlayerFacts): D1Pr
   ];
   if (facts.crashed) statements.push(flagStatement(database, facts, "crashed"));
   if (facts.paid) statements.push(flagStatement(database, facts, "paid"));
+  statements.push(...calendarStatements(database, facts));
   return statements;
 }
