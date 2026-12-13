@@ -177,7 +177,7 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
 
     // A new error past the cap of distinct errors is dropped.
     if (state.errors.errors.size >= limits.errors) {
-      drop(state, 1);
+      drop(state, "errors.limit", 1);
       return undefined;
     }
     state.errors.errors.set(key, 1);

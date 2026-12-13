@@ -3,11 +3,13 @@
  * contexts of the errors reduced to `flow` and `perf`, oldest error first; ordinary records, oldest
  * first; the contexts removed, oldest first; stacks down to 500 characters. Session records and the
  * errors themselves are never cut, and a packet is never dropped because of a context. Ordinary
- * records and stacks cut are counted; a context reduced or removed counts nothing, its `cut` says
- * so. The body of a queued packet is read here too: its id, and the text of a send with `held`.
+ * records cut are counted under `records.fit` and stacks cut under `fields.removed`, in the
+ * `droppedBy` of the packet that was cut; a context reduced or removed counts nothing, its `cut`
+ * says so. The body of a queued packet is read here too: its id, and the text of a send with `held`.
  */
-import type { Packet, PacketRecord } from "../../../protocol";
+import type { LossCounts, Packet, PacketRecord } from "../../../protocol";
 import { utf8Length } from "../../../protocol/context";
+import { lossReasons } from "../../../protocol/losses";
 import { secondMs } from "../calendar";
 import { isLasting } from "../lasting";
 import { isObject } from "../store";
@@ -16,8 +18,14 @@ import type { QueuedPacket } from "../types";
 /** A stack cut keeps this many characters. */
 const shortStack = 500;
 
-/** A fitted packet: its body text and the entries the cuts removed. */
-export type Fitted = { body: string; cuts: number };
+/**
+ * A fitted packet: its body text and what the counted cuts removed, the ordinary records cut
+ * (`records.fit`) and the stacks shortened (`fields.removed`).
+ *
+ * @example
+ * const fitted: Fitted = { body: '{"packet":"p-1",…,"dropped":151,"droppedBy":{…}}', cuts: { records: 150, stacks: 1 } };
+ */
+export type Fitted = { body: string; cuts: { records: number; stacks: number } };
 
 /**
  * Whether a record is an error: its name starts with `error.`.
@@ -113,20 +121,49 @@ function dropOrdinary(packet: Packet, limit: number): number {
 }
 
 /**
- * Fits a packet into `limit` bytes. `packet.dropped` is set to `base` plus the cuts before each
- * measure, so the body is exact. The packet and its records are changed in place.
+ * The split of a packet: `base` with the records cut added to `records.fit` and the stacks cut to
+ * `fields.removed`, keys in the order of `lossReasons`, none at 0.
+ *
+ * @param base - The losses to report before any cut.
+ * @param cuts - The counted cuts so far.
+ * @returns The counts by reason.
+ */
+function splitOf(base: LossCounts, cuts: Fitted["cuts"]): LossCounts {
+  const added: LossCounts = { "records.fit": cuts.records, "fields.removed": cuts.stacks };
+  const split: LossCounts = {};
+  for (const reason of lossReasons) {
+    const count = (base[reason] ?? 0) + (added[reason] ?? 0);
+    if (count > 0) split[reason] = count;
+  }
+  return split;
+}
+
+/**
+ * Fits a packet into `limit` bytes. Before each measure `packet.droppedBy` is set to `base` plus
+ * the counted cuts (the member is deleted when it has no key) and `packet.dropped` to its sum, so
+ * the body is exact, holds the field inside the limit, and its split always adds up to `dropped`.
+ * The packet and its records are changed in place.
  *
  * @param packet - The packet, with records the caller owns.
  * @param limit - `packetBytes`.
- * @param base - The losses to report before any cut.
+ * @param base - The losses to report before any cut, by reason: `unreportedOf(state)`.
  * @returns The body and the cuts, or `undefined` when even the last cut does not fit.
+ * @example
+ * const fitted = fitPacket(packet, 47_976, { "records.unknown": 2 });
+ * // a packet that fits as it is: cuts { records: 0, stacks: 0 }, and the body ends
+ * // "dropped":2,"droppedBy":{"records.unknown":2}}
  */
-export function fitPacket(packet: Packet, limit: number, base: number): Fitted | undefined {
-  let cuts = 0;
+export function fitPacket(packet: Packet, limit: number, base: LossCounts): Fitted | undefined {
+  const cuts = { records: 0, stacks: 0 };
   const measure = (): Fitted | undefined => {
-    packet.dropped = base + cuts;
+    const split = splitOf(base, cuts);
+    const counts = Object.values(split);
+    // No key at all when nothing was lost: the body is byte for byte a packet of before the split.
+    if (counts.length === 0) Reflect.deleteProperty(packet, "droppedBy");
+    else packet.droppedBy = split;
+    packet.dropped = counts.reduce((total, count) => total + count, 0);
     const body = JSON.stringify(packet);
-    return utf8Length(body) <= limit ? { body, cuts } : undefined;
+    return utf8Length(body) <= limit ? { body, cuts: { ...cuts } } : undefined;
   };
   const errors = packet.records.filter(record => isError(record));
 
@@ -143,7 +180,7 @@ export function fitPacket(packet: Packet, limit: number, base: number): Fitted |
 
   // Cut 2: ordinary records, oldest first, until the packet fits or none is left.
   while (fitted === undefined && packet.records.some(record => !isLasting(record))) {
-    cuts += dropOrdinary(packet, limit);
+    cuts.records += dropOrdinary(packet, limit);
     fitted = measure();
   }
   if (fitted !== undefined) return fitted;
@@ -156,7 +193,7 @@ export function fitPacket(packet: Packet, limit: number, base: number): Fitted |
   }
 
   // Cut 4: the stacks, down to the short stack; the last one, so the packet may still not fit.
-  for (const record of errors) cuts += cutStack(record, shortStack);
+  for (const record of errors) cuts.stacks += cutStack(record, shortStack);
   return measure();
 }
 

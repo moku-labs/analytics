@@ -171,6 +171,7 @@ describe("read", { timeout: 30_000 }, () => {
         { reason: "wrong-type", count: 1 }
       ],
       dropped: { packets: 1, records: 7 },
+      droppedBy: [],
       schemas: [{ schema: "1-0-0", packets: 13 }],
       receipts: { valid: 2, duplicate: 0, invalid: 0, unverified: 1 },
       clock: { server: 12, counter: 0, device: 1 },

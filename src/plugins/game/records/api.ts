@@ -149,7 +149,7 @@ function makeRoom(state: State, size: number): boolean {
   const index = state.records.buffer.findIndex(record => !isLasting(record));
   if (index === -1) return false;
   state.records.buffer.splice(index, 1);
-  drop(state, 1);
+  drop(state, "records.buffer", 1);
   return true;
 }
 
@@ -186,22 +186,30 @@ export function createRecordsApi(scope: Scope): RecordsApi {
     const session = state.sessions.session;
     if (session !== undefined && !session.kept && state.core.on) return;
 
-    // Drop what the schema or `control` does not allow.
+    // Drop what would not be taken whatever its name: the collector off or no session.
+    if (!state.core.on || session === undefined) {
+      drop(state, "records.off", 1);
+      return;
+    }
+
+    // Drop a name the schema does not know, then one `control` does not let through.
     const kinds = Object.hasOwn(config.schema.fields, name)
       ? config.schema.fields[name]
       : undefined;
-    const isRefused =
-      !state.core.on || session === undefined || kinds === undefined || !allowed(state, name);
-    if (isRefused) {
-      drop(state, 1);
+    if (kinds === undefined) {
+      drop(state, "records.unknown", 1);
+      return;
+    }
+    if (!allowed(state, name)) {
+      drop(state, "records.off", 1);
       return;
     }
 
     // Keep only the fields of the right type, and make room in a full buffer.
     const { a, removed } = cleanFields(kinds, fields, lists);
-    drop(state, removed);
+    drop(state, "fields.removed", removed);
     if (!makeRoom(state, transport.records)) {
-      drop(state, 1);
+      drop(state, "records.buffer", 1);
       return;
     }
 
@@ -212,8 +220,9 @@ export function createRecordsApi(scope: Scope): RecordsApi {
 
   const track: RecordsApi["track"] = input => {
     const name = trackedName(names, String(input.name));
+    // A name that resolves to nothing counts here, before `add`, in any state of the collector.
     if (name === undefined) {
-      drop(state, 1);
+      drop(state, "records.unknown", 1);
       return;
     }
     add(name, "info", "game", { ...input.fields });

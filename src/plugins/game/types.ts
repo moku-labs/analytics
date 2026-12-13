@@ -8,6 +8,7 @@ import type { Flow, Lifecycle, Model } from "@moku-labs/game";
 import type {
   Control,
   FieldKind,
+  LossCounts,
   PacketFrom,
   PacketRecord,
   Platform,
@@ -363,11 +364,14 @@ export type ClockState = {
 
 /**
  * The slice of the plugin root (`lifecycle.ts`, `fuse.ts`, `store.ts`): the switches, the screen,
- * the disposers and the loss count. A module folder changes `on`, `consent` and `dropped` only
- * through `setOn`, `setConsent` and `drop` of `state.ts`.
+ * the disposers and the loss counts, in total and by reason. A module folder changes `on`,
+ * `consent`, `dropped` and `lost` only through `setOn`, `setConsent` and `drop` of `state.ts`.
  *
  * @example
- * const core: CoreSlice = { on: false, started: false, consent: false, screen: "", disposers: [], dropped: 0 };
+ * const core: CoreSlice = {
+ *   on: true, started: true, consent: true, screen: "board", disposers: [],
+ *   dropped: 3, lost: { "records.buffer": 2, "fields.removed": 1 }
+ * };
  */
 export type CoreSlice = {
   /** `false`: no project, fuse blown, consent off, or `control.collect` false. */
@@ -380,8 +384,16 @@ export type CoreSlice = {
   screen: string;
   /** Everything `onStart` registered, for `onStop`. */
   disposers: (() => void)[];
-  /** Records and packets lost this session. */
+  /**
+   * Every loss counted since this start, all reasons together: what `status().dropped` returns.
+   * Counts carried from an earlier start are not in it.
+   */
   dropped: number;
+  /**
+   * The same losses by reason, never `other`: a reason with no loss has no key, and the values
+   * always add up to `dropped`.
+   */
+  lost: LossCounts;
 };
 
 /**
@@ -541,8 +553,9 @@ export type PerfSlice = {
 };
 
 /**
- * The slice of `transport/`: the server's word, the queue, the network, the one request on its way
- * and the part of `dropped` already reported.
+ * The slice of `transport/`: the server's word, the queue, the network, the one request on its way,
+ * the part of the losses already reported, the losses an earlier start left unreported and the text
+ * the key `losses` holds.
  *
  * @example
  * const transport: TransportSlice = {
@@ -550,7 +563,10 @@ export type PerfSlice = {
  *   queue: [],
  *   network: { open: false, held: false, quietUntil: 0, pause: { length: 0, left: 0 }, last: { day: "", sent: 0 } },
  *   sending: false,
- *   reported: 0,
+ *   reported: 2,
+ *   reportedBy: { "records.unknown": 2 },
+ *   carried: { "records.buffer": 4 },
+ *   savedLosses: "",
  *   from: undefined
  * };
  */
@@ -565,8 +581,17 @@ export type TransportSlice = {
   network: NetworkState;
   /** One request at a time, a packet or the forget request. */
   sending: boolean;
-  /** The part of `dropped` already reported in a packet. */
+  /** The part of `core.dropped` already reported in a packet. */
   reported: number;
+  /** The part of `core.lost` already reported in a packet, by reason; it adds up to `reported`. */
+  reportedBy: LossCounts;
+  /**
+   * What an earlier start counted and did not report, read from the key `losses` at the load: part
+   * of the next packet, not of `core.dropped`.
+   */
+  carried: LossCounts;
+  /** The JSON text of the unreported counts as the key `losses` holds them; `""` while it has none. */
+  savedLosses: string;
 };
 
 /**

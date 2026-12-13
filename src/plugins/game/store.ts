@@ -1,12 +1,27 @@
 /**
  * @file game plugin — the plugin's keys on the phone (`player`, `last`, `trail`, `queue`,
- * `control`, `forget`, `gpu`), read and written through `seams.storage`. A storage that throws or answers garbage
- * only loses what it held: a read gives `undefined`, a failed write is counted in `dropped`.
+ * `control`, `forget`, `gpu`, and `losses`, the loss counts no packet has reported yet), read and
+ * written through `seams.storage`. A storage that throws or answers garbage only loses what it
+ * held: a read gives `undefined`, a failed write is counted under `failures.storage`.
  */
+import { drop } from "./state";
 import type { Scope } from "./types";
 
-/** The keys the plugin keeps, all under the prefix `moku.analytics.`. */
-export type StoreKey = "player" | "last" | "trail" | "queue" | "control" | "forget" | "gpu";
+/**
+ * The keys the plugin keeps, all under the prefix `moku.analytics.`.
+ *
+ * @example
+ * const key: StoreKey = "losses"; // moku.analytics.losses: { "records.buffer": 3 }
+ */
+export type StoreKey =
+  | "player"
+  | "last"
+  | "trail"
+  | "queue"
+  | "control"
+  | "forget"
+  | "gpu"
+  | "losses";
 
 /**
  * Reads one key as JSON. Storage that throws, a missing key and text that is not JSON all give
@@ -27,7 +42,7 @@ export function readKey(scope: Scope, key: StoreKey): unknown {
 
 /**
  * Writes one key as JSON, synchronously. A full or throwing storage only loses the value; it is
- * counted in `dropped`.
+ * counted once under `failures.storage`, which touches no storage itself.
  *
  * @param scope - The module scope.
  * @param key - The key.
@@ -39,22 +54,27 @@ export function writeKey(scope: Scope, key: StoreKey, value: unknown): boolean {
     scope.seams.storage.set(key, JSON.stringify(value));
     return true;
   } catch {
-    scope.state.core.dropped += 1;
+    drop(scope.state, "failures.storage", 1);
     return false;
   }
 }
 
 /**
- * Removes one key; a throwing storage is ignored.
+ * Removes one key; a throwing storage is swallowed and counts nothing.
  *
  * @param scope - The module scope.
  * @param key - The key.
+ * @returns Whether the storage took the removal: `false` when it threw and the key may stay.
+ * @example
+ * if (!removeKey(scope, "losses")) writeKey(scope, "losses", {}); // an empty value reads as none
  */
-export function removeKey(scope: Scope, key: StoreKey): void {
+export function removeKey(scope: Scope, key: StoreKey): boolean {
   try {
     scope.seams.storage.remove(key);
+    return true;
   } catch {
     // The key stays; the next start reads it and checks it.
+    return false;
   }
 }
 

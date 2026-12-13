@@ -14,7 +14,8 @@ import type { ClockSource, GameHooks, TrackInput } from "./types";
  */
 export type GuardApi = {
   /**
-   * Wraps `fn` in `try`/`catch`: a caught error adds one to `failures` and `dropped`, is logged
+   * Wraps `fn` in `try`/`catch`: a caught error adds one to `failures` and one loss under
+   * `failures.guard`, is logged
    * once per `name` with `ctx.log.warn` (type and message only), and at 3 switches the collector
    * off and runs the disposers. A promise `fn` returns gets the same `catch`. After the fuse the
    * wrapped function returns `undefined` at once.
@@ -34,10 +35,13 @@ export type GuardApi = {
  */
 export type RecordsApi = {
   /**
-   * Adds one record to the buffer, or drops it and counts it in `dropped`: the collector is off,
-   * the name is not in `schema.names`, its family is in `control.off`, `control.only` is set and
-   * does not match. A full buffer drops its oldest record that is neither an error nor a session
-   * record. A session left out by sampling records nothing and counts nothing.
+   * Adds one record to the buffer, or drops it and counts it: `records.off` when the collector is
+   * off or no session is open (whatever the name), `records.unknown` when the name is not in
+   * `schema.names`, `records.off` when its family is in `control.off` or `control.only` is set and
+   * does not match. Fields the schema does not list or of the wrong type are removed and counted
+   * under `fields.removed`. A full buffer drops its oldest record that is neither an error nor a
+   * session record, under `records.buffer`. A session left out by sampling records nothing and
+   * counts nothing.
    */
   add(name: string, sev: Severity, by: string, fields: { [field: string]: FieldValue }): void;
   /**
@@ -51,7 +55,11 @@ export type RecordsApi = {
    * `session.start` written late still comes first in its packet.
    */
   addFirst(name: string, sev: Severity, by: string, fields: { [field: string]: FieldValue }): void;
-  /** Adds a record the game said with `track`: a free event or one of the four game families. */
+  /**
+   * Adds a record the game said with `track`: a free event or one of the four game families. A
+   * name that resolves to neither counts `records.unknown` at once, in any state of the collector;
+   * a name that resolves follows `add`.
+   */
   track(input: TrackInput): void;
   /**
    * The fields a record of this name would keep, cleaned as `add` cleans them, with no record, no
@@ -131,17 +139,23 @@ export type ClockApi = {
  */
 export type TransportApi = {
   /**
-   * Reads what earlier starts left: `control`, the quiet period, the pause, the day count and the
-   * queue (cut to its limits). A pause of earlier failures holds the network for this start.
+   * Reads what earlier starts left: `control`, the quiet period, the pause, the day count, the loss
+   * counts no packet reported (taken out of storage as they are read) and the queue (cut to its
+   * limits, each packet cut counted under `packets.queue`). A pause of earlier failures holds the
+   * network for this start.
    */
   load(): void;
   /**
    * Turns the buffer into a packet and puts it into the queue with the device time of the packing
-   * (`at`). Over `packetBytes` less 24 bytes kept for `held` it is cut until it fits: the error
-   * contexts reduced to `flow` and `perf`, oldest error first; ordinary records, oldest first, each
-   * counted; the contexts removed, oldest first; stacks down to 500 characters, each counted.
-   * Session records and the errors themselves are never cut. The `from` block is read at the first
-   * pack of a start.
+   * (`at`). The packet's `droppedBy` carries every loss not reported yet, by reason, and `dropped`
+   * its sum; the key is absent when nothing was lost. Over `packetBytes` less 24 bytes kept for
+   * `held` it is cut until it fits, the field included: the error contexts reduced to `flow` and
+   * `perf`, oldest error first; ordinary records, oldest first, each counted under `records.fit`;
+   * the contexts removed, oldest first; stacks down to 500 characters, each counted under
+   * `fields.removed`. Session records and the errors themselves are never cut; a packet that does
+   * not fit after every cut counts its records under `records.fit` and is not queued. The
+   * unreported counts are saved under `losses` at every pack, before the queue is written. The
+   * `from` block is read at the first pack of a start.
    */
   pack(): void;
   /**
@@ -155,7 +169,10 @@ export type TransportApi = {
   rest(): void;
   /** `pack`, then `send`. */
   flush(): void;
-  /** Empties the queue: consent was switched off. */
+  /**
+   * Empties the queue and forgets the loss counts not reported yet, in memory and under `losses`:
+   * consent was switched off, or the player asked to be forgotten. Counts nothing.
+   */
   clear(): void;
   /** Packets waiting on the phone. */
   queued(): number;

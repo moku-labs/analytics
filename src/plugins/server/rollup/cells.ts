@@ -2,8 +2,8 @@
  * @file The day's own cells, written by the nightly run for the day D that ended (spec 02, spec
  * 04 "Scheduled runs"): the four player cells once more, `players.retention` and the rolling 7 and
  * 30 days into `metrics`; and, once, `metrics_detail` (whole or folded as `stepDown` says) with the
- * same player cells and the fact cells of D's packets. One `batch()`; every cell replaces the one
- * before it and an unchanged cell is not rewritten.
+ * same player cells and the fact cells of D's packets but `dropped.reason`. One `batch()`; every
+ * cell replaces the one before it and an unchanged cell is not rewritten.
  */
 import { counting } from "../sql";
 import type { RunPlan } from "../types";
@@ -89,8 +89,10 @@ function playerDetail(database: D1Database, day: string, folded: boolean): D1Pre
 }
 
 /**
- * The detail of D's fact cells, `dist.*` left out: the cells of `metrics` with the packet's
- * country and install week, or `''` for both when folded.
+ * The detail of D's fact cells, `dist.*` and `dropped.reason` left out: the cells of `metrics`
+ * with the packet's country and install week, or `''` for both when folded. The split of the
+ * losses is read by version and platform only, so it costs no detail row per country and install
+ * week (and `needsOf` reserves none for it).
  *
  * @param database - The game database.
  * @param day - The day D.
@@ -113,6 +115,7 @@ function factDetail(
          f.value ->> 1, f.value ->> 2, SUM((f.value ->> 3) * p.sample), SUM((f.value ->> 4) * p.sample), COUNT(*)
        FROM packets p, json_each(p.facts) f
        WHERE p.id >= ?3 AND p.id < ?4 AND p.player <> '' AND f.value ->> 0 NOT LIKE 'dist.%'
+         AND f.value ->> 0 <> 'dropped.reason'
        GROUP BY 2, 3, 4, 5, 6, 7, 8 ${replaceDetail}`
     )
     .bind(day, folded ? 1 : 0, range.first, range.next);

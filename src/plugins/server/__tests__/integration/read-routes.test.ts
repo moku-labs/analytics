@@ -170,6 +170,7 @@ const cases: Case[] = [
         "clock",
         "deletes",
         "dropped",
+        "droppedBy",
         "packets",
         "quarantine",
         "receipts",

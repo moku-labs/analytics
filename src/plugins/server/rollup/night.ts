@@ -41,13 +41,18 @@ export type DayEntry = {
  * Counts of the day D that the estimates read.
  *
  * @example
- * const stats: NightStats = { cells: 7, counted: 6, currencies: 1, steps: 0, packets: 5, elements: 13, groups: 3, players: 3 };
+ * // A day whose packets reported two reasons, from 3 reason facts.
+ * const stats: NightStats = { cells: 9, counted: 6, reasonCells: 2, reasonFacts: 3, currencies: 1, steps: 0, packets: 5, elements: 16, groups: 3, players: 3 };
  */
 export type NightStats = {
   /** D's cells in `metrics`, `dist.*` left out. */
   cells: number;
   /** Of those, the cells that get players per cell. */
   counted: number;
+  /** Of those, the `dropped.reason` cells: written by the hourly runs only, never folded or detailed. */
+  reasonCells: number;
+  /** The reason facts behind them, as the hourly runs counted them (the `sessions` of the cells). */
+  reasonFacts: number;
   /** Currencies among D's `economy.*` cells. */
   currencies: number;
   /** D's `progress.steps` cells. */
@@ -116,6 +121,8 @@ function statsOf(results: (D1Result | undefined)[]): NightStats {
   return {
     cells: merged.cells ?? 0,
     counted: merged.counted ?? 0,
+    reasonCells: merged.reasonCells ?? 0,
+    reasonFacts: merged.reasonFacts ?? 0,
     currencies: merged.currencies ?? 0,
     steps: merged.steps ?? 0,
     packets: merged.packets ?? 0,
@@ -126,7 +133,8 @@ function statsOf(results: (D1Result | undefined)[]): NightStats {
 }
 
 /**
- * The count statements of D: its cells in `metrics`, its packets and its players.
+ * The count statements of D: its cells in `metrics` (with the `dropped.reason` cells and the
+ * reason facts behind them, read in the same statement), its packets and its players.
  *
  * @param database - The game database.
  * @param day - The day D.
@@ -138,7 +146,7 @@ function countStatements(database: D1Database, day: string): D1PreparedStatement
   return [
     database
       .prepare(
-        "SELECT COUNT(*) AS cells, COALESCE(SUM(metric NOT LIKE 'players.%' AND metric NOT LIKE 'packets.%' AND metric NOT LIKE 'dropped.%'), 0) AS counted, COUNT(DISTINCT CASE WHEN metric LIKE 'economy.%' THEN k1 END) AS currencies, COALESCE(SUM(metric = 'progress.steps'), 0) AS steps FROM metrics WHERE day = ?1 AND metric NOT LIKE 'dist.%'"
+        "SELECT COUNT(*) AS cells, COALESCE(SUM(metric NOT LIKE 'players.%' AND metric NOT LIKE 'packets.%' AND metric NOT LIKE 'dropped.%'), 0) AS counted, COALESCE(SUM(metric = 'dropped.reason'), 0) AS reasonCells, COALESCE(SUM(IIF(metric = 'dropped.reason', sessions, 0)), 0) AS reasonFacts, COUNT(DISTINCT CASE WHEN metric LIKE 'economy.%' THEN k1 END) AS currencies, COALESCE(SUM(metric = 'progress.steps'), 0) AS steps FROM metrics WHERE day = ?1 AND metric NOT LIKE 'dist.%'"
       )
       .bind(day),
     database
@@ -303,13 +311,18 @@ const bound = Object.freeze({
 
 /**
  * Upper bounds of the rows each part of the night would write, from the counts of D (spec 02
- * "stepDown"). They are bounds, not counts: a part may write fewer.
+ * "stepDown"). They are bounds, not counts: a part may write fewer. The `dropped.reason` cells are
+ * in `hourly` only: the hourly runs write them, the night folds, details and distributes none of
+ * them, so `folded`, `detail` and `dist` leave out the reason cells and the reason facts. A forget
+ * deletes packets while the cells keep their facts, so either difference is kept from below 0.
  *
  * @param night - The night.
  * @param chunkPackets - Packets of one chunk of the players per cell.
  * @returns The needs.
  * @example
  * needsOf(night, 10_000); // { hourly: 28, folded: 22, detail: 28, dist: 13, players: 48, funnel: 0 }
+ * // The same day with 2 reason cells from 3 reason facts: only `hourly` grows.
+ * needsOf(withSplit, 10_000); // { hourly: 30, folded: 22, detail: 28, dist: 13, players: 48, funnel: 0 }
  */
 export function needsOf(night: Night, chunkPackets: number): RunNeeds {
   const stats = night.stats;
@@ -318,13 +331,16 @@ export function needsOf(night: Night, chunkPackets: number): RunNeeds {
     bound.playerCellsPerPlayer * stats.players
   );
 
+  // The night writes nothing for a reason: its cells and facts are left out of what it reserves.
+  const cells = Math.max(0, stats.cells - stats.reasonCells);
+  const elements = Math.max(0, stats.elements - stats.reasonFacts);
   const distCells = bound.buckets * stats.groups * (bound.distMetrics + stats.currencies);
   const chunks = Math.ceil(stats.packets / chunkPackets);
   return {
     hourly: stats.cells + playerCells + bound.rolling,
-    folded: stats.cells + playerCells,
-    detail: stats.elements + bound.playerCellsPerPlayer * stats.players,
-    dist: Math.min(stats.elements, distCells),
+    folded: cells + playerCells,
+    detail: elements + bound.playerCellsPerPlayer * stats.players,
+    dist: Math.min(elements, distCells),
     players: bound.levels * stats.counted * chunks,
     funnel: bound.weeks * stats.steps * (maxFunnelChunks + bound.funnelExtra)
   };

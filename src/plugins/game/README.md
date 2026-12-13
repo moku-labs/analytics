@@ -79,7 +79,9 @@ fx.start(track("album.packOpened", { rarity: "rare", fresh: true })); // a node 
 ctx.require(analyticsPlugin).track(track.record("album.packOpened", { rarity: "rare", fresh: true }));
 ```
 
-A name or field the schema does not know is dropped and counted in `status().dropped`.
+A name or field the schema does not know is dropped and counted in `status().dropped`. That number
+is every loss of this start, all reasons together; the packet carries the split by reason (see
+"Losses by reason").
 
 ## Sessions
 
@@ -138,6 +140,39 @@ retry works `held` out again. A packet is fitted to `packetBytes` less 24 bytes,
 The body goes as it was queued (no `held`) when the entry comes from an older install, the device
 clock went back, the body is no packet, or `held` would push it over `packetBytes`. The server works
 out the time of a record as `received - held - (sentAfter - t)`.
+
+### Losses by reason
+
+Every packet carries `dropped`, what was lost on the phone since the packet before, and next to it
+`droppedBy`, the same losses split by reason. Only the reasons with a count are in it, its values add
+up to `dropped`, and the key is absent when nothing was lost (such a body is byte for byte what it was
+before the split). The field is measured with the body, so it stays inside the byte cap.
+
+| Reason | Unit | Counted when |
+|---|---|---|
+| `records.buffer` | records | the buffer is full (`transport.records`, 300) |
+| `records.off` | records | the collector is off, no session is open, or `control` blocks the name (this includes what the server itself switched off) |
+| `records.unknown` | records | the name is not in the schema; a `track()` with a name it cannot resolve, in any state of the collector |
+| `fields.removed` | fields | a field the schema does not list or of the wrong type; an error stack shortened to 500 characters to fit a packet (the record is kept) |
+| `errors.limit` | records | a new distinct error past 10 a session |
+| `records.fit` | records | records cut so a packet fits its byte cap; every record of a packet that fits after no cut |
+| `packets.queue` | packets | the queue is trimmed: 7 days, 20 packets, 200 000 bytes |
+| `packets.refused` | packets | the server answered 400, 401, 413 or 404 |
+| `failures.storage` | failures | a write to phone storage threw |
+| `failures.guard` | failures | a guarded function threw |
+
+The counts are of different things, so a sum over reasons is `dropped` and nothing more. Sampling,
+the daily send allowance and the clears of consent-off and forget are not losses and are not counted.
+
+The counts no packet has reported yet are kept under the key `moku.analytics.losses` (counts under
+the ten names, nothing else: no player id, no session, no time). They are written at every pack and
+after a refused packet, only when they changed, never per loss; a phone that loses nothing writes
+nothing. The reported counts leave the key before their packet reaches the queue. The next start
+takes the key out of storage as it reads it and reports what it held in its first packet: that
+packet's `dropped` holds them while `status().dropped` of that start does not. A storage that will not
+let the key go gives its counts to nobody. What a kill still loses: the counts made since the last
+pack when the system kills the app with no background event, and counts carried from an earlier start
+when this start is killed too before its first pack.
 
 ## Logs
 
@@ -279,8 +314,10 @@ const schema = defineSchema({
 
 The player's switch lives in the game's save, at the path `schema.consent`. Off means nothing is
 sent, the buffer, the queue and the session note are emptied, the session ends without a record, and
-`status().player` is `null`. On again starts a new session with the stored player id. A schema
-without `consent` counts as on. `forget()` does not write this value: see "Forgetting a player".
+`status().player` is `null`. The loss counts not reported yet go with the queue, in memory and under
+`losses`; losses counted while the switch is off are reported after it is on again, and nothing is
+written under `losses` while it is off. On again starts a new session with the stored player id. A
+schema without `consent` counts as on. `forget()` does not write this value: see "Forgetting a player".
 
 ## Server time
 
@@ -314,7 +351,9 @@ soon as the server can be asked:
 - On the phone, in the call: the request is stored (key `forget`: the id, the day of the call, its own
   pause and quiet time), the buffer, the queue and the session note are emptied, a lost GPU of this
   run or the last is forgotten with its note (it is never recorded under the new id), the session
-  ends without a record, and the stored player id is removed. If the request cannot be stored (storage full or
+  ends without a record, the loss counts not reported yet are forgotten with the key `losses` (the
+  first packet under the new id carries none of the old one's), and the stored player id is removed.
+  If the request cannot be stored (storage full or
   failing) nothing else is done and `analytics:forgotten { taken: false, reason: "storage" }` comes. A
   blown fuse does not stop this local part; it only stops sending.
 - On the server: the request is sent after the first `flow:rest`, whatever the player's analytics
