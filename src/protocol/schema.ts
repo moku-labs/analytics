@@ -180,6 +180,12 @@ const envelopeRows: readonly FieldRow[] = [
     note: "seconds the packet waited on the phone before this send"
   },
   { where: "packet", field: "dropped", kind: "number", note: "records left out by the limits" },
+  {
+    where: "packet",
+    field: "droppedBy",
+    kind: "counts by reason",
+    note: "how many records, fields and packets were left out on the phone, under a fixed list of reasons"
+  },
   { where: "from", field: "game", kind: "text", note: "the game's name" },
   { where: "from", field: "version", kind: "text", note: "app version" },
   { where: "from", field: "build", kind: "number", note: "build number" },

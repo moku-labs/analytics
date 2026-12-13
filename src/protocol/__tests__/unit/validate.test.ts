@@ -395,3 +395,48 @@ describe("isPacket: a three-letter region is not-a-packet", () => {
     }
   });
 });
+
+describe("droppedBy: the split of the losses", () => {
+  // Catches a server that refuses or quarantines the packets of a newer game, and one that stores
+  // the raw field: isPacket does not read it, checkPacket keeps a clean one after `dropped`, folds
+  // an unknown name into other and leaves a bad field out with the packet still ok.
+  it("isPacket does not read it; checkPacket keeps a clean one after dropped, folds an unknown name and leaves a bad one out", () => {
+    const sent: unknown[] = [
+      undefined,
+      { "records.buffer": 2, "records.off": 1 },
+      "junk",
+      { "records.buffer": -4 }
+    ];
+    for (const droppedBy of sent) {
+      const raw = { ...rawPacketOf(), dropped: 3, droppedBy };
+      expect(isPacket(raw), JSON.stringify(droppedBy)).toBe(true);
+      expect(okOf(checkPacket(raw, schema, defaultSwitches)).verdict).toBe("ok");
+    }
+
+    const clean = okOf(
+      checkPacket(
+        { ...rawPacketOf(), dropped: 3, droppedBy: { "records.off": 1, "records.buffer": 2 } },
+        schema,
+        defaultSwitches
+      )
+    );
+    expect(Object.keys(clean.packet).slice(-2)).toEqual(["dropped", "droppedBy"]);
+    expect(clean.packet.droppedBy).toEqual({ "records.buffer": 2, "records.off": 1 });
+
+    const newer = okOf(
+      checkPacket(
+        { ...rawPacketOf(), dropped: 3, droppedBy: { "records.buffer": 1, "records.shiny": 2 } },
+        schema,
+        defaultSwitches
+      )
+    );
+    expect(newer.packet.droppedBy).toEqual({ "records.buffer": 1, other: 2 });
+    expect(JSON.stringify(newer.packet)).not.toContain("shiny");
+
+    for (const droppedBy of [undefined, "junk", { "records.buffer": -4 }, []]) {
+      const bad = okOf(checkPacket({ ...rawPacketOf(), droppedBy }, schema, defaultSwitches));
+      expect(bad.packet, JSON.stringify(droppedBy)).not.toHaveProperty("droppedBy");
+      expect(bad.packet.dropped).toBe(0);
+    }
+  });
+});

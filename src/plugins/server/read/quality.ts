@@ -2,17 +2,25 @@
  * @file The `quality` group of the read API (`summary`: build stage 4, `quarantine`: stage 6):
  * what the server did with the packets of a range, from `days` (accepted: each day's last id minus
  * its first), `counters` (the counters with no packet row and the receipt verdicts), the
- * `quarantine` rows by reason, the quality cells of `metrics` and the last retention `runs` row;
+ * `quarantine` rows by reason, the quality cells of `metrics` (the losses as two totals and, from
+ * the `dropped.reason` cells, by reason) and the last retention `runs` row;
  * and `deletes` (stage 8): the `forget` rows and today's three delete counters, not the range's.
  * The three counters with no packet row are lower bounds: an isolate that dies loses its own.
  */
+import { lossReasons, otherLoss } from "../../../protocol/losses";
 import { deleteRowsName, overdueDays, readName, requestsName } from "../bounds";
 import { addDays, dayOf } from "../calendar";
 import { rowsOf } from "../sql";
 import { none } from "../suppress";
 import type { Page } from "../types";
 import { isRange } from "./input";
-import type { QualitySummary, QuarantineRow, RangeInput, SummaryInput } from "./types";
+import type {
+  DroppedReason,
+  QualitySummary,
+  QuarantineRow,
+  RangeInput,
+  SummaryInput
+} from "./types";
 
 /** The id of the `player` block of a body as sent, up to 22 characters (the body is cut). */
 const playerIdInBody = /("player"\s*:\s*\{\s*"id"\s*:\s*")[\w-]{1,22}/g;
@@ -133,7 +141,7 @@ function summaryStatements(
     ranged(
       `SELECT metric, k1, SUM(count) AS count, SUM(sessions) AS sessions FROM metrics
        WHERE day >= ?1 AND day <= ?2
-         AND metric IN ('packets.schema', 'sessions.clock', 'dropped.packets', 'dropped.records')
+         AND metric IN ('packets.schema', 'sessions.clock', 'dropped.packets', 'dropped.records', 'dropped.reason')
        GROUP BY metric, k1 ORDER BY metric, k1`
     ),
     database.prepare("SELECT day, rows FROM runs WHERE kind = 'retention' ORDER BY id DESC LIMIT 1")
@@ -184,8 +192,26 @@ function sumsOf(
 }
 
 /**
+ * The losses by reason of the range: the `dropped.reason` cells summed by `k1`, the reasons with a
+ * cell only, in the order of `lossReasons`, then `other`.
+ *
+ * @param cells - The quality cells.
+ * @returns The reasons, `[]` when no cell of the range holds one.
+ */
+function droppedByOf(cells: readonly QualityCell[]): DroppedReason[] {
+  const counts = sumsOf(cells, "dropped.reason", false);
+  const packets = sumsOf(cells, "dropped.reason", true);
+  const reasons: DroppedReason["reason"][] = [...lossReasons, otherLoss];
+  return reasons
+    .filter(reason => counts.has(reason))
+    .map(reason => ({ reason, count: counts.get(reason) ?? 0, packets: packets.get(reason) ?? 0 }));
+}
+
+/**
  * Answers one checked `quality.summary` from the game database, in one `batch()`. Packet counts
  * are packets as stored; `dropped.records` is a count, multiplied by the sample like every count.
+ * `droppedBy` is read from the `dropped.reason` cells, another metric: it cannot move the two
+ * `dropped` totals, which stay read at `k1 = ''` of their own metrics.
  * `deletes` is the state of today, whatever the range (delta spec A5).
  *
  * @param database - The game database.
@@ -228,6 +254,7 @@ export async function querySummary(
       packets: sumsOf(quality, "dropped.packets", true).get("") ?? 0,
       records: sumsOf(quality, "dropped.records", false).get("") ?? 0
     },
+    droppedBy: droppedByOf(quality),
     schemas: [...sumsOf(quality, "packets.schema", true)].map(([schema, packets]) => ({
       schema,
       packets

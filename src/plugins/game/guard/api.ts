@@ -31,7 +31,7 @@ export function createGuardApi(scope: Scope): GuardApi {
   const fail = (name: string, error: unknown): void => {
     try {
       state.guard.failures += 1;
-      drop(state, 1);
+      drop(state, "failures.guard", 1);
       if (typeof error === "object" && error !== null) state.guard.own.add(error);
       if (!state.guard.warned.has(name)) {
         state.guard.warned.add(name);

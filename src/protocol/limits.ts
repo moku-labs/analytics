@@ -60,5 +60,9 @@ export const limits = Object.freeze({
   /** Time limit of the one request at a time, in milliseconds (§15). */
   requestMs: 5000,
   /** Caught failures before the collector switches itself off for the session (§15). */
-  fuse: 3
+  fuse: 3,
+  /** Keys of `droppedBy` in a packet; a field with more is left out (N49). */
+  lossKeys: 32,
+  /** The largest count of one reason of `droppedBy`; a larger one is cut down to it (N50). */
+  lossCount: 1_000_000
 });

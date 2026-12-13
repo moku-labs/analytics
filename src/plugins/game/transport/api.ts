@@ -3,7 +3,8 @@
  * and sends one request at a time after the first `flow:rest`, at most `packetsPerDay` a day, each
  * with `held`, the seconds it waited since its packing, signed with the body. In
  * `dev` mode a packet is one `ctx.log.info` line and is not sent. The server's word (`control`, a
- * quiet period, the pause after failed sends) is kept under `control`, the day count under `last`.
+ * quiet period, the pause after failed sends) is kept under `control`, the day count under `last`,
+ * and the loss counts no packet has reported yet under `losses` (`./losses.ts`).
  */
 import type { Packet, PacketFrom, Platform } from "../../../protocol";
 import { isCommit, sign } from "../../../protocol";
@@ -11,11 +12,12 @@ import { utf8Length } from "../../../protocol/context";
 import { dayMs, dayOf, hourMs, secondMs } from "../calendar";
 import type { ClockApi, GuardApi, RecordsApi, TransportApi } from "../modules";
 import { doubledPause, isPause } from "../pause";
-import { drop, setOn } from "../state";
+import { drop, markReported, setOn, unreportedOf } from "../state";
 import { isCount, isObject, readKey, writeKey } from "../store";
 import type { QueuedPacket, Scope, SessionState } from "../types";
 import { ingestUrl, maxTextChars, post } from "../wire";
 import { createForgetSender } from "./forget";
+import { clearLosses, loadLosses, saveLosses } from "./losses";
 import { fitPacket, packetIdOf, sentBody } from "./pack";
 import { readQueue, trimQueue, writeQueue } from "./queue";
 import { isControl, outcomeOf, quietHoursOf, readAnswer, type SendOutcome } from "./send";
@@ -153,13 +155,15 @@ export function createTransportApi(
   const keep = (queue: QueuedPacket[]) => {
     const trimmed = trimQueue(queue, transport, today());
     state.transport.queue = trimmed.queue;
-    drop(state, trimmed.dropped);
+    drop(state, "packets.queue", trimmed.dropped);
     writeQueue(scope, state.transport.queue);
   };
   const remove = (entry: QueuedPacket, lost: boolean) => {
     state.transport.queue = state.transport.queue.filter(queued => queued !== entry);
-    if (lost) drop(state, 1);
+    if (lost) drop(state, "packets.refused", 1);
     writeQueue(scope, state.transport.queue);
+    // A refused packet is a checkpoint: its count reaches storage at once.
+    if (lost) saveLosses(scope);
   };
   const quietFor = (ms: number) => {
     network.quietUntil = seams.now() + ms;
@@ -187,10 +191,13 @@ export function createTransportApi(
       network.last = { day: last.day, sent: last.sent };
     }
 
+    // The loss counts the last start left unreported, taken out of storage as they are read.
+    loadLosses(scope);
+
     // The packets the last start left, cut to the limits.
     const trimmed = trimQueue(readQueue(scope), transport, today());
     state.transport.queue = trimmed.queue;
-    drop(state, trimmed.dropped);
+    drop(state, "packets.queue", trimmed.dropped);
 
     // A pause of failed starts holds the sends and uses up one start.
     if (network.pause.left > 0) {
@@ -201,25 +208,36 @@ export function createTransportApi(
   };
 
   const pack: TransportApi["pack"] = () => {
-    // Nothing to send without a session and a record.
+    // Nothing to send without a session and a record; the losses are still saved, no packet is
+    // made for them alone.
     const session = state.sessions.session;
-    if (session === undefined || state.records.buffer.length === 0) return;
+    if (session === undefined || state.records.buffer.length === 0) {
+      saveLosses(scope);
+      return;
+    }
 
     // Take the buffer; a new one fills while this packet is fitted and queued.
     state.transport.from ??= fromOf(scope);
     const from = state.transport.from;
     const taken = records.take();
 
-    // Build the packet and cut it under the byte cap, with room for the `held` of its send.
+    // Build the packet and cut it under the byte cap, with room for the `held` of its send; it
+    // carries every loss not reported yet, by reason.
     const packet = buildPacket(scope, session, from, taken);
-    const unreported = state.core.dropped - state.transport.reported;
-    const fitted = fitPacket(packet, transport.packetBytes - heldReserveBytes, unreported);
+    const limit = transport.packetBytes - heldReserveBytes;
+    const fitted = fitPacket(packet, limit, unreportedOf(state));
     if (fitted === undefined) {
-      drop(state, taken.length);
+      drop(state, "records.fit", taken.length);
+      saveLosses(scope);
       return;
     }
-    drop(state, fitted.cuts);
-    state.transport.reported = state.core.dropped;
+    drop(state, "records.fit", fitted.cuts.records);
+    drop(state, "fields.removed", fitted.cuts.stacks);
+    markReported(state);
+
+    // The reported counts leave the key before the packet reaches the queue: a kill in between
+    // loses them with the packet, and never reports them twice.
+    saveLosses(scope);
 
     // A dev page logs the packet; any other page queues it with the device time of its packing.
     if (devLog()) {
@@ -332,6 +350,7 @@ export function createTransportApi(
     clear: () => {
       state.transport.queue = [];
       writeQueue(scope, state.transport.queue);
+      clearLosses(scope);
     },
     queued: () => state.transport.queue.length
   };

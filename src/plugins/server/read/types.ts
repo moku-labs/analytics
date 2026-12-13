@@ -6,7 +6,7 @@
  * `Api`. Plain types; no runtime code.
  */
 import type { WorkerEnv } from "@moku-labs/worker";
-import type { PacketRecord, Platform, SchemaData, Severity } from "../../../protocol";
+import type { LossReason, PacketRecord, Platform, SchemaData, Severity } from "../../../protocol";
 import type {
   Actor,
   BudgetStep,
@@ -358,10 +358,25 @@ export type SummaryInput = ProjectInput & {
 };
 
 /**
+ * One reason of `QualitySummary.droppedBy`: what phones lost under it in the range.
+ *
+ * @example
+ * const reason: DroppedReason = { reason: "records.buffer", count: 1200, packets: 140 };
+ */
+export type DroppedReason = {
+  /** One of the ten reasons of contract 01, or `other` for a reason this server does not know. */
+  reason: LossReason | "other";
+  /** The losses, in the unit of the reason; a count, multiplied by the sample like `dropped.records`. */
+  count: number;
+  /** Packets that reported the reason, as stored, like `dropped.packets`. */
+  packets: number;
+};
+
+/**
  * The answer of `quality.summary` (contract 03 "Data quality", contract 07).
  *
  * @example
- * const summary: QualitySummary = { packets: { accepted: 41_200, duplicate: 310, quarantined: 12, counted: 0 }, quarantine: [], dropped: { packets: 180, records: 2240 }, schemas: [], receipts: { valid: 51, duplicate: 2, invalid: 1, unverified: 4 }, clock: { server: 40_100, counter: 900, device: 200 }, retention: { lastRun: "2026-12-05", deletedPackets: 1300 }, approximate: ["duplicate", "quarantined", "counted"], deletes: { pending: 1, overdue: 0, requests: 3, rows: 412, read: 48_100 } };
+ * const summary: QualitySummary = { packets: { accepted: 41_200, duplicate: 310, quarantined: 12, counted: 0 }, quarantine: [], dropped: { packets: 180, records: 2240 }, droppedBy: [{ reason: "records.buffer", count: 1200, packets: 140 }, { reason: "packets.refused", count: 6, packets: 6 }], schemas: [], receipts: { valid: 51, duplicate: 2, invalid: 1, unverified: 4 }, clock: { server: 40_100, counter: 900, device: 200 }, retention: { lastRun: "2026-12-05", deletedPackets: 1300 }, approximate: ["duplicate", "quarantined", "counted"], deletes: { pending: 1, overdue: 0, requests: 3, rows: 412, read: 48_100 } };
  */
 export type QualitySummary = {
   /** Packets by what the server did with them. */
@@ -370,6 +385,15 @@ export type QualitySummary = {
   quarantine: { reason: string; count: number }[];
   /** Packets that reported losses on the phone, and their records. */
   dropped: { packets: number; records: number };
+  /**
+   * The same losses by reason, from the games that send the split: the reasons with a cell in the
+   * range, in the order of contract 01, then `other`. Always present, `[]` when no packet of the
+   * range carried the split. For a game that keeps the invariant its counts add up to its
+   * `dropped.records`, and older games send no split, so the difference is their losses. The server
+   * does not check the split against `dropped`: a reader that subtracts clamps the difference at 0.
+   * A packet with two reasons is in the `packets` of both.
+   */
+  droppedBy: DroppedReason[];
   /** Packets by schema version. */
   schemas: { schema: string; packets: number }[];
   /** Receipt checks by verdict. */

@@ -1,10 +1,13 @@
 /**
  * @file game plugin — the state factory and the writes of the root's `core` slice that module folders
  * make: the collector off, no session, empty buffers, the default `control` of contract 02 and a
- * closed network, one slice per owner. This file imports no module folder, so any module may call
- * `setOn`, `drop` and `setConsent` without an import cycle.
+ * closed network, one slice per owner. The loss counts live here too: `drop` counts a loss under
+ * its reason, `unreportedOf`, `markReported` and `carry` keep what a packet has not reported yet.
+ * This file imports no module folder, so any module may call `setOn`, `drop` and `setConsent`
+ * without an import cycle.
  */
-import type { Control } from "../../protocol";
+import type { Control, LossCounts, LossReason } from "../../protocol";
+import { lossReasons } from "../../protocol/losses";
 import type { State } from "./types";
 
 /**
@@ -32,7 +35,15 @@ export function defaultControl(): Control {
  */
 export function createState(): State {
   return {
-    core: { on: false, started: false, consent: false, screen: "", disposers: [], dropped: 0 },
+    core: {
+      on: false,
+      started: false,
+      consent: false,
+      screen: "",
+      disposers: [],
+      dropped: 0,
+      lost: {}
+    },
     identity: { player: undefined },
     guard: { failures: 0, warned: new Set(), own: new WeakSet() },
     records: { buffer: [], watched: new Map(), unknownLogs: { session: "", counts: new Map() } },
@@ -62,7 +73,10 @@ export function createState(): State {
         last: { day: "", sent: 0 }
       },
       sending: false,
-      reported: 0
+      reported: 0,
+      reportedBy: {},
+      carried: {},
+      savedLosses: ""
     },
     clock: { clock: undefined, timeAsked: false },
     forget: { forget: undefined, forgetHeld: false }
@@ -85,17 +99,82 @@ export function setOn(state: State, on: boolean): void {
 }
 
 /**
- * Counts records or packets lost this session: the write of `core.dropped` a module folder makes.
+ * Counts `count` losses under `reason`, in the total `core.dropped` and in the split `core.lost`:
+ * the one writer of both, so the values of `core.lost` always add up to `core.dropped`. A count
+ * that is not a whole number above zero changes nothing and makes no key. It never touches storage.
  *
  * @param state - The plugin state.
- * @param count - How many were lost.
+ * @param reason - Why they were lost.
+ * @param count - How many were lost, in the unit of the reason.
  * @example
  * const state = createState();
- * drop(state, 3);
- * state.core.dropped; // 3: the next packet reports them
+ * drop(state, "records.buffer", 3);
+ * drop(state, "fields.removed", 0); // nothing: no key at 0
+ * state.core.dropped; // 3
+ * state.core.lost; // { "records.buffer": 3 }: the next packet reports them
  */
-export function drop(state: State, count: number): void {
+export function drop(state: State, reason: LossReason, count: number): void {
+  if (!Number.isInteger(count) || count < 1) return;
   state.core.dropped += count;
+  state.core.lost[reason] = (state.core.lost[reason] ?? 0) + count;
+}
+
+/**
+ * The counts not yet in a packet, by reason: this start's losses less what a packet already
+ * reported, plus what an earlier start left unreported. Keys in the order of `lossReasons`, none
+ * at 0.
+ *
+ * @param state - The plugin state.
+ * @returns The unreported counts.
+ * @example
+ * const state = createState();
+ * drop(state, "records.off", 2);
+ * carry(state, { "records.buffer": 4 });
+ * unreportedOf(state); // { "records.buffer": 4, "records.off": 2 }
+ */
+export function unreportedOf(state: State): LossCounts {
+  const { lost } = state.core;
+  const { reportedBy, carried } = state.transport;
+  const counts: LossCounts = {};
+  for (const reason of lossReasons) {
+    const count = (lost[reason] ?? 0) - (reportedBy[reason] ?? 0) + (carried[reason] ?? 0);
+    if (count > 0) counts[reason] = count;
+  }
+  return counts;
+}
+
+/**
+ * Marks every count reported: a packet carries them, or the player's will cleared them. The
+ * carried counts of an earlier start are reported with them.
+ *
+ * @param state - The plugin state.
+ * @example
+ * const state = createState();
+ * drop(state, "records.off", 2);
+ * markReported(state);
+ * unreportedOf(state); // {}
+ * state.core.dropped; // 2: status() still shows the losses of this start
+ */
+export function markReported(state: State): void {
+  state.transport.reported = state.core.dropped;
+  state.transport.reportedBy = { ...state.core.lost };
+  state.transport.carried = {};
+}
+
+/**
+ * Takes the counts an earlier start left under the key `losses`: they are not reported yet, and
+ * they are not losses of this start, so `core.dropped` and `core.lost` do not move.
+ *
+ * @param state - The plugin state.
+ * @param counts - The counts read from storage, already checked.
+ * @example
+ * const state = createState();
+ * carry(state, { "records.buffer": 4 });
+ * state.core.dropped; // 0
+ * unreportedOf(state); // { "records.buffer": 4 }
+ */
+export function carry(state: State, counts: LossCounts): void {
+  state.transport.carried = { ...counts };
 }
 
 /**

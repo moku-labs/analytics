@@ -29,6 +29,8 @@ export type {
   FieldRow,
   FieldValue,
   IngestAnswer,
+  LossCounts,
+  LossReason,
   Packet,
   PacketFacts,
   PacketFrom,

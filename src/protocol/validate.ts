@@ -6,6 +6,7 @@ import { checkContext, holdsPlayer, withoutPlayer } from "./context";
 import { factsOf } from "./facts";
 import { isStateText, logEventPattern } from "./families";
 import { limits } from "./limits";
+import { lossesOf } from "./losses";
 import {
   isCommit,
   isEnvelopeText,
@@ -131,7 +132,8 @@ function isPlayer(player: unknown): boolean {
  * `player.id` of 22 base64url characters, a `from.region` of two capital letters or `""`, and every
  * envelope string at most 64 characters of `[A-Za-z0-9 ._+/()-]`. `held` is not read: a packet with
  * or without it passes, and `checkPacket` keeps only a valid one. `from.commit` is not read
- * either: `checkPacket` keeps only a valid one. Never throws.
+ * either: `checkPacket` keeps only a valid one. `droppedBy` is not read: a packet with it, without
+ * it or with junk in it passes, and `checkPacket` keeps only a usable one. Never throws.
  *
  * @param value - The parsed request body.
  * @returns Whether the envelope is a packet.
@@ -438,7 +440,9 @@ function isHeld(held: unknown): held is number {
 /**
  * The packet with only the fields of the contract and the clean records. A `held` that is not a
  * finite number `>= 0` is left out; the packet stays. A `from.commit` that is not a commit is left
- * out; the packet stays.
+ * out; the packet stays. `droppedBy` is kept as `lossesOf` cleans it (at most 11 keys, none of them
+ * text from the packet, after `dropped`); a field `lossesOf` refuses is left out and the packet
+ * stays, nothing counted and nothing quarantined.
  *
  * @param packet - The packet that passed `isPacket`.
  * @param records - Its clean records.
@@ -448,6 +452,7 @@ function cleanPacket(packet: Packet, records: PacketRecord[]): Packet {
   const { game, version, build, platform, os, device, ramGb, locale, region } = packet.from;
   const held: unknown = packet.held;
   const commit: unknown = packet.from.commit;
+  const losses = lossesOf(packet.droppedBy);
   return {
     packet: packet.packet,
     schema: packet.schema,
@@ -468,7 +473,8 @@ function cleanPacket(packet: Packet, records: PacketRecord[]): Packet {
     player: { id: packet.player.id },
     session: { id: packet.session.id, sample: packet.session.sample },
     records,
-    dropped: packet.dropped
+    dropped: packet.dropped,
+    ...(losses === undefined ? {} : { droppedBy: losses })
   };
 }
 

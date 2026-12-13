@@ -416,7 +416,10 @@ export type ProjectInput = {
  * A stored packet as the read API returns it (`records.session`, the packets of `players.export`):
  * the packet's body as stored, `player` only when the call named that id, and `receivedAt`, the
  * server time the packet was received. A packet of a client of 0.0.6 or later also carries `held`
- * in its body: the seconds it waited on the phone before it was sent.
+ * in its body: the seconds it waited on the phone before it was sent. A packet of a game that sends
+ * the split of its losses carries `droppedBy` after `dropped`, as `checkPacket` cleaned it: the
+ * known reasons and `other`, never a name from the phone; a packet stored before the server read
+ * the split has none.
  *
  * @example
  * const stored: StoredPacket = { packet: "p-7f3a", schema: "1-0-0", sentAfter: 541.2, from, session: { id: "s-91c2", sample: 1 }, records: [], dropped: 0, receivedAt: 1_765_000_000_000 };

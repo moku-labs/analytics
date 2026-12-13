@@ -290,3 +290,43 @@ describe("factsOf: the error list", () => {
     expect(errors[0]?.frames).toEqual(frames.slice(0, 20));
   });
 });
+
+describe("factsOf: dropped.reason", () => {
+  // Catches the split written into `k1` of `dropped.records` (it would double every total read
+  // without `k1`), a count put in `sum`, and an unknown name used as a metric key.
+  it("dropped.reason per entry beside the two totals", () => {
+    const facts = factsFrom([], {
+      dropped: 9,
+      droppedBy: { "fields.removed": 2, "records.buffer": 3, "x.y": 4 }
+    });
+    expect(facts).toContainEqual(["dropped.reason", "records.buffer", "", 3, 0]);
+    expect(facts).toContainEqual(["dropped.reason", "fields.removed", "", 2, 0]);
+    expect(facts).toContainEqual(["dropped.reason", "other", "", 4, 0]);
+    expect(facts).toContainEqual(["dropped.packets", "", "", 1, 0]);
+    expect(facts).toContainEqual(["dropped.records", "", "", 9, 0]);
+    expect(facts.filter(([metric]) => metric === "dropped.reason").map(fact => fact[1])).toEqual([
+      "records.buffer",
+      "fields.removed",
+      "other"
+    ]);
+  });
+
+  // Catches an old game's packets changing their cells, a reason fact that waits for
+  // `dropped > 0`, and a direct call with junk that throws or makes a cell under a free name.
+  it("an old packet makes the facts of today; the facts read the field the way the store does", () => {
+    expect(factsFrom([], { dropped: 2 })).toEqual([
+      ["packets.schema", "1-0-0", "", 1, 0],
+      ["dropped.packets", "", "", 1, 0],
+      ["dropped.records", "", "", 2, 0]
+    ]);
+
+    const alone = factsFrom([], { droppedBy: { "records.off": 1 } });
+    expect(alone).toContainEqual(["dropped.reason", "records.off", "", 1, 0]);
+    expect(alone.some(([metric]) => metric === "dropped.packets")).toBe(false);
+
+    for (const droppedBy of ["junk", { "records.off": 0 }, [1]]) {
+      const junk = factsFrom([], { dropped: 1, droppedBy });
+      expect(junk.some(([metric]) => metric === "dropped.reason")).toBe(false);
+    }
+  });
+});

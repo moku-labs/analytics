@@ -126,6 +126,33 @@ A `records.search` row carries, beside the record:
 with its stored body. The read adds the `received_at` column of the rows it already reads: no
 other row is read.
 
+### Losses by reason
+
+A game that sends the split of its losses (`droppedBy` beside `dropped`, contract 0.13.0) has it
+kept in three places, with no migration and no further D1 call:
+
+- The stored body holds the field as `checkPacket` cleaned it: the ten reasons of contract 01 and
+  `other`, never a name from the phone. `records.session` and `players.export` return it inside the
+  packet; a packet stored before the server read the split has none.
+- The hourly run writes one `metrics` cell a reason, version and platform: the metric
+  `dropped.reason`, `k1` the reason, `count` its losses times the sample, `sessions` the packets
+  that reported it. `metrics.query` reads it by day, version and platform, with no player value
+  and no country or install week (the night writes no detail row for it and reserves none).
+- `quality.summary.droppedBy` sums the cells of the range: `{ reason, count, packets }` for each
+  reason with a cell, in the order of contract 01, then `other`. Always present; `[]` when no packet
+  of the range carried the split.
+
+How to read it beside `dropped`: for a game that keeps the invariant, Σ `droppedBy[].count` equals
+its `dropped.records`, and the difference over a range is the losses of games that send no split.
+The server does not check the split against `dropped`, so a reader that subtracts clamps the
+difference at 0. Σ `droppedBy[].packets` is not a number of packets:
+a packet with two reasons is in both. `other` holds the reasons a newer game knows and this server
+does not. `records.off` also holds the records the server's own `control` switched off.
+
+The cost against `metricsRows`: at most 11 rows a day for each version and platform pair, and every
+hourly run that adds to a cell is charged for it again, so at most 11 × min(24 × pairs, packets)
+charged a day. The reason cells are reserved with the other hourly cells and dropped last.
+
 ### A player's history
 
 `players.history` (`POST /v1/read/projects/{project}/players/history`, admin only), body

@@ -77,4 +77,10 @@ describe("read rules", () => {
     expect(shapeOf("game.N")).toMatchObject({ keys: ["k1", "k2"], players: true });
     expect(shapeOf("dropped.records").players).toBe(false);
   });
+
+  // Catches `metrics.query` answering a player value for the split of the losses, which was never
+  // counted (no players per cell for `dropped.*`), or the reason not readable as `k1`.
+  it("the split of the losses has no player value", () => {
+    expect(shapeOf("dropped.reason")).toMatchObject({ keys: ["k1", "k2"], players: false });
+  });
 });

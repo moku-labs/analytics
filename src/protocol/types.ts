@@ -101,14 +101,44 @@ export type PacketRecord = {
 };
 
 /**
- * One packet as the game sends it (contract 01, as changed by spec 04: `player`, `session`; and by
- * 0.9.0: `held`). A record happened at about `received - held - (sentAfter - t)` seconds; without
- * `held` (a client before 0.0.6) the wait in the queue is unknown.
+ * A reason the game counts a loss under (contract 01 as changed by 0.13.0). The unit is the first
+ * part of the name.
+ *
+ * @example
+ * const reason: LossReason = "records.buffer"; // a record pushed out of a full buffer
+ */
+export type LossReason =
+  | "records.buffer"
+  | "records.off"
+  | "records.unknown"
+  | "fields.removed"
+  | "errors.limit"
+  | "records.fit"
+  | "packets.queue"
+  | "packets.refused"
+  | "failures.storage"
+  | "failures.guard";
+
+/**
+ * Loss counts by reason: whole numbers above zero, a reason with no loss has no key. `other` is
+ * written by the server only: the sum of the counts under names it does not know.
+ *
+ * @example
+ * const counts: LossCounts = { "records.buffer": 3, "fields.removed": 2 };
+ */
+export type LossCounts = { [Reason in LossReason | "other"]?: number };
+
+/**
+ * One packet as the game sends it (contract 01, as changed by spec 04: `player`, `session`; by
+ * 0.9.0: `held`; and by 0.13.0: `droppedBy`). A record happened at about
+ * `received - held - (sentAfter - t)` seconds; without `held` (a client before 0.0.6) the wait in
+ * the queue is unknown.
  *
  * @example
  * const packet: Packet = {
  *   packet: "p-7f3a", schema: "1-0-0", sentAfter: 541.2, held: 7200, from,
- *   player: { id: "Qm3x0c1bq7yJfT2aV9dKzA" }, session: { id: "s-91c2", sample: 1 }, records: [], dropped: 0
+ *   player: { id: "Qm3x0c1bq7yJfT2aV9dKzA" }, session: { id: "s-91c2", sample: 1 }, records: [],
+ *   dropped: 5, droppedBy: { "records.buffer": 3, "fields.removed": 2 }
  * };
  */
 export type Packet = {
@@ -134,6 +164,12 @@ export type Packet = {
   records: PacketRecord[];
   /** Records the collector threw away because of limits. */
   dropped: number;
+  /**
+   * `dropped` split by reason, with the delta semantics of `dropped`: what was lost since the
+   * packet before. Only the reasons with a count; the key is absent when nothing was lost. Its
+   * values add up to `dropped`. Absent from a client before 0.0.14 (the release sets the number).
+   */
+  droppedBy?: LossCounts;
 };
 
 /**

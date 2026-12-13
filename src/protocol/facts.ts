@@ -1,8 +1,9 @@
 /**
  * @file The metric cells, the error list and the progress steps of a clean packet (spec 01, the
- * cells table, as changed by spec 04).
+ * cells table, as changed by spec 04 and by the split of the losses, `dropped.reason`).
  */
 import { bucketOf } from "./buckets";
+import { lossesOf } from "./losses";
 import { isNumber, isRecord, ownValue, safely } from "./read";
 import { isCrash } from "./sample";
 import { asSchema } from "./schema";
@@ -249,6 +250,12 @@ function cellsOf(packet: Packet, records: PacketRecord[], schema: Schema): Fact[
     put("dropped.records", "", "", packet.dropped, 0);
   }
 
+  // The same losses by reason, one cell each, read the way the stored body was cleaned. They do
+  // not wait on `dropped`: a packet is one, whatever the total says.
+  for (const [reason, count] of Object.entries(lossesOf(packet.droppedBy) ?? {})) {
+    put("dropped.reason", reason, "", count, 0);
+  }
+
   return [...cells.values()];
 }
 
@@ -331,6 +338,11 @@ function stepOf(name: string, a: Fields): string {
  * const packet = { packet: "p-1", schema: "1-0-0", sentAfter: 12, from, player: { id: "AAAAAAAAAAAAAAAAAAAAAA" }, session: { id: "s-1", sample: 1 }, records: [], dropped: 2 };
  * factsOf(packet, schema);
  * // { facts: [["packets.schema", "1-0-0", "", 1, 0], ["dropped.packets", "", "", 1, 0], ["dropped.records", "", "", 2, 0]], errors: [], steps: "" }
+ * @example
+ * // A packet that reports the split: one `dropped.reason` fact per reason, `k1` the reason.
+ * factsOf({ ...packet, dropped: 5, droppedBy: { "records.buffer": 3, "fields.removed": 2 } }, schema).facts;
+ * // [..., ["dropped.packets", "", "", 1, 0], ["dropped.records", "", "", 5, 0],
+ * //  ["dropped.reason", "records.buffer", "", 3, 0], ["dropped.reason", "fields.removed", "", 2, 0]]
  */
 export function factsOf(packet: Packet, schema: Schema): PacketFacts {
   const read = (): PacketFacts => {
