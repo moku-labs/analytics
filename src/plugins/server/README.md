@@ -142,8 +142,10 @@ kept in three places, with no migration and no further D1 call:
   reason with a cell, in the order of contract 01, then `other`. Always present; `[]` when no packet
   of the range carried the split.
 
-How to read it beside `dropped`: Σ `droppedBy[].count` is at most `dropped.records`, the difference
-being the losses of games that send no split. Σ `droppedBy[].packets` is not a number of packets:
+How to read it beside `dropped`: for a game that keeps the invariant, Σ `droppedBy[].count` equals
+its `dropped.records`, and the difference over a range is the losses of games that send no split.
+The server does not check the split against `dropped`, so a reader that subtracts clamps the
+difference at 0. Σ `droppedBy[].packets` is not a number of packets:
 a packet with two reasons is in both. `other` holds the reasons a newer game knows and this server
 does not. `records.off` also holds the records the server's own `control` switched off.
 

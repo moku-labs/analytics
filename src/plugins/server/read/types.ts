@@ -388,8 +388,10 @@ export type QualitySummary = {
   /**
    * The same losses by reason, from the games that send the split: the reasons with a cell in the
    * range, in the order of contract 01, then `other`. Always present, `[]` when no packet of the
-   * range carried the split. Its counts add up to at most `dropped.records`: older games send no
-   * split. A packet with two reasons is in the `packets` of both.
+   * range carried the split. For a game that keeps the invariant its counts add up to its
+   * `dropped.records`, and older games send no split, so the difference is their losses. The server
+   * does not check the split against `dropped`: a reader that subtracts clamps the difference at 0.
+   * A packet with two reasons is in the `packets` of both.
    */
   droppedBy: DroppedReason[];
   /** Packets by schema version. */

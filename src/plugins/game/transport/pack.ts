@@ -155,6 +155,8 @@ function splitOf(base: LossCounts, cuts: Fitted["cuts"]): LossCounts {
  */
 export function fitPacket(packet: Packet, limit: number, base: LossCounts): Fitted | undefined {
   const cuts = { records: 0, stacks: 0 };
+
+  // Measure the packet as it is now: set its loss split and total, and return the body when it fits.
   const measure = (): Fitted | undefined => {
     const split = splitOf(base, cuts);
     const counts = Object.values(split);
@@ -165,6 +167,7 @@ export function fitPacket(packet: Packet, limit: number, base: LossCounts): Fitt
     const body = JSON.stringify(packet);
     return utf8Length(body) <= limit ? { body, cuts: { ...cuts } } : undefined;
   };
+
   const errors = packet.records.filter(record => isError(record));
 
   // Cut 0: nothing, when the packet fits as it is.

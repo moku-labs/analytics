@@ -41,6 +41,41 @@ export function readKey(scope: Scope, key: StoreKey): unknown {
 }
 
 /**
+ * Reads one key as JSON and tells a damaged value from an absent one. A missing key and a storage
+ * that throws give `undefined`; a stored text that is not JSON gives `null`, a value the caller
+ * can take out. Where that difference does not matter, `readKey` reads the same key.
+ *
+ * @param scope - The module scope.
+ * @param key - The key.
+ * @returns The parsed value, `undefined` when nothing is stored, or `null` when the text is damaged.
+ * @example
+ * // moku.analytics.losses holds the text "{oops"
+ * readPresentKey(scope, "losses"); // null: present, and not JSON
+ * // moku.analytics.losses is not stored
+ * readPresentKey(scope, "losses"); // undefined
+ */
+export function readPresentKey(scope: Scope, key: StoreKey): unknown {
+  // Read the text: a storage that throws reads as nothing stored.
+  let text: string | null;
+  try {
+    text = scope.seams.storage.get(key);
+  } catch {
+    return undefined;
+  }
+
+  // No text: the key is absent.
+  if (typeof text !== "string") return undefined;
+
+  // Parse it: a text that is not JSON is present and damaged.
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    // oxlint-disable-next-line unicorn/no-null -- a damaged value: present, and not JSON
+    return null;
+  }
+}
+
+/**
  * Writes one key as JSON, synchronously. A full or throwing storage only loses the value; it is
  * counted once under `failures.storage`, which touches no storage itself.
  *

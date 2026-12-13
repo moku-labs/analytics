@@ -10,33 +10,21 @@ import type { LossCounts } from "../../../protocol";
 import { limits } from "../../../protocol";
 import { lossReasons } from "../../../protocol/losses";
 import { carry, markReported, unreportedOf } from "../state";
-import { isObject, removeKey, writeKey } from "../store";
+import { isObject, readPresentKey, removeKey, writeKey } from "../store";
 import type { Scope } from "../types";
 
 /** The key of the counts. */
 const lossesKey = "losses";
 
 /**
- * The stored value of the key, parsed, or `undefined` when nothing is stored. A storage that
- * throws reads as nothing stored; a text that is not JSON reads as `null`, a value to take out.
+ * Whether a stored count can be trusted: a whole number from 1. Zero is not a count here, so a
+ * stored zero is left out.
  *
- * @param scope - The module scope.
- * @returns The stored value, or `undefined`.
+ * @param value - The stored value of one reason.
+ * @returns Whether it is a whole number from 1.
  */
-function storedValue(scope: Scope): unknown {
-  let text: string | null;
-  try {
-    text = scope.seams.storage.get(lossesKey);
-  } catch {
-    return undefined;
-  }
-  if (typeof text !== "string") return undefined;
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    // oxlint-disable-next-line unicorn/no-null -- a damaged value: present, and not counts
-    return null;
-  }
+function isStoredCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1;
 }
 
 /**
@@ -51,9 +39,8 @@ function storedCounts(value: unknown): LossCounts {
   if (!isObject(value)) return counts;
   for (const reason of lossReasons) {
     const count = Object.hasOwn(value, reason) ? value[reason] : undefined;
-    if (typeof count === "number" && Number.isInteger(count) && count >= 1) {
-      counts[reason] = Math.min(count, limits.lossCount);
-    }
+    if (!isStoredCount(count)) continue;
+    counts[reason] = Math.min(count, limits.lossCount);
   }
   return counts;
 }
@@ -85,7 +72,7 @@ function erase(scope: Scope): boolean {
 export function loadLosses(scope: Scope): void {
   const { state } = scope;
   if (Object.keys(state.transport.carried).length > 0) return;
-  const value = storedValue(scope);
+  const value = readPresentKey(scope, lossesKey);
   if (value === undefined) return;
   const kept = storedCounts(value);
   if (erase(scope) && Object.keys(kept).length > 0) carry(state, kept);
