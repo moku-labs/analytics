@@ -316,9 +316,22 @@ function errorPartsOf(a: Fields): { type: string; message: string; frames: strin
  * // undefined
  */
 export function errorKeyOf(record: PacketRecord): string | undefined {
+  return errorOf(record)?.key;
+}
+
+/**
+ * The parts of an `error.*` record and the key counted under them, worked out once: the stack is
+ * split one time per record. The key text is written in `keyTextOf` only.
+ *
+ * @param record - A record of a packet.
+ * @returns The key and the three parts, or `undefined` for a record that is not `error.*`.
+ */
+function errorOf(
+  record: PacketRecord
+): { key: string; type: string; message: string; frames: string[] } | undefined {
   if (!record.name.startsWith("error.")) return undefined;
   const { type, message, frames } = errorPartsOf(record.a);
-  return keyTextOf(type, message, frames[0]);
+  return { key: keyTextOf(type, message, frames[0]), type, message, frames };
 }
 
 /**
@@ -346,16 +359,19 @@ export function entryKeyOf(entry: Pick<ErrorEntry, "type" | "message" | "frames"
 function errorsOf(records: readonly PacketRecord[]): ErrorEntry[] {
   const entries = new Map<string, ErrorEntry>();
   for (const [index, record] of records.entries()) {
-    const key = errorKeyOf(record);
-    if (key === undefined) continue;
-    const { type, message, frames } = errorPartsOf(record.a);
+    const error = errorOf(record);
+    if (!error) continue;
+    const { key, type, message, frames } = error;
     const entry = entries.get(key);
-    if (entry) entry.count += 1;
-    else {
-      const raw = fingerprintOf(type, frames);
-      const screen = keyOf(record.a.screen);
-      entries.set(key, { raw, type, message, frames, screen, count: 1, index });
+    if (entry) {
+      entry.count += 1;
+      continue;
     }
+
+    // A key seen for the first time: its entry is made from this record, the first one of the key.
+    const raw = fingerprintOf(type, frames);
+    const screen = keyOf(record.a.screen);
+    entries.set(key, { raw, type, message, frames, screen, count: 1, index });
   }
   return [...entries.values()];
 }

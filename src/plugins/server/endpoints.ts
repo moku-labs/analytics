@@ -119,7 +119,9 @@ function withIndex(input: object | undefined): object | undefined {
   if (!input || !("index" in input) || typeof input.index !== "string") return input;
   const text = input.index;
   const value = Number(text);
-  return Number.isInteger(value) && String(value) === text ? { ...input, index: value } : input;
+  const isTextIndex = Number.isInteger(value);
+  const isPlainDecimal = String(value) === text;
+  return isTextIndex && isPlainDecimal ? { ...input, index: value } : input;
 }
 
 /**

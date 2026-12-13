@@ -472,7 +472,8 @@ export function isPacketInput(input: unknown): input is PacketInput {
  */
 export function isRecordInput(input: unknown): input is RecordInput {
   // The `"index" in input` check only narrows the type; `Object.hasOwn` is the real test.
-  if (!isPacketInput(input) || !Object.hasOwn(input, "index") || !("index" in input)) return false;
+  if (!isPacketInput(input)) return false;
+  if (!Object.hasOwn(input, "index") || !("index" in input)) return false;
   const { index } = input;
   return typeof index === "number" && Number.isSafeInteger(index) && index >= 0;
 }

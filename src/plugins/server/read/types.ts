@@ -1262,9 +1262,8 @@ export type ReadRecordsApi = {
    * @returns The record with its trail, or `400`, `403`, `404`, `503` `stale`.
    * @example
    * ```ts
-   * // A person opens one error from the list and hands its address to a tool, not the whole packet.
-   * const [row] = found.value.rows;
-   * const one = await app.analytics.read.records.get(env, dev, { project: "mm7k2", packet: row.packet, index: row.index });
+   * // A person opens one error of the list by its address, not the whole packet.
+   * const one = await app.analytics.read.records.get(env, dev, { project: "mm7k2", packet: "p-7f3a", index: 2 });
    * one; // { ok: true, value: { packet: "p-7f3a", index: 2, issue: "412", record: { name: "error.exception", … }, trail: [{ name: "session.start", … }, { name: "progress.start", … }], … } }
    * ```
    */

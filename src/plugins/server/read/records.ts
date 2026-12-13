@@ -179,6 +179,17 @@ function isLinkedEntry(
 }
 
 /**
+ * Whether a value read back from the stored `issues` object is an issue number: a safe whole
+ * number above 0.
+ *
+ * @param id - The value.
+ * @returns Whether it is.
+ */
+function isIssueNumber(id: unknown): id is number {
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
+}
+
+/**
  * The issue id of each record of a stored packet, in the order of `packet.records`: the id of the
  * issue the record's error entry was linked to, as text, or `null`. A record is matched to its
  * entry by the key `errorsOf` counted it under (`errorKeyOf` against `entryKeyOf`), not by a
@@ -213,7 +224,7 @@ export function issuesOf(packet: StoredPacket, links: IssueLinks | undefined): (
     const key = errorKeyOf(record);
     const raw = key === undefined ? undefined : raws.get(key);
     const id = raw === undefined ? undefined : ownValue(issues, raw);
-    return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? String(id) : none;
+    return isIssueNumber(id) ? String(id) : none;
   });
 }
 
@@ -353,8 +364,6 @@ export async function readSession(
  * @param input - The project, the packet id and the record's index.
  * @param scope - The game database.
  * @returns The record with its trail.
- * @example
- * await readRecord({ project: "mm7k2", packet: "p-7f3a", index: 2 }, scope); // { ok: true, value: { packet: "p-7f3a", index: 2, issue: "412", record: { … }, trail: [ … ], … } }
  */
 export async function readRecord(
   input: RecordInput,
@@ -364,7 +373,9 @@ export async function readRecord(
   if (!found) return refused(404, "not-found");
   const { packet, links, ...columns } = found;
   const issue = issuesOf(packet, links)[input.index] ?? none;
+
   const row = rowOf(columns, packet, input.index, issue);
   if (!row) return refused(404, "not-found");
+
   return ok({ ...row, trail: packet.records.slice(0, input.index) });
 }
