@@ -39,16 +39,16 @@ async function storedCountries(test: Bench): Promise<string[]> {
 
 // Every case but the last starts on a day that already has a packet (`dayWithPacket`).
 describe("ingest rows", () => {
-  it("a new player's first packet writes 4", async () => {
+  it("a new player's first packet writes 5", async () => {
     const test = await dayWithPacket();
     const written = await rowsOf(test, () => send(test, packet("p-c-1", playerC)));
-    expect(written).toBe(4);
+    expect(written).toBe(5);
   });
 
-  it("a known player's first packet of the day writes 3", async () => {
+  it("a known player's first packet of the day writes 4", async () => {
     const test = await dayWithPacket();
     const written = await rowsOf(test, () => send(test, packet("p-a-2", playerA)));
-    expect(written).toBe(3);
+    expect(written).toBe(4);
   });
 
   it("the second packet of the day writes 2", async () => {
@@ -117,7 +117,7 @@ describe("ingest rows", () => {
     at("2026-12-01T10:00:00Z");
     const first = await rowsOf(test, () => send(test, packet("p-a-2", playerA)));
     const second = await rowsOf(test, () => send(test, packet("p-a-3", playerA)));
-    expect([first, second]).toEqual([4, 2]);
+    expect([first, second]).toEqual([5, 2]);
     const player = await rows(
       test.game,
       "SELECT last_month FROM players WHERE player = ?",

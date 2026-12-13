@@ -95,11 +95,15 @@ that stands still while the phone sleeps cannot keep a session going for hours. 
 app is in the background also stops the length at the background.
 
 The session note (key `trail`) is written at the start, at every background and resume, and at an
-error. It carries the current screen at every write, and `seconds` and `state` (below) only when
-written in the background. A session the system killed is closed by the next start with a late
-`session.end`: `status`, its `session` id, `screen` when the note has it, and `seconds` and `state`
-when it was killed in the background. A session killed in the foreground has no length. The late end takes the day and the
-version of the next start's packet.
+error. It carries the current screen and the time of its write (`at`, the device clock in
+milliseconds) at every write, and `seconds` and `state` (below) only when written in the background.
+A session the system killed is closed by the next start with a late `session.end`: `status`, its
+`session` id, `screen` when the note has it, `seconds` and `state` when it was killed in the
+background, and `ago`, the seconds from the last write of the note to that start. `ago` is left out
+when the note has no time (an older install) and when the device clock went back since; the own end
+of a session never has it. A session killed in the foreground has no length. The late end takes the
+version of the next start's packet, and its day is the day of the note's last write when the server
+knows `ago`.
 
 `state` is a short text that says where the player is (level, step, live events), built by the
 game's own function `config.state` (type `StateReader`, exported from `@moku-labs/analytics/game`).

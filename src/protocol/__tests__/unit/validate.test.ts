@@ -371,6 +371,40 @@ describe("held, the event of log.unknown, and an old server", () => {
     expect(result.packet.records.map(({ a }) => a)).toEqual([{ status: "ok" }, {}]);
     expect(result.droppedFields).toBe(2);
   });
+
+  // Catches `ago` missing from the family table: the late end's field would be dropped as
+  // unknown and the crash would fall on the day of the next launch.
+  it("checkPacket: a session.end with ago 43200 keeps it in the clean packet", () => {
+    const late = record("session.end", { status: "abnormal", session: "s-old", ago: 43_200 });
+    const result = okOf(checkPacket(packetOf([late]), schema, defaultSwitches));
+    expect(result.packet.records.map(({ a }) => a)).toEqual([
+      { status: "abnormal", session: "s-old", ago: 43_200 }
+    ]);
+    expect(result.droppedFields).toBe(0);
+  });
+
+  // Catches a deploy order that loses the record: a server whose table has no `ago` must drop the
+  // field and keep the record (the default switch), not refuse or quarantine the packet.
+  it("checkPacket: a server table without ago drops the field and keeps the record", () => {
+    const older = {
+      ...schema,
+      fields: {
+        ...schema.fields,
+        "session.end": {
+          status: ["ok", "exited", "unhandled", "crashed", "abnormal"],
+          screen: "identifier",
+          session: "identifier",
+          seconds: "number"
+        }
+      }
+    } as const;
+    const late = record("session.end", { status: "abnormal", session: "s-old", ago: 43_200 });
+    const result = okOf(checkPacket(packetOf([late]), older, defaultSwitches));
+    expect(result.packet.records.map(({ a }) => a)).toEqual([
+      { status: "abnormal", session: "s-old" }
+    ]);
+    expect(result.droppedFields).toBe(1);
+  });
 });
 
 describe("isPacket: a three-letter region is not-a-packet", () => {

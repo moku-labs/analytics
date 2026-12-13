@@ -316,6 +316,7 @@ const cases: Case[] = [
     body: { id: P1 },
     check: body => {
       expect(keysOf(body as object)).toEqual([
+        "calendar",
         "country",
         "days",
         "firstDay",
@@ -331,7 +332,14 @@ const cases: Case[] = [
     route: `${game}/players/export`,
     body: { id: P1 },
     check: body => {
-      expect(keysOf(body as object)).toEqual(["days", "issues", "more", "packets", "player"]);
+      expect(keysOf(body as object)).toEqual([
+        "calendar",
+        "days",
+        "issues",
+        "more",
+        "packets",
+        "player"
+      ]);
       expect(body).toMatchObject({ more: false, issues: [] });
       // P1's packets 1, 3, 11 and 12 of the fixture.
       expect((body as { packets: unknown[] }).packets).toHaveLength(4);

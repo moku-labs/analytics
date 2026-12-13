@@ -141,8 +141,9 @@ describe("forget: read bounds", { timeout: 60_000 }, () => {
   it("forget: an ending slice reads at most the measured rows", async () => {
     const test = await fiftyBench();
     for (const player of fifty) await forget(test, player);
-    // 2243: the 33-day put-back probe of `player_days` for each of the 50 ids is 1650 of it.
-    expect(readIn(await pass(test), "ending")).toEqual([2243]);
+    // 2312: the 33-day put-back probe of `player_days` for each of the 50 ids is 1650 of it; the
+    // two gated deletes of `player_calendar` (an empty table here) 69.
+    expect(readIn(await pass(test), "ending")).toEqual([2312]);
   });
 
   // Catches a sweep that walks the packets once per id: a flood of requests would then outrun any
@@ -151,7 +152,7 @@ describe("forget: read bounds", { timeout: 60_000 }, () => {
     // Each bench is made after the pass before it ends: they share one local database.
     const one = await fiftyBench();
     await forget(one, fifty[0] ?? "");
-    expect(reads(await pass(one))).toEqual({ walking: 249, ending: 128 });
+    expect(reads(await pass(one))).toEqual({ walking: 249, ending: 164 });
     // 50 pending ids of which only the first has packets: the walk reads the same packets as for
     // the single id; only the scan of the 50 forget rows by each statement is added. A walk per id
     // would multiply the walking reads by 50.
@@ -167,12 +168,13 @@ describe("forget: read bounds", { timeout: 60_000 }, () => {
       .bind(...others)
       .run();
     // walking 788 = 249 + 539: each of the 11 statements of the three walking steps that name
-    // `forget WHERE pass = 1` scans its 49 more rows once. ending 2145: the 33-day put-back probe
-    // of the 50 ids is 1650 of it; quarantine is read once either way.
-    expect(reads(await pass(pending))).toEqual({ walking: 788, ending: 2145 });
+    // `forget WHERE pass = 1` scans its 49 more rows once. ending 2214: the 33-day put-back probe
+    // of the 50 ids is 1650 of it, the two gated deletes of `player_calendar` 69; quarantine is
+    // read once either way.
+    expect(reads(await pass(pending))).toEqual({ walking: 788, ending: 2214 });
     const many = await fiftyBench();
     for (const player of fifty) await forget(many, player);
     // The 50 active ids delete 150 packets and 150 player_days rows: the rest of the difference.
-    expect(reads(await pass(many))).toEqual({ walking: 1131, ending: 2243 });
+    expect(reads(await pass(many))).toEqual({ walking: 1131, ending: 2312 });
   });
 });

@@ -120,12 +120,42 @@ A `records.search` row carries, beside the record:
 | `receivedAt` | Server time the packet was received, ms (`packets.received_at`). |
 | `sentAfter` | The packet's: seconds from the session start to the packing of the packet. |
 | `held` | The packet's: seconds it waited on the phone before it was sent; `null` for a packet of a client before 0.0.6, which does not send it. |
-| `at` | Server time of the record, ms: `receivedAt - round((held ?? 0) * 1000) - round((sentAfter - record.t) * 1000)`. |
+| `at` | Server time of the record, ms: `receivedAt - round((held ?? 0) * 1000) - round((sentAfter - record.t) * 1000)`; for a late `session.end` whose `ago` is above 0 also `- round(ago * 1000)`. |
 | `atExact` | `true` when the packet has `held`; `false`: `at` leaves out the wait on the phone and is approximate. |
+
+`ago` is sent on the late `session.end` the next start writes for a session the system killed: the
+seconds from the last write of that session's note to the start. So the row of the crash carries the
+time the session was last alive, not the time of the next launch, and falls on the same day as its
+calendar cell. A row's `day` stays the day the packet was stored, the day a search by range finds
+it under.
 
 `records.session` and the packets of `players.export` carry `receivedAt`; a packet's `held` comes
 with its stored body. The read adds the `received_at` column of the rows it already reads: no
 other row is read.
+
+### A player's calendar
+
+`players.get` and `players.export` carry `calendar` beside `days`. `days` are the days the server
+stored a packet of the player on (`player_days`: the index of the player's packets, which export,
+delete and history walk). `calendar` are the days the player played on: one cell
+`{ day, version, crashed, paid }` a day, by the server time of the records (`at` above), sorted by
+day. A packet held on the phone over midnight gives a cell on the day of play; a crash reported by
+the next launch marks the day the session was last alive.
+
+- Ingest writes the cells into `player_calendar` in the packet's batch, gated as the player
+  statements are, so a repeat writes nothing: at most 2 days a packet (the newest; an older day's
+  flags count on the older of the two), never a day more than 7 days before the server's day or
+  after it (such a record counts on the server's day). A player's active day costs 2 more written
+  rows than before (the row and its delete).
+- Rows already stored are not re-dated. Until the first retention run of a server that writes the
+  calendar (it writes the `calendar` cursor once), every stored day is a cell too; after it, only
+  the stored days up to that day are, so those cells can show the arrival day as well until their
+  `player_days` rows leave, at most 32 days.
+- The rows are kept 32 days, at most 3 days of them deleted a night; `players.delete` and the
+  forget sweep delete an id's rows with its other rows.
+- The player numbers (`players.active`, `.new`, `.crashed`, `.payers`, retention, the rolling
+  windows, `players.unique`) stay by the day of arrival, from `player_days`.
+- The read adds two statements to the batch that reads what is held: no D1 call is added.
 
 ### The issue and the index of a record
 
@@ -386,7 +416,9 @@ a slice), and every step changes the cursor by compare-and-set, so two invocatio
 deletion. An invocation stops at 20 s, at 50 D1 calls, at `limits.forgetRead` rows read in
 `deletes.read`, or at a tenth of the budget in `deletes.rows` while no request is 7 days old. An id
 whose packet landed on a day the pass did not walk is put back for the next pass, one hour later.
-`players.get`, `players.export` and `players.history` of an id with a `forget` row answer `404`;
+An ending slice also deletes the `player_calendar` rows of its ids: the 33 days by the key, then
+every older day, so a cell of a packet that landed during the pass goes too. `players.get`,
+`players.export` and `players.history` of an id with a `forget` row answer `404`;
 `quality.summary` carries `deletes`.
 
 Ingest stores a packet on the newest stored day when the clock is behind it, so the days of

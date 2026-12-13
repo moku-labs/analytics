@@ -17,6 +17,7 @@ const gameTables = [
   "metrics",
   "metrics_detail",
   "packets",
+  "player_calendar",
   "player_days",
   "players",
   "quarantine",
@@ -82,5 +83,15 @@ describe("migrations", () => {
     await migrate(shared, "shared/0001_init.sql");
     await migrate(shared, "shared/0001_init.sql");
     expect(await tablesOf(shared)).toEqual(sharedTables);
+  });
+
+  // Catches a game migration that cannot run again on a live database (an `ALTER TABLE … ADD
+  // COLUMN`, a `CREATE TABLE` without `IF NOT EXISTS`): the deploy step applies the whole file to
+  // every live game database before the worker.
+  it("applying the game migration twice in a row succeeds", async () => {
+    const { game } = await bench();
+    await migrate(game, "game/0001_init.sql");
+    await migrate(game, "game/0001_init.sql");
+    expect(await tablesOf(game)).toEqual(gameTables);
   });
 });

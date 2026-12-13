@@ -40,13 +40,32 @@ export type Trail = {
    * note written in the foreground and in a note of an install before contract 0.12.0.
    */
   state?: string;
+  /**
+   * The device wall clock in milliseconds (`seams.now()`) at the write of the note, so the next
+   * start can say how long ago the session was last alive (`ago` of the late `session.end`).
+   * Absent in a note of an install before this field.
+   *
+   * @example
+   * const trail: Trail = { id: "s-91c2", background: false, error: false, kept: true, at: 1_765_620_000_000 };
+   */
+  at?: number;
 };
+
+/**
+ * Whether a stored value is a finite number `>= 0`.
+ *
+ * @param value - The stored value.
+ * @returns True for a finite number `>= 0`.
+ */
+function isNonNegativeNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
 
 /**
  * Reads the trail a previous start left, or `undefined` when there is none or it is unreadable.
  * `seconds` is read when it is a finite number `>= 0`, `screen` when it is a non-empty string,
- * `state` when it is a state text (`isStateText`): a damaged note or one written by hand is not
- * trusted.
+ * `state` when it is a state text (`isStateText`), `at` when it is a finite number `>= 0`: a
+ * damaged note or one written by hand is not trusted.
  *
  * @param scope - The module scope.
  * @returns The trail, or `undefined`.
@@ -64,13 +83,15 @@ export function readTrail(scope: Scope): Trail | undefined {
 
   // The length and the screen of a trail of 0.0.6 or later, when they hold a value.
   const { seconds, screen } = stored;
-  if (typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0) {
-    trail.seconds = seconds;
-  }
+  if (isNonNegativeNumber(seconds)) trail.seconds = seconds;
   if (typeof screen === "string" && screen !== "") trail.screen = screen;
 
   // The state of the last background, of a note of contract 0.12.0 or later.
   if (isStateText(stored.state)) trail.state = stored.state;
+
+  // The time of the write: a finite number `>= 0`, as the time of a queued packet is.
+  const { at } = stored;
+  if (isNonNegativeNumber(at)) trail.at = at;
   return trail;
 }
 

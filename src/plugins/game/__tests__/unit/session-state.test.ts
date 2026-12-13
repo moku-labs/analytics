@@ -597,7 +597,8 @@ describe("sessions: the state of a background", () => {
     const next = play(undefined, { fake });
     expect(next.state.records.buffer[0]?.a).toEqual({
       status: "abnormal",
-      session: parts.state.sessions.session?.id
+      session: parts.state.sessions.session?.id,
+      ago: 0
     });
   });
 

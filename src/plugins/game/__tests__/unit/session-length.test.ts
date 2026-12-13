@@ -158,7 +158,8 @@ describe("sessions: the late end of a killed session", () => {
       status: "exited",
       session: id,
       seconds: 42,
-      screen: "board"
+      screen: "board",
+      ago: 0
     });
   });
 
@@ -179,7 +180,8 @@ describe("sessions: the late end of a killed session", () => {
     expect(next.state.records.buffer[0]?.a).toEqual({
       status: "abnormal",
       session: id,
-      screen: "board"
+      screen: "board",
+      ago: 0
     });
   });
 
@@ -215,5 +217,84 @@ describe("sessions: the late end of a killed session", () => {
     leaveTrail(fake, { id: "s-old", background: true, ...left });
     const next = started(fake);
     expect(next.state.records.buffer[0]?.a).toEqual({ status: "exited", session: "s-old" });
+  });
+});
+
+describe("sessions: ago on the late end", () => {
+  // Bug: `ago` is missing from the late end, or counted in milliseconds, so the server cannot put
+  // the crash on the day the session was last alive.
+  it("a start 12 hours after a kill in the background closes it with ago 43200", () => {
+    const fake = fakeSeams();
+    const killed = started(fake);
+    pass(fake, 42 * second);
+    toBackground(killed);
+    pass(fake, 12 * 3600 * second);
+
+    const next = started(fake);
+
+    expect(next.state.records.buffer[0]?.a).toMatchObject({ seconds: 42, ago: 43_200 });
+  });
+
+  // Bug: `ago` is taken from the session's start (or its first background) instead of the last
+  // write of the note, so a session resumed and killed later is put hours too far back.
+  it("a start after a kill in the foreground has ago from the last resume", () => {
+    const fake = fakeSeams();
+    const killed = started(fake);
+    pass(fake, 10 * second);
+    toBackground(killed);
+    pass(fake, 5 * second);
+    toForeground(killed);
+    pass(fake, 100 * second);
+
+    const next = started(fake);
+
+    expect(next.state.records.buffer[0]?.a).toMatchObject({ status: "abnormal", ago: 100 });
+  });
+
+  // Bug: an invented `ago` (0 or the session's age) for a note an older install wrote, which holds
+  // no time of its write.
+  it("a note without at (an older install) gives a late end without ago", () => {
+    const fake = fakeSeams();
+    leaveTrail(fake, { id: "s-old", background: true, seconds: 42 });
+    const next = started(fake);
+    expect(next.state.records.buffer[0]?.a).toEqual({
+      status: "exited",
+      session: "s-old",
+      seconds: 42
+    });
+    expect(next.state.records.buffer[0]?.a).not.toHaveProperty("ago");
+  });
+
+  // Bug: a device clock that went back gives a negative `ago`, which the server would read as a
+  // time in the future or drop.
+  it("a device clock that went back gives a late end without ago", () => {
+    const fake = fakeSeams();
+    const killed = started(fake);
+    pass(fake, 42 * second);
+    toBackground(killed);
+    fake.clock.now -= 3600 * second;
+
+    const next = started(fake);
+
+    expect(next.state.records.buffer[0]?.a).toMatchObject({ seconds: 42 });
+    expect(next.state.records.buffer[0]?.a).not.toHaveProperty("ago");
+  });
+
+  // Bug: a damaged note is trusted: a text, a negative time or a time that is no number (NaN and
+  // Infinity are stored as null) becomes an `ago`.
+  it.each([
+    { kind: "text", at: "1700000000000" },
+    { kind: "negative", at: -1 },
+    { kind: "not a number", at: Number.NaN },
+    { kind: "infinite", at: Number.POSITIVE_INFINITY }
+  ])("a stored at that is $kind is not read", ({ at }) => {
+    const fake = fakeSeams();
+    leaveTrail(fake, { id: "s-old", background: true, seconds: 42, at });
+    const next = started(fake);
+    expect(next.state.records.buffer[0]?.a).toEqual({
+      status: "exited",
+      session: "s-old",
+      seconds: 42
+    });
   });
 });

@@ -116,8 +116,9 @@ describe("forget: the run", { timeout: 60_000 }, () => {
     const done = await test.app.analytics.forget.run(test.env);
     const deleted = done.games.find(game => game.packets > 0);
     expect(deleted).toMatchObject({ packets: 3 });
-    // Rows deleted: 3 packets, 1 quarantine row, 3 player_days rows, 1 pair and 2 forget rows.
-    expect(await forgetRuns(test)).toEqual([{ rows: 10, note: { requestsLeft: 0, overdue: 0 } }]);
+    // Rows deleted: 3 packets, 1 quarantine row, 3 player_days rows, 1 pair, 3 player_calendar
+    // rows and 2 forget rows.
+    expect(await forgetRuns(test)).toEqual([{ rows: 13, note: { requestsLeft: 0, overdue: 0 } }]);
     await forget(test, "Bb".padEnd(22, "x"));
     await send(test, packet("p-x-1", "Bb".padEnd(22, "x")));
     await forget(test, "Bb".padEnd(22, "x"));
@@ -137,8 +138,9 @@ describe("forget: the run", { timeout: 60_000 }, () => {
     });
     expect(answer.status).toBe(200);
     expect(answer.body).toMatchObject({ deleted: { packets: 3, player: 1 }, more: false });
-    // Measured: the batch's `meta.rows_written` (9) and the counter's own row.
-    expect(await counterOf(test.game, today, "deletes.rows")).toBe(100_000 + 10);
+    // Measured: the batch's `meta.rows_written` (12, the 3 player_calendar rows included) and the
+    // counter's own row.
+    expect(await counterOf(test.game, today, "deletes.rows")).toBe(100_000 + 13);
   });
 
   // Catches a throw out of the run, or a half-done step.

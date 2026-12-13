@@ -23,9 +23,9 @@ describe("issue players", () => {
     await send(test, packet("p-0", playerB));
     const sent = withErrors("p-1", playerA, ["a", "b", "c", "d"]);
     const written = await rowsOf(test, () => send(test, sent));
-    // On a day that has a packet, a new player's first packet writes 4 (spec 04); the first 3
-    // errors 1 each.
-    expect(written).toBe(4 + 3);
+    // On a day that has a packet, a new player's first packet writes 5 (spec 04, its calendar row
+    // included); the first 3 errors 1 each.
+    expect(written).toBe(5 + 3);
     const pairs = await rows<{ raw: string; player: string; month: string }>(
       test.game,
       "SELECT raw, player, month FROM issue_players"
@@ -63,8 +63,8 @@ describe("issue players", () => {
     expect(await rows(test.game, "SELECT players FROM issue_raw")).toEqual([{ players: 1000 }]);
     expect(await rows(test.game, "SELECT players FROM issues")).toEqual([{ players: 1000 }]);
 
-    // A new player's first packet writes its 4 rows and no pair.
-    expect(await rowsOf(test, () => send(test, withErrors("p-2", playerB, ["a"])))).toBe(4);
+    // A new player's first packet writes its 5 rows and no pair.
+    expect(await rowsOf(test, () => send(test, withErrors("p-2", playerB, ["a"])))).toBe(5);
     expect(
       await rows(test.game, "SELECT COUNT(*) AS n FROM issue_players WHERE player = ?", playerB)
     ).toEqual([{ n: 0 }]);

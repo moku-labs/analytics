@@ -61,19 +61,22 @@ function foregroundSeconds(session: SessionState, ticks: number): number {
  * @param screen - The current flow node, `""` for none.
  * @param seconds - The foreground seconds at the background, `undefined` in the foreground.
  * @param state - The state text of the current background, `undefined` for none.
+ * @param at - The device wall clock in milliseconds at the write.
  * @returns The note.
  */
 function trailOf(
   session: SessionState,
   screen: string,
   seconds: number | undefined,
-  state: string | undefined
+  state: string | undefined,
+  at: number
 ): Trail {
   return {
     id: session.id,
     background: session.background,
     error: session.error,
     kept: session.kept,
+    at,
     ...(seconds === undefined ? {} : { seconds }),
     ...(screen === "" ? {} : { screen }),
     ...(state === undefined ? {} : { state })
@@ -83,22 +86,32 @@ function trailOf(
 /**
  * The fields of the late `session.end` of a session the note left open: its status and id, the
  * screen when the note has it, and, when it was killed in the background, its seconds and the
- * state text of that background unless the text holds the new session's player id.
+ * state text of that background unless the text holds the new session's player id. `ago` is the
+ * seconds from the last write of the note to the new session's start, worked out as `held` of a
+ * queued packet is: absent for a note with no time of its write and for a device clock that went
+ * back since.
  *
  * @param previous - The note.
  * @param player - The player id of the session that begins.
+ * @param startedAt - The device wall clock in milliseconds at the start of the session that begins.
  * @returns The fields of the record.
  */
-function lateEndOf(previous: Trail, player: string): { [field: string]: FieldValue } {
-  const { screen, seconds, state } = previous;
+function lateEndOf(
+  previous: Trail,
+  player: string,
+  startedAt: number
+): { [field: string]: FieldValue } {
+  const { screen, seconds, state, at } = previous;
   const keptLength = previous.background && seconds !== undefined;
   const keptState = previous.background && state !== undefined && !holdsPlayer(state, player);
+  const keptAgo = at !== undefined && startedAt >= at;
   return {
     status: endStatusOf(previous),
     session: previous.id,
     ...(screen === undefined ? {} : { screen }),
     ...(keptLength ? { seconds } : {}),
-    ...(keptState ? { state } : {})
+    ...(keptState ? { state } : {}),
+    ...(keptAgo ? { ago: Math.round(startedAt - at) / secondMs } : {})
   };
 }
 
@@ -132,7 +145,13 @@ export function createSessionsApi(
     const seconds = session.background
       ? foregroundSeconds(session, lengthTicks(session))
       : undefined;
-    const note = trailOf(session, state.core.screen, seconds, state.sessions.backgroundState);
+    const note = trailOf(
+      session,
+      state.core.screen,
+      seconds,
+      state.sessions.backgroundState,
+      seams.now()
+    );
     writeTrail(scope, note);
   };
 
@@ -192,7 +211,7 @@ export function createSessionsApi(
 
     // Close the session the trail left open, when both sessions are sampled in.
     if (previous?.kept && session.kept) {
-      records.add("session.end", "info", "session", lateEndOf(previous, player));
+      records.add("session.end", "info", "session", lateEndOf(previous, player, session.startedAt));
     }
 
     // Announce the start once the network is open, and write the trail.

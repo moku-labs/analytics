@@ -609,8 +609,10 @@ export type RecordsQuery = RangeInput & {
  * One row of `records.search`. A packet is referenced by its string packet id (contract 10 §11,
  * D17, D18). The row carries the time of its record (delta T4): `at`, worked out on the server
  * from the time the packet was received, how long it waited on the phone (`held`, clients of 0.0.6
- * and later) and the record's place in the session (`sentAfter - record.t`). A packet of an older
- * client has no `held`: `at` then leaves the wait out and `atExact` is `false`. It also carries the
+ * and later), the record's place in the session (`sentAfter - record.t`) and, for a late
+ * `session.end`, how long before the start the killed session was last alive (`ago`). A packet of
+ * an older client has no `held`: `at` then leaves the wait out and `atExact` is `false`. `day` is
+ * the day the packet was stored, the day a search by range finds it under. It also carries the
  * `build` and the `commit` of its packet, read from the stored body, the place of its record in the
  * stored packet (`index`, so `{ packet, index }` is the address `records.get` reads) and the id of
  * the issue its record was counted in (`issue`).
@@ -619,7 +621,7 @@ export type RecordsQuery = RangeInput & {
  * const row: RecordRow = { day: "2026-12-05", version: "1.0.3", build: 31, commit: "a1b2c3d", device: "SM-A266B", session: "s-91c2", packet: "p-7f3a", receivedAt: 1_765_000_000_000, sentAfter: 100, held: 7200, at: 1_764_992_740_000, atExact: true, index: 2, issue: "412", record };
  */
 export type RecordRow = {
-  /** UTC day. */
+  /** UTC day: the day the packet was stored; `at` is the time of the record. */
   day: string;
   /** App version. */
   version: string;
@@ -645,7 +647,9 @@ export type RecordRow = {
   held: number | null;
   /**
    * Server time of the record, ms:
-   * `receivedAt - round((held ?? 0) * 1000) - round((sentAfter - record.t) * 1000)`.
+   * `receivedAt - round((held ?? 0) * 1000) - round((sentAfter - record.t) * 1000)`, and for a
+   * late `session.end` with an `ago` above 0 also `- round(ago * 1000)`: the time the killed
+   * session was last alive, the time its calendar cell is on.
    */
   at: number;
   /** `true` when the packet has `held`, so `at` counts the wait; `false`: `at` is approximate. */
@@ -1296,7 +1300,8 @@ export type ReadPlayersApi = {
    */
   unique(env: WorkerEnv, actor: Actor, input: UniqueQuery): Promise<ReadResult<UniqueAnswer>>;
   /**
-   * One player's row and held days. Admin, dev.
+   * One player's row, held days (`days`, the days a packet was stored on) and calendar
+   * (`calendar`, the days the player played on, by the server time of the records). Admin, dev.
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
@@ -1304,9 +1309,10 @@ export type ReadPlayersApi = {
    * @returns The player, or `403`, `404`.
    * @example
    * ```ts
-   * // Support asks what is held for the id a player mailed in.
+   * // Support asks what is held for the id a player mailed in: played on the evening of 12-12,
+   * // the packets sent at the next launch.
    * const player = await app.analytics.read.players.get(env, dev, { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" });
-   * player; // { ok: true, value: { firstDay: "2026-11-02", lastMonth: "2026-12", days: [ … ], … } }
+   * player; // { ok: true, value: { firstDay: "2026-11-02", lastMonth: "2026-12", days: [{ day: "2026-12-13", … }], calendar: [{ day: "2026-12-12", version: "1.0.3", crashed: true, paid: false }, { day: "2026-12-13", … }], … } }
    * ```
    */
   get(env: WorkerEnv, actor: Actor, input: PlayerIdInput): Promise<ReadResult<PlayerView>>;
@@ -1320,7 +1326,7 @@ export type ReadPlayersApi = {
    * @example
    * ```ts
    * const part = await app.analytics.read.players.export(env, admin, { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" });
-   * part; // { ok: true, value: { player: { … }, days: [ … ], packets: [ … ], issues: [{ raw: "9f2c41aa…", month: "2026-12" }], more: false } }
+   * part; // { ok: true, value: { player: { … }, days: [ … ], calendar: [{ day: "2026-12-12", version: "1.0.3", crashed: true, paid: false }, …], packets: [ … ], issues: [{ raw: "9f2c41aa…", month: "2026-12" }], more: false } }
    * ```
    */
   export(env: WorkerEnv, actor: Actor, input: PlayerInput): Promise<ReadResult<PlayerExport>>;

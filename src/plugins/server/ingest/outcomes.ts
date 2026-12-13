@@ -8,6 +8,7 @@ import type { CheckResult, Packet } from "../../../protocol";
 import { controlOf } from "../budget";
 import { isoWeek } from "../calendar";
 import { answerJson } from "../http";
+import { calendarOf } from "../player-calendar";
 import { rowsOf, usedOf } from "../sql";
 import type {
   BudgetStep,
@@ -127,7 +128,8 @@ export async function quarantine(
 }
 
 /**
- * The player facts of a clean packet.
+ * The player facts of a clean packet, with the played days of its records (`calendarOf`) beside
+ * the handler's day.
  *
  * @param clean - The `ok` verdict.
  * @param passed - The request that passed the layers.
@@ -147,7 +149,8 @@ function factsOf(clean: Clean, passed: Passed): PlayerFacts {
     country: passed.country,
     sample: session.sample,
     crashed: clean.flags.crashed,
-    paid: clean.flags.paid
+    paid: clean.flags.paid,
+    calendar: calendarOf(clean.packet, passed.now, passed.day)
   };
 }
 

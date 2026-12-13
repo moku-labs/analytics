@@ -305,20 +305,30 @@ function termDeletes(database: D1Database, row: ProjectRow, today: string): Boun
 }
 
 /**
- * The statements past the bounded deletes: `player_days` past 32 days (at most 3 days of them),
- * and `days.raw`.
+ * The statements past the bounded deletes: `player_days` and `player_calendar` past 32 days (at
+ * most 3 days of each), the `calendar` cursor written once (the day of the first run that kept the
+ * calendar; never moved after), and `days.raw`.
  *
  * @param database - The game database.
  * @param today - Server UTC day.
  * @returns The statements.
  */
 function closingStatements(database: D1Database, today: string): D1PreparedStatement[] {
+  const firstKept = addDays(today, 1 - playerDaysKept);
   return [
     database
       .prepare(
         "DELETE FROM player_days WHERE day < ? AND day < (SELECT date(MIN(day), '+3 days') FROM player_days)"
       )
-      .bind(addDays(today, 1 - playerDaysKept)),
+      .bind(firstKept),
+    database
+      .prepare(
+        "DELETE FROM player_calendar WHERE day < ? AND day < (SELECT date(MIN(day), '+3 days') FROM player_calendar)"
+      )
+      .bind(firstKept),
+    database
+      .prepare("INSERT OR IGNORE INTO cursors (name, value) VALUES ('calendar', ?)")
+      .bind(today),
     database.prepare(
       "UPDATE days SET raw = (SELECT day FROM days WHERE first_id <= (SELECT MIN(id) FROM packets) ORDER BY first_id DESC LIMIT 1) WHERE day = (SELECT MAX(day) FROM days) AND raw IS NOT (SELECT day FROM days WHERE first_id <= (SELECT MIN(id) FROM packets) ORDER BY first_id DESC LIMIT 1)"
     )
@@ -439,8 +449,8 @@ async function pruneAudit(
 type TermsDone = { rows: number; work: number[]; more: boolean };
 
 /**
- * The second batch: the bounded deletes by term, `player_days` and `days.raw`, then the player and
- * issue deletes.
+ * The second batch: the bounded deletes by term, `player_days`, `player_calendar`, the `calendar`
+ * cursor and `days.raw`, then the player and issue deletes.
  *
  * @param database - The game database.
  * @param row - The project row.

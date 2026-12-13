@@ -244,6 +244,18 @@ CREATE TABLE IF NOT EXISTS player_days (
   PRIMARY KEY (day, player)
 ) WITHOUT ROWID;
 
+-- One row per player per played day (spec 04, a player's calendar): the UTC day a record of the
+-- player happened on by server time, at most 7 days before the day it was written and never after
+-- it, kept 32 days. Written beside `player_days`, which keeps the day each packet was stored on.
+CREATE TABLE IF NOT EXISTS player_calendar (
+  day TEXT NOT NULL,
+  player TEXT NOT NULL,
+  version TEXT NOT NULL,
+  crashed INTEGER NOT NULL DEFAULT 0,
+  paid INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, player)
+) WITHOUT ROWID;
+
 -- One row per deletion asked by the game that is not finished (delta spec A2): `day` is the UTC day
 -- the request was taken, `pass` is 0 (waiting), 1 (in the running pass) or 2 (put back because a
 -- packet of the id landed meanwhile). An ending batch of its pass deletes it.

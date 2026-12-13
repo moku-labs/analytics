@@ -7,6 +7,7 @@
  */
 import { deleteRowsName, overdueDays, playerDaysKept, readName } from "../bounds";
 import { addDays, dayOf } from "../calendar";
+import { calendarDrops } from "../player-calendar";
 import { rowsOf } from "../sql";
 import { dropForgotten, playerCallIds } from "../store";
 import type { ProjectRow } from "../types";
@@ -292,7 +293,8 @@ function walkingWork(database: D1Database, cursor: Cursor, head: Head, was: stri
 
 /**
  * The statements of an ending slice past its packets: quarantine, issue pairs, players, the
- * put-back of an id with work left, `player_days` past their term, then the `forget` rows.
+ * slice's `player_calendar` rows (`calendarDrops`: the 33 days by the key, then every older day),
+ * the put-back of an id with work left, `player_days` past their term, then the `forget` rows.
  *
  * @param database - The game database.
  * @param ids - The slice.
@@ -323,6 +325,10 @@ function sliceStatements(
       statement: statement(`DELETE FROM issue_players WHERE player IN (${list})`, ...ids)
     },
     { kind: "rows", statement: statement(`DELETE FROM players WHERE player IN (${list})`, ...ids) },
+    ...calendarDrops(ids, today).map(drop => ({
+      kind: "rows" as const,
+      statement: statement(drop.sql, ...drop.values)
+    })),
     {
       kind: "none",
       statement: statement(

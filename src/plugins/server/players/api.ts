@@ -6,6 +6,8 @@
  * call: oldest first for the export and the delete, newest first for the history.
  */
 import { addDeleteRows, playerDaysKept } from "../bounds";
+import { keptDays } from "../forget/sql";
+import { calendarDrops } from "../player-calendar";
 import { rowsOf, whereOf } from "../sql";
 import {
   dropPlayer,
@@ -189,19 +191,43 @@ type StoredPlayer = {
 /** A range of one day as the query returns it. */
 type StoredRange = IdRange & { day: string; open: number };
 
-/** A `player_days` row as stored. */
+/** A `player_days` or `player_calendar` row as stored. */
 type StoredDay = { day: string; version: string; crashed: number; paid: number };
+
+/**
+ * The two statements that read a player's calendar: the id's `player_calendar` rows on the 33 days
+ * a statement reads (`keptDays`, one key seek each), and the `calendar` cursor, the day of the
+ * first retention run of a server that writes the calendar.
+ *
+ * @param database - The game database.
+ * @param id - The exact player id.
+ * @param today - Server UTC day.
+ * @returns The two statements.
+ */
+function calendarReads(database: D1Database, id: string, today: string): D1PreparedStatement[] {
+  const kept = keptDays(today);
+  return [
+    database
+      .prepare(
+        `SELECT day, version, crashed, paid FROM player_calendar WHERE day IN (${kept.map(() => "?").join(", ")}) AND player = ?`
+      )
+      .bind(...kept, id),
+    database.prepare("SELECT value FROM cursors WHERE name = 'calendar'")
+  ];
+}
 
 /**
  * The statements that read a player: the row, the held days, the id ranges of those days, whether
  * a deletion asked by the game is running for the id (a `forget` row), and the open day (the
- * newest of `days`) with its first id.
+ * newest of `days`) with its first id; with `today`, the two statements of its calendar at the end
+ * (`calendarReads`).
  *
  * @param database - The game database.
  * @param id - The exact player id.
- * @returns The five statements.
+ * @param today - Server UTC day, when the calendar is read.
+ * @returns The five statements, or seven with `today`.
  */
-function readStatements(database: D1Database, id: string): D1PreparedStatement[] {
+function readStatements(database: D1Database, id: string, today?: string): D1PreparedStatement[] {
   return [
     database.prepare("SELECT 1 AS pending FROM forget WHERE player = ?").bind(id),
     database.prepare("SELECT day, first_id AS first FROM days ORDER BY day DESC LIMIT 1"),
@@ -225,7 +251,8 @@ function readStatements(database: D1Database, id: string): D1PreparedStatement[]
          FROM days d WHERE EXISTS (SELECT 1 FROM player_days p WHERE p.day = d.day AND p.player = ?1)
          ORDER BY d.first_id`
       )
-      .bind(id)
+      .bind(id),
+    ...(today === undefined ? [] : calendarReads(database, id, today))
   ];
 }
 
@@ -241,8 +268,59 @@ type Found = {
   /** The newest day of `days` and its first id, absent without a day. */
   open: { day: string; first: number } | undefined;
   days: PlayerDay[];
+  /** The played days (`calendarCells`); empty when the read was not given `today`. */
+  calendar: PlayerDay[];
   ranges: DayRange[];
 };
+
+/**
+ * A stored row as a cell.
+ *
+ * @param stored - The `player_days` or `player_calendar` row.
+ * @returns The cell.
+ */
+function dayOfRow(stored: StoredDay): PlayerDay {
+  return {
+    day: stored.day,
+    version: stored.version,
+    crashed: stored.crashed === 1,
+    paid: stored.paid === 1
+  };
+}
+
+/**
+ * The calendar of a player: every `player_calendar` row read, and the held days stored before the
+ * calendar was kept (those up to the `calendar` cursor, or every one while the cursor row is
+ * absent), one cell a day with the flags OR-ed and the version of the calendar row when there is
+ * one, sorted by day.
+ *
+ * @param days - The held days.
+ * @param rows - The `player_calendar` rows read.
+ * @param since - The value of the `calendar` cursor, if the row exists.
+ * @returns The cells.
+ */
+function calendarCells(
+  days: readonly PlayerDay[],
+  rows: readonly StoredDay[],
+  since: string | undefined
+): PlayerDay[] {
+  // The held days stored before the calendar was kept.
+  const cells = new Map<string, PlayerDay>();
+  for (const held of days) {
+    if (since === undefined || held.day <= since) cells.set(held.day, held);
+  }
+
+  // The played days, OR-ed onto the held day of the same date, sorted by day.
+  for (const played of rows.map(row => dayOfRow(row))) {
+    const held = cells.get(played.day);
+    cells.set(played.day, {
+      ...played,
+      crashed: played.crashed || (held?.crashed ?? false),
+      paid: played.paid || (held?.paid ?? false)
+    });
+  }
+  return [...cells.values()].toSorted((left, right) => left.day.localeCompare(right.day));
+}
 
 /**
  * The id ranges of the held days, each with a boolean `open`, and those with no id dropped. The
@@ -263,17 +341,22 @@ function heldRanges(stored: readonly StoredRange[]): DayRange[] {
 }
 
 /**
- * The player row, the held days and the id ranges of those days, or `undefined` for an id with
- * neither a `players` row nor a `forget` row.
+ * The player row, the held days and the id ranges of those days, with `today` also the calendar,
+ * or `undefined` for an id with neither a `players` row nor a `forget` row.
  *
  * @param database - The game database.
  * @param id - The exact player id.
+ * @param today - Server UTC day, when the calendar is read.
  * @returns What is held.
  */
-async function foundOf(database: D1Database, id: string): Promise<Found | undefined> {
-  // Read the row, the held days and their ranges in one batch.
-  const [pending, newest, players, days, ranges] = await database.batch(
-    readStatements(database, id)
+async function foundOf(
+  database: D1Database,
+  id: string,
+  today?: string
+): Promise<Found | undefined> {
+  // Read the row, the held days, their ranges and the calendar in one batch.
+  const [pending, newest, players, days, ranges, calendar, since] = await database.batch(
+    readStatements(database, id, today)
   );
   const [row] = rowsOf<StoredPlayer>(players);
   const forgotten = rowsOf(pending).length > 0;
@@ -282,6 +365,8 @@ async function foundOf(database: D1Database, id: string): Promise<Found | undefi
   if (!row && !forgotten) return;
 
   // Shape what is held.
+  const held = rowsOf<StoredDay>(days).map(stored => dayOfRow(stored));
+  const cursor = rowsOf<{ value: string }>(since)[0]?.value;
   return {
     player: row && {
       firstDay: row.first_day,
@@ -292,12 +377,8 @@ async function foundOf(database: D1Database, id: string): Promise<Found | undefi
     },
     forgotten,
     open: rowsOf<{ day: string; first: number }>(newest)[0],
-    days: rowsOf<StoredDay>(days).map(day => ({
-      day: day.day,
-      version: day.version,
-      crashed: day.crashed === 1,
-      paid: day.paid === 1
-    })),
+    days: held,
+    calendar: calendar ? calendarCells(held, rowsOf<StoredDay>(calendar), cursor) : [],
     ranges: heldRanges(rowsOf<StoredRange>(ranges))
   };
 }
@@ -316,18 +397,23 @@ function shown(found: Found | undefined): (Found & { player: PlayerRow }) | unde
 }
 
 /**
- * `players.get`: the row and the held days, or `undefined` for an id with no `players` row or a
- * `forget` row.
+ * `players.get`: the row, the held days and the calendar of the played days, or `undefined` for an
+ * id with no `players` row or a `forget` row. The calendar is read in the same batch as the rest.
  *
  * @param database - The game database.
  * @param id - The exact player id.
+ * @param today - Server UTC day: the calendar is read on the 33 days of `keptDays(today)`.
  * @returns The player.
  * @example
- * await getPlayer(database, "Qm3x0c1bq7yJfT2aV9dKzA"); // { firstDay: "2026-11-02", lastMonth: "2026-12", …, days: [ … ] }
+ * await getPlayer(database, "Qm3x0c1bq7yJfT2aV9dKzA", "2026-12-13"); // { firstDay: "2026-11-02", lastMonth: "2026-12", …, days: [ … ], calendar: [ … ] }
  */
-export async function getPlayer(database: D1Database, id: string): Promise<PlayerView | undefined> {
-  const found = shown(await foundOf(database, id));
-  return found ? { ...found.player, days: found.days } : undefined;
+export async function getPlayer(
+  database: D1Database,
+  id: string,
+  today: string
+): Promise<PlayerView | undefined> {
+  const found = shown(await foundOf(database, id, today));
+  return found ? { ...found.player, days: found.days, calendar: found.calendar } : undefined;
 }
 
 /**
@@ -424,26 +510,32 @@ function pairsStatement(database: D1Database, id: string): D1PreparedStatement {
 }
 
 /**
- * `players.export`: one call of what is held of a player: the row, the held days, the packets of
- * this call's id ranges with the `player` block kept, and on the last call the issue pairs (delta
- * spec F). `undefined` without a `players` row; `"bad-cursor"` for a cursor that is not an id.
+ * `players.export`: one call of what is held of a player: the row, the held days, the calendar
+ * of the played days (on every call), the packets of this call's id ranges with the `player` block
+ * kept, and on the last call the issue pairs (delta spec F). `undefined` without a `players` row;
+ * `"bad-cursor"` for a cursor that is not an id.
  *
  * @param database - The game database.
  * @param id - The exact player id.
+ * @param today - Server UTC day: the calendar is read on the 33 days of `keptDays(today)`.
  * @param cursor - Where this call starts.
  * @returns The part.
  * @example
- * await exportPlayer(database, "Qm3x0c1bq7yJfT2aV9dKzA"); // { player, days, packets: [ … ], issues: [], more: true, cursor: "50005" }
+ * await exportPlayer(database, "Qm3x0c1bq7yJfT2aV9dKzA", "2026-12-13"); // { player, days, calendar, packets: [ … ], issues: [], more: true, cursor: "50005" }
  */
 export async function exportPlayer(
   database: D1Database,
   id: string,
+  today: string,
   cursor?: string
 ): Promise<PlayerExport | "bad-cursor" | undefined> {
-  const found = shown(await foundOf(database, id));
+  // What is held, and the id ranges of this call.
+  const found = shown(await foundOf(database, id, today));
   if (!found) return;
   const walk = walkOf(found.ranges, cursor);
   if (!walk) return "bad-cursor";
+
+  // Read the packets of the ranges and, on the last call, the issue pairs.
   const last = walk.next === undefined;
   const statements = walk.ranges.map(range => playerPackets(database, id, range));
   const results = await database.batch([
@@ -452,7 +544,15 @@ export async function exportPlayer(
   ]);
   const packets = results.slice(0, statements.length).flatMap(result => packetsOf(result, id));
   const issues = last ? rowsOf<IssuePair>(results.at(-1)) : [];
-  const part = { player: found.player, days: found.days, packets, issues };
+
+  // Answer with the part, and the cursor while ranges are left.
+  const part = {
+    player: found.player,
+    days: found.days,
+    calendar: found.calendar,
+    packets,
+    issues
+  };
   return last ? { ...part, more: false } : { ...part, more: true, cursor: String(walk.next) };
 }
 
@@ -511,7 +611,7 @@ export async function historyPlayer(
 }
 
 /** What one statement of a delete call removes, for the counts of the answer. */
-type Kind = "packets" | "quarantine" | "days" | "player" | "pairs" | "forget";
+type Kind = "packets" | "quarantine" | "days" | "player" | "pairs" | "forget" | "calendar";
 
 /**
  * The statements of a delete call, each with what it removes: for each walked range the packets
@@ -620,7 +720,19 @@ function lastSteps(
 }
 
 /**
- * The rows a delete call removed, by kind; the issue pairs and the `forget` row are not counted.
+ * Whether the rows a step removes are counted in the answer: not the issue pairs, the calendar rows
+ * or the `forget` row.
+ *
+ * @param kind - What the step removes.
+ * @returns True for a kind with a count.
+ */
+function isCounted(kind: Kind): kind is Exclude<Kind, "pairs" | "forget" | "calendar"> {
+  return kind !== "pairs" && kind !== "forget" && kind !== "calendar";
+}
+
+/**
+ * The rows a delete call removed, by kind; the issue pairs, the calendar rows and the `forget` row
+ * are not counted.
  *
  * @param steps - The statements, each with what it removes.
  * @param results - Their results, in order.
@@ -632,9 +744,7 @@ function deletedBy(
 ): PlayerDeletion["deleted"] {
   const deleted = { packets: 0, quarantine: 0, days: 0, player: 0 };
   for (const [index, step] of steps.entries()) {
-    if (step.kind !== "pairs" && step.kind !== "forget") {
-      deleted[step.kind] += results[index]?.meta.changes ?? 0;
-    }
+    if (isCounted(step.kind)) deleted[step.kind] += results[index]?.meta.changes ?? 0;
   }
   return deleted;
 }
@@ -644,7 +754,8 @@ function deletedBy(
  * `player_days` row goes in the batch that deletes the last of its packets (the open day, the
  * newest of `days`, on the last call without an upper bound: a packet that commits after the call's
  * reads goes with the row). The last call also deletes the quarantine rows that hold the id, the
- * `players` row and the issue pairs. The newest packet row of the table is emptied, not deleted
+ * `players` row, the issue pairs and the id's `player_calendar` rows (`calendarDrops`, not counted
+ * in `deleted`). The newest packet row of the table is emptied, not deleted
  * (delta spec A3). Aggregated metrics stay. The rows the batch wrote are added to `deletes.rows` of
  * the day; the allowance of the sweep does not hold an admin act back. An id exists when it has a
  * `players` row or a `forget` row; a `forget` row is never deleted here, and for a game that keeps
@@ -674,9 +785,15 @@ export async function deletePlayer(
   const walk = walkOf(found.ranges, cursor);
   if (!walk) return "bad-cursor";
 
-  // Plan the statements; a game that keeps packets longer than `player_days` leaves a `forget` row.
+  // Plan the statements: the last call also deletes the id's calendar rows, and a game that keeps
+  // packets longer than `player_days` leaves a `forget` row.
   const last = walk.next === undefined;
   const steps = deleteSteps(database, id, found, { ranges: walk.ranges, last });
+  if (last) {
+    for (const drop of calendarDrops([id], today)) {
+      steps.push({ kind: "calendar", statement: database.prepare(drop.sql).bind(...drop.values) });
+    }
+  }
   if (last && hotDays > playerDaysKept) {
     steps.push({
       kind: "forget",
