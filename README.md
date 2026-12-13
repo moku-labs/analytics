@@ -70,8 +70,9 @@ A session's length is its time in the foreground: `session.end` carries `seconds
 of a session the system killed in the background, and the late end carries `ago`, the seconds since
 that session was last alive. A packet carries `sentAfter`, the seconds from the session start to its
 packing, and `held`, the seconds it waited on the phone before the send, so the server can work out
-when each record happened, the crash of a killed session included. A log warning or error the schema does not know is
-`log.unknown` with the name of its event (never its data), at most 5 of one event a session.
+when each record happened, the crash of a killed session included. A log warning or error the schema
+does not know is `log.unknown` with the name of its event (never its data), at most 5 of one event a
+session.
 
 `session.start` and `session.end` can carry `state`, a short text the game's own function builds
 (level, step, live events): on the start where the player is, on the end where the player was at the

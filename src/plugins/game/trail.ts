@@ -52,6 +52,16 @@ export type Trail = {
 };
 
 /**
+ * Whether a stored value is a finite number `>= 0`.
+ *
+ * @param value - The stored value.
+ * @returns True for a finite number `>= 0`.
+ */
+function isNonNegativeNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/**
  * Reads the trail a previous start left, or `undefined` when there is none or it is unreadable.
  * `seconds` is read when it is a finite number `>= 0`, `screen` when it is a non-empty string,
  * `state` when it is a state text (`isStateText`), `at` when it is a finite number `>= 0`: a
@@ -73,9 +83,7 @@ export function readTrail(scope: Scope): Trail | undefined {
 
   // The length and the screen of a trail of 0.0.6 or later, when they hold a value.
   const { seconds, screen } = stored;
-  if (typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0) {
-    trail.seconds = seconds;
-  }
+  if (isNonNegativeNumber(seconds)) trail.seconds = seconds;
   if (typeof screen === "string" && screen !== "") trail.screen = screen;
 
   // The state of the last background, of a note of contract 0.12.0 or later.
@@ -83,7 +91,7 @@ export function readTrail(scope: Scope): Trail | undefined {
 
   // The time of the write: a finite number `>= 0`, as the time of a queued packet is.
   const { at } = stored;
-  if (typeof at === "number" && Number.isFinite(at) && at >= 0) trail.at = at;
+  if (isNonNegativeNumber(at)) trail.at = at;
   return trail;
 }
 

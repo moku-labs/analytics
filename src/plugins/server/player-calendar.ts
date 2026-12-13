@@ -9,8 +9,21 @@ import { isCrash, type Packet, type PacketRecord } from "../../protocol";
 import { calendarBackDays, calendarPacketDays, playerDaysKept } from "./bounds";
 import { addDays, dayMs, dayOf } from "./calendar";
 import { keptDays } from "./forget/sql";
-import { gate, gateOf } from "./player-facts";
+import { gate, gateOf } from "./packet-gate";
 import type { CalendarDay, PlayerFacts } from "./types";
+
+/** Milliseconds in one second: the unit of a packet's time fields is the second. */
+const secondMs = 1000;
+
+/**
+ * Whether an `ago` is a late one: a finite number above 0.
+ *
+ * @param ago - The value of `a.ago` of a `session.end`.
+ * @returns True for a finite number above 0.
+ */
+function isLateAgo(ago: unknown): ago is number {
+  return typeof ago === "number" && Number.isFinite(ago) && ago > 0;
+}
 
 /**
  * The milliseconds a late `session.end` takes off its time: its `ago` (the seconds since the killed
@@ -23,7 +36,7 @@ import type { CalendarDay, PlayerFacts } from "./types";
 function agoOf(record: PacketRecord): number {
   if (record.name !== "session.end") return 0;
   const { ago } = record.a;
-  return typeof ago === "number" && Number.isFinite(ago) && ago > 0 ? Math.round(ago * 1000) : 0;
+  return isLateAgo(ago) ? Math.round(ago * secondMs) : 0;
 }
 
 /**
@@ -47,13 +60,25 @@ export function recordAt(
   record: PacketRecord,
   receivedAt: number
 ): number {
-  const waited = Math.round((packet.held ?? 0) * 1000);
-  const before = Math.round((packet.sentAfter - record.t) * 1000);
+  const waited = Math.round((packet.held ?? 0) * secondMs);
+  const before = Math.round((packet.sentAfter - record.t) * secondMs);
   return receivedAt - waited - before - agoOf(record);
 }
 
 /** One time of a packet, with the flags of the record it is the time of. */
 type Moment = { at: number; crashed: boolean; paid: boolean };
+
+/**
+ * Whether a record is the end of a session that crashed: a `session.end` whose status is a crash.
+ *
+ * @param record - The record.
+ * @returns True for a crashed end.
+ */
+function isCrashEnd(record: PacketRecord): boolean {
+  return (
+    record.name === "session.end" && typeof record.a.status === "string" && isCrash(record.a.status)
+  );
+}
 
 /**
  * The times of a packet: one per record, or for a packet with no records the time it was packed.
@@ -65,15 +90,12 @@ type Moment = { at: number; crashed: boolean; paid: boolean };
 function momentsOf(packet: Packet, receivedAt: number): Moment[] {
   if (packet.records.length === 0) {
     return [
-      { at: receivedAt - Math.round((packet.held ?? 0) * 1000), crashed: false, paid: false }
+      { at: receivedAt - Math.round((packet.held ?? 0) * secondMs), crashed: false, paid: false }
     ];
   }
   return packet.records.map(record => ({
     at: recordAt(packet, record, receivedAt),
-    crashed:
-      record.name === "session.end" &&
-      typeof record.a.status === "string" &&
-      isCrash(record.a.status),
+    crashed: isCrashEnd(record),
     paid: record.name === "purchase.done"
   }));
 }
@@ -90,6 +112,7 @@ function newestDays(days: readonly CalendarDay[]): CalendarDay[] {
   const folded = days.slice(0, cut + 1);
   const crashed = folded.some(day => day.crashed);
   const paid = folded.some(day => day.paid);
+  // Keep the newest days; the oldest kept one takes the flags of the folded days.
   return days
     .slice(cut)
     .map((kept, index) => (index === 0 ? { day: kept.day, crashed, paid } : kept));
@@ -152,13 +175,18 @@ export function calendarStatements(
   facts: PlayerFacts
 ): D1PreparedStatement[] {
   return facts.calendar.flatMap(entry => {
+    // The flags as 0 or 1, the values of the columns.
     const crashed = entry.crashed ? 1 : 0;
     const paid = entry.paid ? 1 : 0;
+
+    // The row of the day, once.
     const insert = database
       .prepare(
         `INSERT OR IGNORE INTO player_calendar (day, player, version, crashed, paid) SELECT ?, ?, ?, ?, ? WHERE ${gate}`
       )
       .bind(entry.day, facts.player, facts.version, crashed, paid, ...gateOf(facts));
+
+    // A day with a flag also raises the flags of a row that was already there.
     if (crashed === 0 && paid === 0) return [insert];
     const flags = database
       .prepare(

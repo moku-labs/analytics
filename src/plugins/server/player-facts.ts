@@ -5,18 +5,11 @@
  * the ingest module, owned by the players' tables.
  */
 import { issuePlayersCap } from "./bounds";
+import { gate, gateOf } from "./packet-gate";
 import { calendarStatements } from "./player-calendar";
 import type { PlayerFacts } from "./types";
 
-/**
- * The gate of every player statement: the packet row this very request wrote. Its three values
- * are bound last, in this order: packet, `received_at`, player.
- *
- * @example
- * database.prepare(`UPDATE players SET … WHERE player = ? AND ${gate}`).bind(player, ...gateOf(facts));
- */
-export const gate =
-  "EXISTS (SELECT 1 FROM packets WHERE packet = ? AND received_at = ? AND player = ?)";
+export { gate, gateOf } from "./packet-gate";
 
 /**
  * The day a packet is stored under (delta spec A3, "The rule everything rests on"): the handler's
@@ -29,18 +22,6 @@ export const gate =
  * database.prepare(`INSERT INTO player_days (day, …) SELECT ${storedDay}, …`).bind(facts.day, …);
  */
 export const storedDay = "MAX(?, COALESCE((SELECT MAX(day) FROM days), ''))";
-
-/**
- * The values of the gate.
- *
- * @param facts - The packet's player facts.
- * @returns Packet, `received_at`, player.
- * @example
- * statement.bind(...values, ...gateOf(facts));
- */
-export function gateOf(facts: PlayerFacts): [string, number, string] {
-  return [facts.packet, facts.receivedAt, facts.player];
-}
 
 /**
  * The statement that sets one flag of the player's day once.

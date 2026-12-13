@@ -304,10 +304,13 @@ function calendarCells(
   rows: readonly StoredDay[],
   since: string | undefined
 ): PlayerDay[] {
+  // The held days stored before the calendar was kept.
   const cells = new Map<string, PlayerDay>();
   for (const held of days) {
     if (since === undefined || held.day <= since) cells.set(held.day, held);
   }
+
+  // The played days, OR-ed onto the held day of the same date, sorted by day.
   for (const played of rows.map(row => dayOfRow(row))) {
     const held = cells.get(played.day);
     cells.set(played.day, {
@@ -362,7 +365,7 @@ async function foundOf(
   if (!row && !forgotten) return;
 
   // Shape what is held.
-  const held = rowsOf<StoredDay>(days).map(row => dayOfRow(row));
+  const held = rowsOf<StoredDay>(days).map(stored => dayOfRow(stored));
   const cursor = rowsOf<{ value: string }>(since)[0]?.value;
   return {
     player: row && {
@@ -526,10 +529,13 @@ export async function exportPlayer(
   today: string,
   cursor?: string
 ): Promise<PlayerExport | "bad-cursor" | undefined> {
+  // What is held, and the id ranges of this call.
   const found = shown(await foundOf(database, id, today));
   if (!found) return;
   const walk = walkOf(found.ranges, cursor);
   if (!walk) return "bad-cursor";
+
+  // Read the packets of the ranges and, on the last call, the issue pairs.
   const last = walk.next === undefined;
   const statements = walk.ranges.map(range => playerPackets(database, id, range));
   const results = await database.batch([
@@ -538,6 +544,8 @@ export async function exportPlayer(
   ]);
   const packets = results.slice(0, statements.length).flatMap(result => packetsOf(result, id));
   const issues = last ? rowsOf<IssuePair>(results.at(-1)) : [];
+
+  // Answer with the part, and the cursor while ranges are left.
   const part = {
     player: found.player,
     days: found.days,
@@ -712,6 +720,17 @@ function lastSteps(
 }
 
 /**
+ * Whether the rows a step removes are counted in the answer: not the issue pairs, the calendar rows
+ * or the `forget` row.
+ *
+ * @param kind - What the step removes.
+ * @returns True for a kind with a count.
+ */
+function isCounted(kind: Kind): kind is Exclude<Kind, "pairs" | "forget" | "calendar"> {
+  return kind !== "pairs" && kind !== "forget" && kind !== "calendar";
+}
+
+/**
  * The rows a delete call removed, by kind; the issue pairs, the calendar rows and the `forget` row
  * are not counted.
  *
@@ -725,9 +744,7 @@ function deletedBy(
 ): PlayerDeletion["deleted"] {
   const deleted = { packets: 0, quarantine: 0, days: 0, player: 0 };
   for (const [index, step] of steps.entries()) {
-    if (step.kind !== "pairs" && step.kind !== "forget" && step.kind !== "calendar") {
-      deleted[step.kind] += results[index]?.meta.changes ?? 0;
-    }
+    if (isCounted(step.kind)) deleted[step.kind] += results[index]?.meta.changes ?? 0;
   }
   return deleted;
 }
