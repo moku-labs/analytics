@@ -90,7 +90,9 @@ const perfFields = Object.freeze<FamilyFields>({
  * from the schema's list, a `{ text }` kind is text from code cut to that many characters (N6), an
  * `"identifier"` is at most 64 characters of `[A-Za-z0-9._/-]`, a `"context"` is the trimmed game
  * state of an error (`ErrorContext`). `session.end.seconds` is the session's time in the
- * foreground; `log.unknown.event` the name of the log event, never its data. `log.<event>` names
+ * foreground; `session.end.ago` the seconds from the last write of a killed session's note to the
+ * start that closes it, sent only on the late end (the own end of a session never has it), and no
+ * cell is made from it; `log.unknown.event` the name of the log event, never its data. `log.<event>` names
  * other than `log.unknown` and the free `game.*` events come from the schema.
  * `session.start.state` and `session.end.state` are where the player is in the game, a text the
  * game's own function builds; the package checks its length, its alphabet and that it does not
@@ -110,6 +112,7 @@ export const families: Readonly<Record<string, FamilyFields>> = Object.freeze({
     screen: "identifier",
     session: "identifier",
     seconds: "number",
+    ago: "number",
     state: { text: limits.stateChars }
   }),
   "session.background": noFields,

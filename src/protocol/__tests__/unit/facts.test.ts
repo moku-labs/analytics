@@ -204,6 +204,20 @@ describe("factsOf: one case per row of the cells table, the three crash cells of
   });
 });
 
+describe("factsOf: the ago of a late end", () => {
+  // Catches a cell made from `ago` (a metric, a key or a sum): the late end's facts must be the
+  // facts of the same end without it.
+  it("a late end with ago makes the same cells as one without", () => {
+    const without = record("session.end", { status: "abnormal", session: "s-old" }, 0.4);
+    const withAgo = record(
+      "session.end",
+      { status: "abnormal", session: "s-old", ago: 43_200 },
+      0.4
+    );
+    expect(factsFrom([start, withAgo])).toEqual(factsFrom([start, without]));
+  });
+});
+
 describe("factsOf: makes no players.* cell", () => {
   // Catches a players.* cell or purchase.sessions coming back: the server counts players from
   // its own tables (spec 04).
