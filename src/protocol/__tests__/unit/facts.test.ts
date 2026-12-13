@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { bucketOf } from "../../buckets";
-import { factsOf } from "../../facts";
-import type { Fact, PacketRecord } from "../../types";
+import { entryKeyOf, errorKeyOf, factsOf } from "../../facts";
+import type { ErrorEntry, Fact, PacketRecord } from "../../types";
 import { packetOf, record, schema } from "./fixtures";
 
 const factsFrom = (records: PacketRecord[], patch = {}): Fact[] =>
@@ -16,6 +16,50 @@ const earn = (currency: string, balance: number): PacketRecord =>
 const error = (type: string, message: string, frames: string[]): PacketRecord =>
   record("error.exception", { type, message, stack: frames.join("\n"), screen: "board" });
 const unknown = JSON.parse("null");
+
+// A packet's records for the error key: two records of one `(type, message, first frame)` with
+// other deeper frames, a second message, a numeric type, no stack, a stack that starts with blank
+// lines, and a `log.warn` between them that carries the same fields as the first error.
+const mixedTop = ["at a (m.js:1:1)", "at b (m.js:2:1)", "at c (m.js:3:1)"];
+const mixedRecords: PacketRecord[] = [
+  start,
+  record("error.exception", {
+    type: "TypeError",
+    message: "x is undefined",
+    stack: [...mixedTop, "at d (m.js:4:1)"].join("\n"),
+    screen: "board"
+  }),
+  record("log.warn", {
+    type: "TypeError",
+    message: "x is undefined",
+    stack: mixedTop.join("\n")
+  }),
+  record("error.exception", {
+    type: "TypeError",
+    message: "x is undefined",
+    stack: [...mixedTop, "at e (m.js:9:1)"].join("\n"),
+    screen: "board"
+  }),
+  record("error.exception", {
+    type: "TypeError",
+    message: "y is undefined",
+    stack: [...mixedTop, "at d (m.js:4:1)"].join("\n"),
+    screen: "board"
+  }),
+  record("error.exception", {
+    type: 42,
+    message: "boom",
+    stack: "at n (m.js:1:1)",
+    screen: "board"
+  }),
+  record("error.exception", { type: "Error", message: "no stack" }),
+  record("error.exception", {
+    type: "Error",
+    message: "blank first",
+    stack: "\n  \nat z (m.js:5:1)\nat y (m.js:6:1)",
+    screen: "board"
+  })
+];
 
 describe("factsOf: one case per row of the cells table, the three crash cells of spec 04 among them", () => {
   // Each row catches its cell being dropped, keyed by the wrong field, or summing the wrong value.
@@ -288,6 +332,96 @@ describe("factsOf: the error list", () => {
     const frames = Array.from({ length: 30 }, (_, index) => `at f${index} (m.js:${index}:1)`);
     const { errors } = factsOf(packetOf([error("TypeError", "x", frames)]), schema);
     expect(errors[0]?.frames).toEqual(frames.slice(0, 20));
+  });
+});
+
+describe("factsOf: the whole error list of a mixed packet", () => {
+  // Catches a change of the key text, the order of entries, a fingerprint, a count or an index: no
+  // other test pins a whole entry. The literal is the output taken before the key was shared.
+  it("gives exactly the entries the first version gave", () => {
+    expect(factsOf(packetOf(mixedRecords), schema).errors).toEqual([
+      {
+        raw: "03685f02d0c941fd3759ad21136d395a",
+        type: "TypeError",
+        message: "x is undefined",
+        frames: ["at a (m.js:1:1)", "at b (m.js:2:1)", "at c (m.js:3:1)", "at d (m.js:4:1)"],
+        screen: "board",
+        count: 2,
+        index: 1
+      },
+      {
+        raw: "03685f02d0c941fd3759ad21136d395a",
+        type: "TypeError",
+        message: "y is undefined",
+        frames: ["at a (m.js:1:1)", "at b (m.js:2:1)", "at c (m.js:3:1)", "at d (m.js:4:1)"],
+        screen: "board",
+        count: 1,
+        index: 4
+      },
+      {
+        raw: "cc904d02ab4584e530e694cc667068f1",
+        type: "42",
+        message: "boom",
+        frames: ["at n (m.js:1:1)"],
+        screen: "board",
+        count: 1,
+        index: 5
+      },
+      {
+        raw: "54a0e8c17ebb21a11f8a25b8042786ef",
+        type: "Error",
+        message: "no stack",
+        frames: [],
+        screen: "",
+        count: 1,
+        index: 6
+      },
+      {
+        raw: "e7d4fe37e7011f27500fc9392bd53bf6",
+        type: "Error",
+        message: "blank first",
+        frames: ["at z (m.js:5:1)", "at y (m.js:6:1)"],
+        screen: "board",
+        count: 1,
+        index: 7
+      }
+    ]);
+  });
+});
+
+describe("errorKeyOf and entryKeyOf", () => {
+  // Catches a server-side key that differs from the ingest key for a value `keyOf` normalizes (a
+  // numeric type, a missing stack) or for a stack with a blank first line: the row would get no id,
+  // or the id of another error.
+  it("a record and the entry that counted it have one key, and the entry's count and index agree", () => {
+    // The server reads both sides back from stored text, so both go through JSON text here.
+    const recordText = JSON.stringify(mixedRecords);
+    const entryText = JSON.stringify(factsOf(packetOf(mixedRecords), schema).errors);
+    const records: PacketRecord[] = JSON.parse(recordText);
+    const entries: ErrorEntry[] = JSON.parse(entryText);
+    let errorRecords = 0;
+    for (const item of records) {
+      const key = errorKeyOf(item);
+      if (key === undefined) continue;
+      errorRecords += 1;
+      const matching = entries.filter(entry => entryKeyOf(entry) === key);
+      expect(matching).toHaveLength(1);
+      const firstOfKey = records.findIndex(other => errorKeyOf(other) === key);
+      const sameKey = records.filter(other => errorKeyOf(other) === key).length;
+      expect(matching[0]).toMatchObject({ count: sameKey, index: firstOfKey });
+    }
+    expect(errorRecords).toBe(6);
+    expect(entries.reduce((sum, entry) => sum + entry.count, 0)).toBe(errorRecords);
+  });
+
+  // Catches a `players.history` row of a non-error record that gets the issue of an error with the
+  // same fields.
+  it("a record that is not error.* has no key, whatever its fields", () => {
+    const fields = { type: "TypeError", message: "x is undefined", stack: mixedTop.join("\n") };
+    for (const name of ["session.start", "log.warn", "game.thing", "errors.exception", "error"]) {
+      expect(errorKeyOf(record(name, fields))).toBeUndefined();
+    }
+    expect(errorKeyOf(record("error.exception", fields))).toBeTypeOf("string");
   });
 });
 

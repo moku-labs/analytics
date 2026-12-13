@@ -273,6 +273,71 @@ function fingerprintOf(type: string, frames: readonly string[]): string {
 }
 
 /**
+ * The text under which errors are counted: the type, the message and the first frame, if any. The
+ * one place the rule is written; ingest and the server both reach it through the two key functions.
+ *
+ * @param type - The error type.
+ * @param message - The message.
+ * @param first - The first frame, or `undefined` for an error with no stack.
+ * @returns The key text.
+ */
+function keyTextOf(type: string, message: string, first: string | undefined): string {
+  return JSON.stringify(first === undefined ? [type, message] : [type, message, first]);
+}
+
+/**
+ * The type, the message and the kept frames (the lines of the stack that are not blank) of an
+ * `error.*` record, each read the way `keyOf` reads a field.
+ *
+ * @param a - The fields of the record.
+ * @returns The three parts.
+ */
+function errorPartsOf(a: Fields): { type: string; message: string; frames: string[] } {
+  const lines = keyOf(a.stack).split("\n");
+  return {
+    type: keyOf(a.type),
+    message: keyOf(a.message),
+    frames: lines.filter(line => line.trim() !== "").slice(0, keptFrames)
+  };
+}
+
+/**
+ * The key under which `errorsOf` counts a record: the type, the message and the first line of the
+ * stack that is not blank. A record whose name does not start with `error.` has none. Exported from
+ * this file only, for the server to find the entry of a stored record. Never throws.
+ *
+ * @param record - A record of a packet.
+ * @returns The key text, or `undefined` for a record that is not `error.*`.
+ * @example
+ * const record = { name: "error.exception", t: 8, sev: "error", by: "board", a: { type: "TypeError", message: "x is undefined", stack: "at f (main.js:1:200)" } };
+ * errorKeyOf(record);
+ * // '["TypeError","x is undefined","at f (main.js:1:200)"]'
+ * errorKeyOf({ ...record, name: "log.warn" });
+ * // undefined
+ */
+export function errorKeyOf(record: PacketRecord): string | undefined {
+  if (!record.name.startsWith("error.")) return undefined;
+  const { type, message, frames } = errorPartsOf(record.a);
+  return keyTextOf(type, message, frames[0]);
+}
+
+/**
+ * The same key as `errorKeyOf`, worked out from a stored error entry, so the entry that counted a
+ * record is found by comparing two texts. Exported from this file only. Never throws for an entry
+ * of the declared type.
+ *
+ * @param entry - A stored error entry (only `type`, `message` and `frames` are read).
+ * @returns The key text.
+ * @example
+ * const entry = { type: "TypeError", message: "x is undefined", frames: ["at f (main.js:1:200)", "at g (main.js:2:1)"] };
+ * entryKeyOf(entry);
+ * // '["TypeError","x is undefined","at f (main.js:1:200)"]'
+ */
+export function entryKeyOf(entry: Pick<ErrorEntry, "type" | "message" | "frames">): string {
+  return keyTextOf(entry.type, entry.message, entry.frames[0]);
+}
+
+/**
  * One entry per distinct `(type, message, first frame)` among the `error.*` records.
  *
  * @param records - The records.
@@ -280,18 +345,16 @@ function fingerprintOf(type: string, frames: readonly string[]): string {
  */
 function errorsOf(records: readonly PacketRecord[]): ErrorEntry[] {
   const entries = new Map<string, ErrorEntry>();
-  for (const [index, { name, a }] of records.entries()) {
-    if (!name.startsWith("error.")) continue;
-    const type = keyOf(a.type);
-    const message = keyOf(a.message);
-    const lines = keyOf(a.stack).split("\n");
-    const frames = lines.filter(line => line.trim() !== "").slice(0, keptFrames);
-    const key = JSON.stringify([type, message, ...frames.slice(0, 1)]);
+  for (const [index, record] of records.entries()) {
+    const key = errorKeyOf(record);
+    if (key === undefined) continue;
+    const { type, message, frames } = errorPartsOf(record.a);
     const entry = entries.get(key);
     if (entry) entry.count += 1;
     else {
       const raw = fingerprintOf(type, frames);
-      entries.set(key, { raw, type, message, frames, screen: keyOf(a.screen), count: 1, index });
+      const screen = keyOf(record.a.screen);
+      entries.set(key, { raw, type, message, frames, screen, count: 1, index });
     }
   }
   return [...entries.values()];

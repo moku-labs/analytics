@@ -22,6 +22,7 @@ import type {
   PlayerIdInput,
   PlayerInput,
   RangeInput,
+  RecordInput,
   RecordsQuery,
   RetentionInput,
   RunInput,
@@ -456,6 +457,24 @@ export function isRecordsQuery(input: unknown): input is RecordsQuery {
  */
 export function isPacketInput(input: unknown): input is PacketInput {
   return isProjectInput(input) && "packet" in input && isText(input.packet);
+}
+
+/**
+ * Whether the input is a `records.get`: a packet by its own id and an own `index` that is a safe
+ * whole number from 0. No upper bound: an index past the end of the packet is `404`, not `400`. A
+ * text index is refused, so `records["2"]` never reads a record and the audit row holds a number.
+ *
+ * @param input - The input.
+ * @returns Whether it is.
+ * @example
+ * isRecordInput({ project: "mm7k2", packet: "p-7f3a", index: 2 }); // true
+ * isRecordInput({ project: "mm7k2", packet: "p-7f3a", index: "2" }); // false: the route makes a number of plain decimal text only
+ */
+export function isRecordInput(input: unknown): input is RecordInput {
+  // The `"index" in input` check only narrows the type; `Object.hasOwn` is the real test.
+  if (!isPacketInput(input) || !Object.hasOwn(input, "index") || !("index" in input)) return false;
+  const { index } = input;
+  return typeof index === "number" && Number.isSafeInteger(index) && index >= 0;
 }
 
 /**

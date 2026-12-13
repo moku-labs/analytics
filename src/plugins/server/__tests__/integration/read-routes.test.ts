@@ -266,6 +266,8 @@ const cases: Case[] = [
         "day",
         "device",
         "held",
+        "index",
+        "issue",
         "packet",
         "receivedAt",
         "record",
@@ -281,6 +283,20 @@ const cases: Case[] = [
     route: `${game}/packets/p-12`,
     check: body => {
       expect(body).toMatchObject({ packet: "p-12", schema: "1-0-0" });
+      expect(keysOf(body as object)).not.toContain("player");
+    }
+  },
+  {
+    method: "records.get",
+    route: `${game}/packets/p-12/records/0`,
+    check: body => {
+      expect(body).toMatchObject({
+        packet: "p-12",
+        index: 0,
+        issue: null,
+        record: { name: "session.start" },
+        trail: []
+      });
       expect(keysOf(body as object)).not.toContain("player");
     }
   },

@@ -2,12 +2,14 @@
  * @file `players.history` of the read API: one player's `session.*`, `purchase.*`, `economy.*`,
  * `error.*`, `progress.*` and `game.*` records over the days still held, newest first, whatever
  * their severity. A row is one stored record with the columns of its packet, its build and commit
- * (`buildOf`) and the time of the record (`timeOf`, as `records.search`); no row holds a player id. The packets come from the
+ * (`buildOf`), the time of the record (`timeOf`, as `records.search`), its place in the stored packet
+ * and its issue id (`issuesOf`); no row holds a player id. The packets come from the
  * players module, injected from `api-root.ts`.
  */
+import { none } from "../suppress";
 import type { HeldPacket, PlayersModule, ReadResult } from "../types";
 import { ok, type ReadScope, refused } from "./guard";
-import { buildOf, timeOf } from "./records";
+import { buildOf, issuesOf, timeOf } from "./records";
 import type { HistoryInput, HistoryKind, HistoryPage, HistoryRow } from "./types";
 
 /**
@@ -47,7 +49,8 @@ export function kindOf(name: string): HistoryKind | undefined {
 /**
  * The rows of held packets: for each packet in the order given, its records of the kinds asked,
  * the last stored first (a packet's records are stored as they happened), each with the columns of
- * its packet and its time.
+ * its packet, its time, its place in the stored packet (`index`) and its issue (`issuesOf` over the
+ * packet's `links`; `null` without them).
  *
  * @param packets - The held packets, newest first.
  * @param kinds - The kinds to keep.
@@ -62,8 +65,9 @@ export function historyRows(
   const rows: HistoryRow[] = [];
   for (const held of packets) {
     const { day, version, platform, os, device, ramGb, session } = held;
-    // Its records of the kinds asked, the last stored first.
-    for (const record of held.packet.records.toReversed()) {
+    const issues = issuesOf(held.packet, held.links);
+    // Its records of the kinds asked, the last stored first; `index` stays the stored place.
+    for (const [index, record] of [...held.packet.records.entries()].toReversed()) {
       const kind = kindOf(record.name);
       const isWanted = kind !== undefined && kinds.includes(kind);
       if (!isWanted) continue;
@@ -79,6 +83,8 @@ export function historyRows(
         packet: held.packet.packet,
         ...buildOf(held.packet),
         ...timeOf(held.packet, record),
+        index,
+        issue: issues[index] ?? none,
         record
       });
     }

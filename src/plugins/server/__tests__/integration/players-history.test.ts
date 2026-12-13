@@ -314,6 +314,8 @@ describe("players.history", { timeout: 60_000 }, () => {
         "day",
         "device",
         "held",
+        "index",
+        "issue",
         "kind",
         "os",
         "packet",
@@ -420,6 +422,8 @@ describe("players.history", { timeout: 60_000 }, () => {
         "day",
         "device",
         "held",
+        "index",
+        "issue",
         "kind",
         "os",
         "packet",
@@ -750,7 +754,7 @@ describe("players.history", { timeout: 60_000 }, () => {
     }
     // P1's packets 12, 11, 3 and 1 of the fixture, newest first, in one statement.
     expect(calls[2]?.sql).toEqual([
-      "SELECT id, body, received_at AS received FROM packets WHERE id IN (SELECT value FROM json_each(?1)) AND player = ?2 AND NOT EXISTS (SELECT 1 FROM forget WHERE player = ?2)"
+      "SELECT id, body, received_at AS received, errors, (SELECT json_group_object(CASE WHEN e.type = 'object' THEN e.value ->> 'raw' END, (SELECT r.issue FROM issue_raw r WHERE r.raw = CASE WHEN e.type = 'object' THEN e.value ->> 'raw' END)) FROM json_each(CASE WHEN json_valid(packets.errors) THEN packets.errors END) e WHERE e.key < 10 AND CASE WHEN e.type = 'object' THEN e.value ->> 'raw' END IS NOT NULL) AS issues FROM packets WHERE id IN (SELECT value FROM json_each(?1)) AND player = ?2 AND NOT EXISTS (SELECT 1 FROM forget WHERE player = ?2)"
     ]);
     expect(calls[2]?.values).toEqual([["[12,11,3,1]", P1]]);
   });

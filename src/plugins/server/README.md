@@ -82,7 +82,8 @@ the key of the rate limit.
 - `receipts.check(env, request)`: checks one purchase receipt with its store.
 - `read`: the read API of the console, by group: `projects`, `metrics`, `sessions`, `quality`,
   `issues`, `records`, `players`. Each method takes `(env, actor, input)`, checks the role and the
-  input, and answers a `ReadResult`.
+  input, and answers a `ReadResult`. The `records` group is `search`, `session` (one whole packet)
+  and `get` (one record by its address, "One record by its address" below).
 - `read.projects.run(env, actor, { project, kinds })` (`POST /v1/read/projects/{project}/run`,
   admin only, audited with `{ kinds, done }`): runs one to four kinds of scheduled work
   (`"hourly"`, `"daily"`, `"retention"`, `"forget"`) for that game now, in the order given, past
@@ -126,6 +127,49 @@ A `records.search` row carries, beside the record:
 with its stored body. The read adds the `received_at` column of the rows it already reads: no
 other row is read.
 
+### The issue and the index of a record
+
+A `records.search` row and a `players.history` row carry two more keys, always present:
+
+| Key | Meaning |
+|---|---|
+| `index` | The place of the record in the stored packet's `records`, from 0: the place in the packet, not in the answer (`records.search` filters, `players.history` gives the last record first). `{ packet, index }` is the address `records.get` reads. |
+| `issue` | The id of the issue the record was counted in, the `id` of `issues.list` and `issues.get`, as text; `null` otherwise. |
+
+`issue` is `null` for a record whose name is not `error.*` (the id follows the name, not the
+severity: a `log.*` record of severity `error` has none), for an error whose fingerprint the hourly
+run has not linked to an issue yet (minute 17; after a burst of new errors it can take more than one
+run), and for an error entry past the first `limits.errors` (10) of its packet: a real game sends at
+most that many distinct errors a session, so only a forged packet is cut. Once shown, an id does not
+change. A record is matched to its error entry by the key its packet counted it under (type,
+message and the first stack line that is not blank), so a repeat with other deeper frames gets the
+id of its entry. No raw fingerprint is returned.
+
+The ids come from the statements that already read the packets: each also returns the packet's
+`errors` column and one object of raw fingerprint → issue for its first 10 entries, one primary-key
+seek in `issue_raw` each. No D1 call is added to `records.search` or `players.history`; a packet
+without errors costs nothing more. A stored `errors` value that is not JSON, an entry without a
+`raw` or an element that is not an object costs that packet its ids and the page still answers.
+Packets stored before the change get their ids too: nothing is rewritten.
+
+### One record by its address
+
+`records.get` (`GET /v1/read/projects/{project}/packets/{packet}/records/{index}`, admin and dev,
+no body): one stored record by the `packet` and the `index` of a row. The answer is the row of the
+record, exactly the row `records.search` gives for it (`issue` included), and `trail`, the records
+of its packet before it, in stored order. No player id and no `player` block.
+
+- `{index}` is the plain decimal text of a whole number from 0: `2` reads record 2; `02`, `2.0`,
+  `1e2`, `2abc`, `-1`, `abc` and a URL with a query string are `400` `bad-input`.
+- `404` `not-found` for an unknown project, a packet id no packet has, an emptied packet (also by its
+  `gone:<id>` id) and an index past the end of the packet; `403` `forbidden` for the `read` role;
+  `503` `stale` for a D1 error.
+- The address is not permanent: it answers while the packet is held, at most the project's hot days
+  (30 by default), less when the database is cut by size. It stops answering (`404`) once retention,
+  `players.delete` or the forget sweep has removed the packet.
+- One statement by the packet's own id: the D1 calls of `records.session` (the project lookup, the
+  statement, the audit row). The audit row holds `{ packet, index }`, with `error` on a refusal.
+
 ### Losses by reason
 
 A game that sends the split of its losses (`droppedBy` beside `dropped`, contract 0.13.0) has it
@@ -168,7 +212,8 @@ with `id` is refused with `400`. The answer is `{ rows, more, cursor?, range }`:
 - A row is one stored record with the columns of its packet: `kind` (the text of `record.name`
   before its first `.`), `day`, `version`, `platform`, `os`, `device`, `ramGb`, `session`,
   `packet`, `build` and `commit` ("The build of a record" above), the time keys of "The time of a
-  record" above (`receivedAt`, `sentAfter`, `held`, `at`, `atExact`) and `record` as stored
+  record" above (`receivedAt`, `sentAfter`, `held`, `at`, `atExact`), `index` and `issue` ("The
+  issue and the index of a record" above) and `record` as stored
   (`{ name, t, sev, by, a }`). The server pairs nothing: a session's start and end are two rows. A
   `session.start` row and a `session.end` row carry `record.a.state` when the game sends it: on the
   start where the player was at the start, on an end (the late end of a killed session included)

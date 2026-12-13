@@ -32,6 +32,7 @@ export type ReadMethod =
   | "issues.setStatus"
   | "records.search"
   | "records.session"
+  | "records.get"
   | "players.unique"
   | "players.get"
   | "players.export"
@@ -68,6 +69,7 @@ export const roleTable: Readonly<Record<ReadMethod, readonly Role[]>> = Object.f
   "issues.setStatus": makers,
   "records.search": makers,
   "records.session": makers,
+  "records.get": makers,
   "players.unique": everyone,
   "players.get": makers,
   "players.export": admins,

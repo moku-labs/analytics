@@ -159,6 +159,8 @@ describe("players.history: the rows", () => {
         "day",
         "device",
         "held",
+        "index",
+        "issue",
         "kind",
         "os",
         "packet",
@@ -188,6 +190,8 @@ describe("players.history: the rows", () => {
       held: 30,
       at: 1_765_000_100_000 - 30_000 - 92_000,
       atExact: true,
+      index: 0,
+      issue: null,
       record: record("purchase.done", 8)
     });
     expect(rows[1]).toMatchObject({

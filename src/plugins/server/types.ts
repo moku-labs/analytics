@@ -565,10 +565,27 @@ export type PlayerExport = {
 };
 
 /**
+ * The two texts a packet statement reads for the issue ids of its records, as D1 returns them.
+ * Never part of an answer: the raw fingerprints of a packet are not part of any row.
+ *
+ * @example
+ * const links: IssueLinks = { errors: '[{"raw":"9f2c41aa…","type":"TypeError","message":"x is undefined","frames":["…"],"screen":"board","count":2,"index":1}]', issues: '{"9f2c41aa…":41}' };
+ */
+export type IssueLinks = {
+  /** The packet's `errors` column: its error entries as JSON, or `null` for a packet without. */
+  errors: string | null;
+  /**
+   * Raw fingerprint → issue number or `null`, as one JSON object, for the first `limits.errors`
+   * entries of the packet; `{}` for a packet without errors.
+   */
+  issues: string | null;
+};
+
+/**
  * A held packet of one player with the columns a history row needs.
  *
  * @example
- * const held: HeldPacket = { id: 41_230, day: "2026-12-05", version: "1.0.3", platform: "android", os: "14", device: "SM-A266B", ramGb: 4, session: "s-91c2", packet: stored };
+ * const held: HeldPacket = { id: 41_230, day: "2026-12-05", version: "1.0.3", platform: "android", os: "14", device: "SM-A266B", ramGb: 4, session: "s-91c2", packet: stored, links: { errors: null, issues: "{}" } };
  */
 export type HeldPacket = {
   /** The packet's row id. */
@@ -589,6 +606,11 @@ export type HeldPacket = {
   session: string;
   /** The packet as stored, without its `player` block, with `receivedAt`. */
   packet: StoredPacket;
+  /**
+   * The texts its issue ids are worked out from; absent when the statement did not read them,
+   * and every row of the packet then reads `issue: null`.
+   */
+  links?: IssueLinks;
 };
 
 /**

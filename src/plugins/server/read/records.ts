@@ -3,15 +3,31 @@
  * the held packets, through the `store` seam, and one whole packet by its own id. A packet comes
  * without its `player` block unless the call named that very id (`player` filter, body only), and
  * with `receivedAt`; a records row also carries the build and the commit of its packet (read from
- * the stored body) and the time of its record (delta T4).
+ * the stored body), the time of its record (delta T4), the place of its record in the packet and
+ * the id of the issue its record was counted in. `records.get` answers one row by that address.
  */
-import { isCommit, type PacketRecord, type Severity } from "../../../protocol";
+import {
+  type ErrorEntry,
+  isCommit,
+  limits,
+  type PacketRecord,
+  type Severity
+} from "../../../protocol";
+import { entryKeyOf, errorKeyOf } from "../../../protocol/facts";
+import { isRecord, ownValue } from "../../../protocol/read";
 import { rowsOf, whereOf } from "../sql";
-import { type Found, type IdRange, readPacket, searchPackets, searchPagePackets } from "../store";
+import {
+  type Found,
+  findPacket,
+  type IdRange,
+  readPacket,
+  searchPackets,
+  searchPagePackets
+} from "../store";
 import { none } from "../suppress";
-import type { Page, ReadResult, StoredPacket } from "../types";
+import type { IssueLinks, Page, ReadResult, StoredPacket } from "../types";
 import { ok, type ReadScope, refused } from "./guard";
-import type { PacketInput, RecordRow, RecordsQuery } from "./types";
+import type { PacketInput, RecordInput, RecordRow, RecordsQuery, RecordView } from "./types";
 
 /** The order of the severities, lowest first. */
 const severities: readonly Severity[] = ["debug", "info", "warn", "error", "fatal"];
@@ -60,44 +76,145 @@ function topOf(cursor: string | undefined, ids: IdRange): number | undefined {
 }
 
 /**
- * The records of one packet that match the query: warn and above (or the `sev` asked), the name
- * and the writer.
+ * Whether a record matches the query: warn and above (or the `sev` asked), the name and the
+ * writer.
  *
- * @param packet - The packet.
+ * @param record - The record.
  * @param query - The query.
- * @returns The records.
+ * @returns Whether it matches.
  */
-function matchesOf(packet: StoredPacket, query: RecordsQuery): StoredPacket["records"] {
-  const lowest = severities.indexOf(query.sev ?? "warn");
-  return packet.records.filter(
-    record =>
-      severities.indexOf(record.sev) >= lowest &&
-      (query.name === undefined || record.name === query.name) &&
-      (query.by === undefined || record.by === query.by)
+function isMatch(record: PacketRecord, query: RecordsQuery): boolean {
+  return (
+    severities.indexOf(record.sev) >= severities.indexOf(query.sev ?? "warn") &&
+    (query.name === undefined || record.name === query.name) &&
+    (query.by === undefined || record.by === query.by)
   );
 }
 
+/** The columns of a packet a records row carries as they are: `Found` without the packet and its `links`. */
+type PacketColumns = Omit<Found, "packet" | "links">;
+
 /**
- * The rows of one packet: one per matching record, each with the packet's columns, its id, its
- * build and commit and the time of the record.
+ * The row of one record: the packet's columns, its id, its build and commit, the time of the
+ * record, its place in the packet and its issue. The one builder of the rows of `records.search`
+ * and `records.get`.
  *
- * @param columns - The packet's columns (`Found` without the packet).
+ * @param columns - The packet's columns.
  * @param packet - The packet.
- * @param query - The query.
- * @returns The rows, in the order of the records.
+ * @param index - The place of the record in `packet.records`.
+ * @param issue - The issue id of the record, or `null`.
+ * @returns The row, or `undefined` when the packet has no record there.
  */
-function rowsOfPacket(
-  columns: Omit<Found, "packet">,
+function rowOf(
+  columns: PacketColumns,
   packet: StoredPacket,
-  query: RecordsQuery
-): RecordRow[] {
-  return matchesOf(packet, query).map(record => ({
+  index: number,
+  issue: string | null
+): RecordRow | undefined {
+  const record = packet.records[index];
+  if (record === undefined) return;
+  return {
     ...columns,
     packet: packet.packet,
     ...buildOf(packet),
     ...timeOf(packet, record),
+    index,
+    issue,
     record
-  }));
+  };
+}
+
+/**
+ * The rows of one packet: one per matching record, in the order of the records, each keeping the
+ * place of its record in the stored packet. The `links` of the packet give the issues and never
+ * reach a row.
+ *
+ * @param found - The packet with its columns and links.
+ * @param query - The query.
+ * @returns The rows.
+ */
+function rowsOfPacket(found: Found, query: RecordsQuery): RecordRow[] {
+  const { packet, links, ...columns } = found;
+  const issues = issuesOf(packet, links);
+  return packet.records.flatMap((record, index) => {
+    if (!isMatch(record, query)) return [];
+    const row = rowOf(columns, packet, index, issues[index] ?? none);
+    return row ? [row] : [];
+  });
+}
+
+/**
+ * A stored text read back as JSON, or `undefined` when it is not JSON.
+ *
+ * @param text - The text.
+ * @returns The value.
+ */
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return;
+  }
+}
+
+/**
+ * Whether a value read back from the `errors` column is an error entry the key can be worked out
+ * from: a string `raw`, `type` and `message` and a list of string `frames`.
+ *
+ * @param value - The value.
+ * @returns Whether it is.
+ */
+function isLinkedEntry(
+  value: unknown
+): value is Pick<ErrorEntry, "raw" | "type" | "message" | "frames"> {
+  if (!isRecord(value)) return false;
+  const { raw, type, message, frames } = value;
+  return (
+    typeof raw === "string" &&
+    typeof type === "string" &&
+    typeof message === "string" &&
+    Array.isArray(frames) &&
+    frames.every(frame => typeof frame === "string")
+  );
+}
+
+/**
+ * The issue id of each record of a stored packet, in the order of `packet.records`: the id of the
+ * issue the record's error entry was linked to, as text, or `null`. A record is matched to its
+ * entry by the key `errorsOf` counted it under (`errorKeyOf` against `entryKeyOf`), not by a
+ * fingerprint worked out again: a later record of an entry can have other deeper frames. Only the
+ * first `limits.errors` entries are read, the cap of the statement too. Pure, never throws: an
+ * absent text, text that is not JSON, an `errors` that is not a list, an `issues` that is not an
+ * object, an entry without a `raw` or an id that is not a whole number above 0 give `null`.
+ *
+ * @param packet - The stored packet.
+ * @param links - The two texts its statement read, if it read them.
+ * @returns One id or `null` per record.
+ * @example
+ * issuesOf(stored, { errors: JSON.stringify(entries), issues: JSON.stringify({ [rawA]: 7, [rawB]: 9 }) }); // [null, "7", null, "9", "7"] for session.start, A, a warn, B, A again
+ */
+export function issuesOf(packet: StoredPacket, links: IssueLinks | undefined): (string | null)[] {
+  const nothing = packet.records.map(() => none);
+  if (!links || links.errors === none || links.issues === none) return nothing;
+  const entries = parsed(links.errors);
+  const issues = parsed(links.issues);
+  if (!Array.isArray(entries) || !isRecord(issues)) return nothing;
+
+  // The raw fingerprint of each key, from the first entries; the first entry of a key wins.
+  const raws = new Map<string, string>();
+  for (const entry of entries.slice(0, limits.errors)) {
+    if (!isLinkedEntry(entry)) continue;
+    const key = entryKeyOf(entry);
+    if (!raws.has(key)) raws.set(key, entry.raw);
+  }
+
+  // Each record: its key, the raw of that key, the issue of that raw.
+  return packet.records.map(record => {
+    const key = errorKeyOf(record);
+    const raw = key === undefined ? undefined : raws.get(key);
+    const id = raw === undefined ? undefined : ownValue(issues, raw);
+    return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? String(id) : none;
+  });
 }
 
 /**
@@ -167,8 +284,9 @@ export function timeOf(
  * `records.search`: one page of the records of a range, newest packet first. A page scans one
  * window of at most `searchPagePackets` packet ids; `more` and `cursor` (the first id past the next
  * window) while ids of the range are left. `400` `bad-input` for a cursor of another range. Each
- * row carries the build and the commit of its packet (`buildOf`) and the time of its record
- * (`timeOf`).
+ * row carries the build and the commit of its packet (`buildOf`), the time of its record
+ * (`timeOf`), the place of its record in the stored packet and its issue id (`issuesOf`), read in
+ * the same statement as the packets.
  *
  * @param query - The checked query.
  * @param scope - The game database.
@@ -203,7 +321,7 @@ export async function searchRecords(
     values,
     query.player
   );
-  const rows = found.flatMap(({ packet, ...columns }) => rowsOfPacket(columns, packet, query));
+  const rows = found.flatMap(each => rowsOfPacket(each, query));
 
   // Answer with the cursor of the next window while ids of the range are left.
   return ok(from > ids.from ? { rows, more: true, cursor: String(from) } : { rows, more: false });
@@ -225,4 +343,28 @@ export async function readSession(
 ): Promise<ReadResult<StoredPacket>> {
   const packet = await readPacket(scope.database, input.packet);
   return packet ? ok(packet) : refused(404, "not-found");
+}
+
+/**
+ * `records.get`: one stored record by its address, with its row (built as the row of
+ * `records.search` is) and the records of its packet before it; `404` when the packet is gone or
+ * emptied and when it has no record at `index`. One statement, `findPacket`; no player block.
+ *
+ * @param input - The project, the packet id and the record's index.
+ * @param scope - The game database.
+ * @returns The record with its trail.
+ * @example
+ * await readRecord({ project: "mm7k2", packet: "p-7f3a", index: 2 }, scope); // { ok: true, value: { packet: "p-7f3a", index: 2, issue: "412", record: { … }, trail: [ … ], … } }
+ */
+export async function readRecord(
+  input: RecordInput,
+  scope: ReadScope
+): Promise<ReadResult<RecordView>> {
+  const found = await findPacket(scope.database, input.packet);
+  if (!found) return refused(404, "not-found");
+  const { packet, links, ...columns } = found;
+  const issue = issuesOf(packet, links)[input.index] ?? none;
+  const row = rowOf(columns, packet, input.index, issue);
+  if (!row) return refused(404, "not-found");
+  return ok({ ...row, trail: packet.records.slice(0, input.index) });
 }

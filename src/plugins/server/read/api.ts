@@ -17,6 +17,7 @@ import {
   isPlayerIdInput,
   isPlayerInput,
   isRangeInput,
+  isRecordInput,
   isRecordsQuery,
   isSummaryInput,
   isUniqueQuery
@@ -26,7 +27,7 @@ import { queryMetric } from "./metrics";
 import { deleteOf, exportOf, playerOf, uniqueOf } from "./players";
 import { createReadProjectsApi } from "./projects";
 import { queryQuarantine, querySummary } from "./quality";
-import { readSession, searchRecords } from "./records";
+import { readRecord, readSession, searchRecords } from "./records";
 import { queryHealth } from "./sessions";
 import type { ReadApi, RecordRow } from "./types";
 
@@ -84,7 +85,8 @@ export function createReadApi(ctx: ServerContext, modules: ReadModules): ReadApi
     },
     records: {
       search: guarded(ctx, modules, "records.search", isRecordsQuery, searchRecords, packetsOf),
-      session: guarded(ctx, modules, "records.session", isPacketInput, readSession)
+      session: guarded(ctx, modules, "records.session", isPacketInput, readSession),
+      get: guarded(ctx, modules, "records.get", isRecordInput, readRecord)
     },
     players: {
       unique: guarded(ctx, modules, "players.unique", isUniqueQuery, (input, scope) =>
