@@ -20,6 +20,7 @@ import {
   isPlayerInput,
   isRange,
   isRangeInput,
+  isRecordInput,
   isRecordsQuery,
   isRetentionInput,
   isSchemaRegistration,
@@ -251,6 +252,30 @@ describe("read input: the set-methods and the by-id methods", () => {
     expect(isPacketInput({ project, packet: "p-7f3a" })).toBe(true);
     expect(isPacketInput({ project, packet: "" })).toBe(false);
     expect(isPacketInput({ project })).toBe(false);
+  });
+
+  // Catches a text index that reaches the array (`records["2"]` reads record 2 in JavaScript, and
+  // the audit row would then hold text), a negative index, a fraction, and an index with no packet.
+  it("records.get: a packet and an index that is a whole number from 0, with no upper bound", () => {
+    const base = { project, packet: "p-7f3a" };
+    expect(isRecordInput({ ...base, index: 0 })).toBe(true);
+    expect(isRecordInput({ ...base, index: Number.MAX_SAFE_INTEGER })).toBe(true);
+    for (const index of [
+      undefined,
+      "2",
+      2.5,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+      null
+    ]) {
+      expect(isRecordInput({ ...base, index }), String(index)).toBe(false);
+    }
+    expect(isRecordInput(base)).toBe(false);
+    expect(isRecordInput({ project, index: 0 })).toBe(false);
+    expect(isRecordInput({ project, packet: "", index: 0 })).toBe(false);
+    expect(isRecordInput({ packet: "p-7f3a", index: 0 })).toBe(false);
   });
 
   // Catches a player id of another length or alphabet (a prefix or a wildcard bound into a lookup)

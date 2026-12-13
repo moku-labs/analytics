@@ -108,15 +108,36 @@ function responseOf<T>(result: ReadResult<T>): Response {
 }
 
 /**
+ * The input of the record route with its `index` as a number when the path text is the plain
+ * decimal text of a whole number (`"2"`). Any other text (`"02"`, `"2.0"`, `"1e2"`, `"2abc"`) is
+ * passed on as it is, and the method's guard answers `400` `bad-input` with an audit row.
+ *
+ * @param input - The input of `inputOf`.
+ * @returns The input, `index` made a number when its text is one.
+ */
+function withIndex(input: object | undefined): object | undefined {
+  if (!input || !("index" in input) || typeof input.index !== "string") return input;
+  const text = input.index;
+  const value = Number(text);
+  const isTextIndex = Number.isInteger(value);
+  const isPlainDecimal = String(value) === text;
+  return isTextIndex && isPlainDecimal ? { ...input, index: value } : input;
+}
+
+/**
  * The handler of one read route.
  *
  * @param pick - Picks the method from the plugin's API.
+ * @param shape - Shapes the input before the method checks it; the input as it is without one.
  * @returns The handler.
  */
-function handle<I, T>(pick: (api: Api) => Method<I, T>) {
+function handle<I, T>(
+  pick: (api: Api) => Method<I, T>,
+  shape: (input: object | undefined) => object | undefined = input => input
+) {
   return async (context: ReadContext & { require: Server.RequireFn }): Promise<Response> => {
     // Not yet of type `I`: the method's own guard (`check` in read/guard.ts) validates it first.
-    const input = (await inputOf(context)) as I;
+    const input = shape(await inputOf(context)) as I;
     const method = pick(context.require(analyticsPlugin));
     return responseOf(await method(context.env, context.actor, input));
   };
@@ -156,6 +177,9 @@ export function readEndpoints(
     factory(`${game}/issues/{issue}/status`).post(handle(api => api.read.issues.setStatus)),
     factory(`${game}/records`).post(handle(api => api.read.records.search)),
     factory(`${game}/packets/{packet}`).get(handle(api => api.read.records.session)),
+    factory(`${game}/packets/{packet}/records/{index}`).get(
+      handle(api => api.read.records.get, withIndex)
+    ),
     factory(`${game}/players/unique`).post(handle(api => api.read.players.unique)),
     factory(`${game}/players/get`).post(handle(api => api.read.players.get)),
     factory(`${game}/players/export`).post(handle(api => api.read.players.export)),

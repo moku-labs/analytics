@@ -611,10 +611,12 @@ export type RecordsQuery = RangeInput & {
  * from the time the packet was received, how long it waited on the phone (`held`, clients of 0.0.6
  * and later) and the record's place in the session (`sentAfter - record.t`). A packet of an older
  * client has no `held`: `at` then leaves the wait out and `atExact` is `false`. It also carries the
- * `build` and the `commit` of its packet, read from the stored body.
+ * `build` and the `commit` of its packet, read from the stored body, the place of its record in the
+ * stored packet (`index`, so `{ packet, index }` is the address `records.get` reads) and the id of
+ * the issue its record was counted in (`issue`).
  *
  * @example
- * const row: RecordRow = { day: "2026-12-05", version: "1.0.3", build: 31, commit: "a1b2c3d", device: "SM-A266B", session: "s-91c2", packet: "p-7f3a", receivedAt: 1_765_000_000_000, sentAfter: 100, held: 7200, at: 1_764_992_740_000, atExact: true, record };
+ * const row: RecordRow = { day: "2026-12-05", version: "1.0.3", build: 31, commit: "a1b2c3d", device: "SM-A266B", session: "s-91c2", packet: "p-7f3a", receivedAt: 1_765_000_000_000, sentAfter: 100, held: 7200, at: 1_764_992_740_000, atExact: true, index: 2, issue: "412", record };
  */
 export type RecordRow = {
   /** UTC day. */
@@ -648,6 +650,14 @@ export type RecordRow = {
   at: number;
   /** `true` when the packet has `held`, so `at` counts the wait; `false`: `at` is approximate. */
   atExact: boolean;
+  /** The place of the record in the stored packet's `records`, from 0; the `{index}` of `records.get`. */
+  index: number;
+  /**
+   * The id of the issue this record was counted in, as `issues.list` and `issues.get` give it;
+   * `null` for a record that is not `error.*`, for an error whose fingerprint has no issue yet
+   * (the hourly run links it), and for an entry past the first `limits.errors` of its packet.
+   */
+  issue: string | null;
   /** The record. */
   record: PacketRecord;
 };
@@ -661,6 +671,30 @@ export type RecordRow = {
 export type PacketInput = ProjectInput & {
   /** The packet's own id. */
   packet: string;
+};
+
+/**
+ * The input of `records.get`: one record by its address, the `packet` and the `index` of a
+ * `records.search` or `players.history` row. The address answers while the packet is held.
+ *
+ * @example
+ * const input: RecordInput = { project: "mm7k2", packet: "p-7f3a", index: 2 };
+ */
+export type RecordInput = PacketInput & {
+  /** The place of the record in the stored packet's `records`, from 0: the `index` of a row. */
+  index: number;
+};
+
+/**
+ * The answer of `records.get`: the row of the record, exactly the row `records.search` gives for
+ * it, and the records of its packet before it. No player id and no `player` block.
+ *
+ * @example
+ * const view: RecordView = { ...row, index: 2, issue: "412", trail: [sessionStart, progressStart] };
+ */
+export type RecordView = RecordRow & {
+  /** The records of the same packet before this one, in stored order. */
+  trail: PacketRecord[];
 };
 
 /**
@@ -714,12 +748,13 @@ export type HistoryInput = ProjectInput & {
 /**
  * One row of `players.history`: one stored record with the columns of its packet. The keys of a
  * `records.search` row (`RecordRow`, the build, the commit and the time of the record included) and
- * the kind, the platform, the OS version and the device memory of the packet. A `session.start` row
+ * the kind, the platform, the OS version and the device memory of the packet. `index` is the place
+ * of the record in the stored packet, not its place in the answer. A `session.start` row
  * and a `session.end` row carry `record.a.state` when the game sent it, as stored. No row holds a
  * player id.
  *
  * @example
- * const row: HistoryRow = { kind: "purchase", day: "2026-12-12", version: "1.0.3", build: 31, commit: "a1b2c3d", platform: "android", os: "14", device: "SM-A266B", ramGb: 4, session: "s-91c2", packet: "p-7f3a", receivedAt: 1_797_076_830_000, sentAfter: 100, held: 30, at: 1_797_076_708_000, atExact: true, record: { name: "purchase.done", t: 8, sev: "info", by: "app", a: { product: "pack.small" } } };
+ * const row: HistoryRow = { kind: "purchase", day: "2026-12-12", version: "1.0.3", build: 31, commit: "a1b2c3d", platform: "android", os: "14", device: "SM-A266B", ramGb: 4, session: "s-91c2", packet: "p-7f3a", receivedAt: 1_797_076_830_000, sentAfter: 100, held: 30, at: 1_797_076_708_000, atExact: true, index: 1, issue: null, record: { name: "purchase.done", t: 8, sev: "info", by: "app", a: { product: "pack.small" } } };
  */
 export type HistoryRow = RecordRow & {
   /** The kind: the text of `record.name` before its first `.`. */
@@ -1182,8 +1217,10 @@ export type ReadRecordsApi = {
   /**
    * Records of level warn and above that match, at most 200 packets a page. Returned packets carry
    * no player id unless the `player` filter named it. Each row carries the record's time `at`,
-   * exact (`atExact: true`) when the packet reports how long it waited on the phone, and the
-   * `build` and the `commit` of its packet (`commit` is `null` for a packet that has none).
+   * exact (`atExact: true`) when the packet reports how long it waited on the phone, the
+   * `build` and the `commit` of its packet (`commit` is `null` for a packet that has none), the
+   * `index` of its record in the stored packet and the `issue` its record was counted in (`null`
+   * for a record that is not `error.*` and before the hourly run has linked the error).
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
@@ -1192,7 +1229,7 @@ export type ReadRecordsApi = {
    * @example
    * ```ts
    * const found = await app.analytics.read.records.search(env, dev, { project: "mm7k2", range: { from: "2026-12-04", to: "2026-12-05" }, sev: "error" });
-   * found; // { ok: true, value: { rows: [{ day: "2026-12-05", version: "1.0.3", build: 31, commit: "a1b2c3d", held: 7200, at: 1_764_992_740_000, atExact: true, record: { name: "error.uncaught", … }, … }], more: true, cursor: "41230" } }
+   * found; // { ok: true, value: { rows: [{ day: "2026-12-05", version: "1.0.3", build: 31, commit: "a1b2c3d", held: 7200, at: 1_764_992_740_000, atExact: true, index: 2, issue: "412", record: { name: "error.exception", … }, … }], more: true, cursor: "41230" } }
    * ```
    */
   search(env: WorkerEnv, actor: Actor, input: RecordsQuery): Promise<ReadResult<Page<RecordRow>>>;
@@ -1211,6 +1248,26 @@ export type ReadRecordsApi = {
    * ```
    */
   session(env: WorkerEnv, actor: Actor, input: PacketInput): Promise<ReadResult<StoredPacket>>;
+  /**
+   * One stored record by its address, the `packet` and the `index` of a `records.search` or
+   * `players.history` row: its row (the same keys as a `records.search` row, `issue` included)
+   * and `trail`, the records of its packet before it. Admin, dev; no player id in the answer. The
+   * address answers while the packet is held (at most the project's hot days); once retention,
+   * `players.delete` or the forget sweep has removed the packet, and for an index past the end of
+   * the packet, it is `404` `not-found`. Audited with `{ packet, index }`.
+   *
+   * @param env - The request's bindings.
+   * @param actor - The signed-in person.
+   * @param input - The project, the packet's own id and the record's index.
+   * @returns The record with its trail, or `400`, `403`, `404`, `503` `stale`.
+   * @example
+   * ```ts
+   * // A person opens one error of the list by its address, not the whole packet.
+   * const one = await app.analytics.read.records.get(env, dev, { project: "mm7k2", packet: "p-7f3a", index: 2 });
+   * one; // { ok: true, value: { packet: "p-7f3a", index: 2, issue: "412", record: { name: "error.exception", … }, trail: [{ name: "session.start", … }, { name: "progress.start", … }], … } }
+   * ```
+   */
+  get(env: WorkerEnv, actor: Actor, input: RecordInput): Promise<ReadResult<RecordView>>;
 };
 
 /**

@@ -5,9 +5,9 @@
  * Object buffer writing to R2) replaces this module alone and is not built in v1. `search` and
  * `dropPlayer` come with the read API (stage 6), `packetBodies` with `players.history`.
  */
-import type { Packet } from "../../protocol";
+import { limits, type Packet } from "../../protocol";
 import { rowsOf } from "./sql";
-import type { HeldPacket, StoredPacket } from "./types";
+import type { HeldPacket, IssueLinks, StoredPacket } from "./types";
 
 /**
  * Packets one `store.search` page reads at most, and packets one `players.history` call returns
@@ -62,6 +62,16 @@ type StoredRow = { body: string; received: number };
 
 /** The `SELECT` list of a `StoredRow`. */
 const storedColumns = "body, received_at AS received";
+
+/**
+ * The `SELECT` list of `IssueLinks`: the `errors` column, and one JSON object of raw fingerprint →
+ * issue number (or `null`) for the first `limits.errors` entries of the packet, one primary-key
+ * seek in `issue_raw` each. The cap is written into the text, so the bound values of a statement
+ * stay what they are. A stored value that is not JSON gives `json_each` no rows; an element that
+ * is not an object, or an entry without a `raw`, is left out, so the aggregate never gets a `NULL`
+ * key. Every column is qualified: `issue_raw` and `json_each` both have a `type`.
+ */
+const linkColumns = `errors, (SELECT json_group_object(CASE WHEN e.type = 'object' THEN e.value ->> 'raw' END, (SELECT r.issue FROM issue_raw r WHERE r.raw = CASE WHEN e.type = 'object' THEN e.value ->> 'raw' END)) FROM json_each(CASE WHEN json_valid(packets.errors) THEN packets.errors END) e WHERE e.key < ${limits.errors} AND CASE WHEN e.type = 'object' THEN e.value ->> 'raw' END IS NOT NULL) AS issues`;
 
 /**
  * The stored packet by row id, or `undefined` when it is gone. The `player` block is removed
@@ -125,10 +135,10 @@ export async function readPacket(
 }
 
 /**
- * A packet `store.search` found, with the columns a records row needs.
+ * A packet `store.search` or `findPacket` found, with the columns a records row needs.
  *
  * @example
- * const found: Found = { day: "2026-12-05", version: "1.0.3", device: "SM-A266B", session: "s-91c2", packet: stored };
+ * const found: Found = { day: "2026-12-05", version: "1.0.3", device: "SM-A266B", session: "s-91c2", packet: stored, links: { errors: null, issues: "{}" } };
  */
 export type Found = {
   /** The server day. */
@@ -141,7 +151,49 @@ export type Found = {
   session: string;
   /** The packet as stored, without `player` unless the call named that id. */
   packet: StoredPacket;
+  /**
+   * The texts its issue ids are worked out from; absent when the statement did not read them,
+   * and every row of the packet then reads `issue: null`. Never part of a row.
+   */
+  links?: IssueLinks;
 };
+
+/** A row of a statement that reads a `Found`: its columns, a `StoredRow` and the `IssueLinks`. */
+type FoundRow = Omit<Found, "packet" | "links"> & StoredRow & IssueLinks;
+
+/** The `SELECT` list of a `FoundRow`. */
+const foundColumns = `day, version, device, session, ${storedColumns}, ${linkColumns}`;
+
+/**
+ * The `Found` of a row: the packet built from its body, the two link texts put under `links`.
+ *
+ * @param row - The row.
+ * @param player - The exact player id the call named, if any.
+ * @returns The packet found.
+ */
+function foundOf(row: FoundRow, player?: string): Found {
+  const { body, received, errors, issues, ...columns } = row;
+  return { ...columns, packet: storedOf({ body, received }, player), links: { errors, issues } };
+}
+
+/**
+ * The stored packet by its own id with the columns a records row needs and its `links`, without
+ * the `player` block, or `undefined` when it is gone or emptied. The read of `records.get`: one
+ * statement, the read of `records.session` (`readPacket`) with the columns of `searchPackets`.
+ *
+ * @param database - The game database.
+ * @param packet - The packet's own id.
+ * @returns The packet found, without `player`.
+ * @example
+ * await findPacket(database, "p-7f3a"); // { day: "2026-12-05", version: "1.0.3", device: "SM-A266B", session: "s-91c2", packet: { packet: "p-7f3a", … }, links: { errors: "[…]", issues: '{"9f2c41aa…":41}' } }
+ */
+export async function findPacket(database: D1Database, packet: string): Promise<Found | undefined> {
+  const row = await database
+    .prepare(`SELECT ${foundColumns} FROM packets WHERE packet = ?`)
+    .bind(packet)
+    .first<FoundRow>();
+  return row && row.body !== "" ? foundOf(row) : undefined;
+}
 
 /**
  * `store.search` (spec 02): the packets of one window of at most `searchPagePackets` row ids,
@@ -167,14 +219,11 @@ export async function searchPackets(
   const byPlayer = player === undefined ? "" : ` AND player = ?${3 + values.length}`;
   const result = await database
     .prepare(
-      `SELECT day, version, device, session, ${storedColumns} FROM packets WHERE id >= ?1 AND id < ?2 AND body <> ''${where}${byPlayer} ORDER BY id DESC`
+      `SELECT ${foundColumns} FROM packets WHERE id >= ?1 AND id < ?2 AND body <> ''${where}${byPlayer} ORDER BY id DESC`
     )
     .bind(window.from, window.to, ...values, ...(player === undefined ? [] : [player]))
-    .all<Omit<Found, "packet"> & StoredRow>();
-  return result.results.map(({ body, received, ...columns }) => ({
-    ...columns,
-    packet: storedOf({ body, received }, player)
-  }));
+    .all<FoundRow>();
+  return result.results.map(row => foundOf(row, player));
 }
 
 /**
@@ -199,16 +248,17 @@ const heldColumns = "id, day, version, platform, os, device, ram_gb AS ramGb, se
  * @example
  * const row: HeldRow = { id: 41_230, day: "2026-12-05", version: "1.0.3", platform: "android", os: "14", device: "SM-A266B", ramGb: 4, session: "s-91c2" };
  */
-export type HeldRow = Omit<HeldPacket, "packet">;
+export type HeldRow = Omit<HeldPacket, "packet" | "links">;
 
-/** A row of a `packetBodies` statement: the row id, then a `StoredRow`. */
-type BodyRow = StoredRow & { id: number };
+/** A row of a `packetBodies` statement: the row id, then a `StoredRow` and the `IssueLinks`. */
+type BodyRow = StoredRow & IssueLinks & { id: number };
 
 /**
- * The read of `packetBodies`: the bodies of the ids of one JSON array (`?1`) that are still of the
- * player (`?2`), and none once a deletion asked by the game runs for the id (a `forget` row).
+ * The read of `packetBodies`: the bodies and the link texts of the ids of one JSON array (`?1`)
+ * that are still of the player (`?2`), and none once a deletion asked by the game runs for the id
+ * (a `forget` row).
  */
-const bodiesSql = `SELECT id, ${storedColumns} FROM packets WHERE id IN (SELECT value FROM json_each(?1)) AND player = ?2 AND NOT EXISTS (SELECT 1 FROM forget WHERE player = ?2)`;
+const bodiesSql = `SELECT id, ${storedColumns}, ${linkColumns} FROM packets WHERE id IN (SELECT value FROM json_each(?1)) AND player = ?2 AND NOT EXISTS (SELECT 1 FROM forget WHERE player = ?2)`;
 
 /**
  * The statement that reads the packets of one player inside one id range. Without `newest`, oldest
@@ -286,8 +336,8 @@ export function packetBodies(
 }
 
 /**
- * The held packets of `rows`, in their order, each with its body from the results of
- * `packetBodies` and without its `player` block. A row with no body in the results (gone since
+ * The held packets of `rows`, in their order, each with its body and its `links` from the results
+ * of `packetBodies` and without its `player` block. A row with no body in the results (gone since
  * the first read, or held back by a `forget` row) is left out.
  *
  * @param rows - The rows of `newestRows`.
@@ -305,7 +355,9 @@ export function heldPackets(
   );
   return rows.flatMap(row => {
     const stored = bodies.get(row.id);
-    return stored ? [{ ...row, packet: storedOf(stored) }] : [];
+    if (!stored) return [];
+    const links = { errors: stored.errors, issues: stored.issues };
+    return [{ ...row, packet: storedOf(stored), links }];
   });
 }
 
