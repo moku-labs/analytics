@@ -5,14 +5,17 @@
  * `B = ceil(window packets / runPackets)` chunks, of which a read brake on `meta.rows_read` lets
  * `T` run: the measure of the last night scaled to tonight's window, at most 4 chunks, the first
  * night one. One chunk that is the only one upserts straight from its `SELECT`; more chunks add
- * into `funnel_work` and a last batch upserts from it, multiplied by `B / done` and `estimated`
- * when fewer than `B` were done. A value that does not change writes no row. Every statement of a
+ * into `funnel_steps_work` and a last batch upserts from it, multiplied by `B / done` and `estimated`
+ * when fewer than `B` were done. Beside the total each value keeps `real`, the players none of whose
+ * packets counted on the step came from a debug version, for the under-5 rule of the read: a plain
+ * count like `behind`, never multiplied. A value that does not change writes no row. Every statement of a
  * chunked count is gated on the cursor `funnel:work` the run read, so two runs over one night add
  * each chunk once. A night resumed after D's funnel was counted does not count it again.
  */
 import { funnelDays } from "../bounds";
 import { addDays, isoWeek } from "../calendar";
 import { counting, type Gate, gateOf, rowsRead } from "../sql";
+import { devSql } from "../suppress";
 import { maxFunnelChunks, runPackets } from "./bounds";
 import { measureOf, plannedOf, type ReadMeasure } from "./brake";
 import { type Allowance, entryOf, type Night, spend } from "./night";
@@ -58,7 +61,7 @@ type Window = { lo: number; hi: number; weeks: string[] };
 /** The cursor of the read measure. */
 const measureCursor = "funnel:read";
 
-/** The cursor of the chunks added into `funnel_work`: the last chunk done, absent when none. */
+/** The cursor of the chunks added into `funnel_steps_work`: the last chunk done, absent when none. */
 const workCursor = "funnel:work";
 
 /**
@@ -127,8 +130,12 @@ export function isFunnelOpen(night: Night): boolean {
   return !entry || entry.funnel === null || night.cursors.has(workCursor);
 }
 
-/** Each player once a week and step, with its largest sample, as rows of `seen`. */
-const seen = `seen AS (SELECT p.install_week AS week, j.value AS step, p.player, MAX(p.sample) AS sample
+/**
+ * Each player once a week and step, with its largest sample, as rows of `seen`; `dev` is 1 when one
+ * of the packets counted for the player on the step came from a debug version.
+ */
+const seen = `seen AS (SELECT p.install_week AS week, j.value AS step, p.player, MAX(p.sample) AS sample,
+    MAX(${devSql()}) AS dev
   FROM packets p, json_each(NULLIF(p.steps, '')) j
   WHERE p.id >= ?1 AND p.id < ?2 AND p.steps <> '' AND p.install_week IN (SELECT value FROM json_each(?3))
     AND ${inChunk}
@@ -140,11 +147,12 @@ const trackStep =
 
 /** Replaces a funnel value unless it is the same. */
 const replaceFunnel = `ON CONFLICT DO UPDATE SET players = excluded.players, behind = excluded.behind,
-  estimated = excluded.estimated WHERE funnel_players.players IS NOT excluded.players
-  OR funnel_players.behind IS NOT excluded.behind OR funnel_players.estimated IS NOT excluded.estimated`;
+  real = excluded.real, estimated = excluded.estimated WHERE funnel_steps.players IS NOT excluded.players
+  OR funnel_steps.behind IS NOT excluded.behind OR funnel_steps.real IS NOT excluded.real
+  OR funnel_steps.estimated IS NOT excluded.estimated`;
 
 /**
- * One chunk counted straight into `funnel_players`, for a window that is one chunk.
+ * One chunk counted straight into `funnel_steps`, for a window that is one chunk.
  *
  * @param database - The game database.
  * @param window - The window.
@@ -154,15 +162,15 @@ function wholeCount(database: D1Database, window: Window): D1PreparedStatement {
   return database
     .prepare(
       `WITH ${seen}
-       INSERT INTO funnel_players (week, track, step, players, behind, estimated)
-       SELECT week, ${trackStep}, SUM(sample), COUNT(*), SUM(sample) <> COUNT(*) FROM seen
+       INSERT INTO funnel_steps (week, track, step, players, behind, real, estimated)
+       SELECT week, ${trackStep}, SUM(sample), COUNT(*), SUM(1 - dev), SUM(sample) <> COUNT(*) FROM seen
        WHERE true GROUP BY week, step ${replaceFunnel}`
     )
     .bind(window.lo, window.hi, JSON.stringify(window.weeks), 1, 0);
 }
 
 /**
- * One chunk added into `funnel_work`, only while the cursor holds what the run read.
+ * One chunk added into `funnel_steps_work`, only while the cursor holds what the run read.
  *
  * @param database - The game database.
  * @param window - The window.
@@ -182,10 +190,10 @@ function chunkCount(
   return database
     .prepare(
       `WITH ${seen}
-       INSERT INTO funnel_work (week, track, step, players, behind)
-       SELECT week, ${trackStep}, SUM(sample), COUNT(*) FROM seen WHERE ${gated.sql} GROUP BY week, step
-       ON CONFLICT DO UPDATE SET players = funnel_work.players + excluded.players,
-         behind = funnel_work.behind + excluded.behind`
+       INSERT INTO funnel_steps_work (week, track, step, players, behind, real)
+       SELECT week, ${trackStep}, SUM(sample), COUNT(*), SUM(1 - dev) FROM seen WHERE ${gated.sql} GROUP BY week, step
+       ON CONFLICT DO UPDATE SET players = funnel_steps_work.players + excluded.players,
+         behind = funnel_steps_work.behind + excluded.behind, real = funnel_steps_work.real + excluded.real`
     )
     .bind(
       window.lo,
@@ -206,12 +214,12 @@ function chunkCount(
  */
 function clearWork(database: D1Database, gate: Gate): D1PreparedStatement {
   const gated = gateOf(gate, 1);
-  return database.prepare(`DELETE FROM funnel_work WHERE ${gated.sql}`).bind(...gated.values);
+  return database.prepare(`DELETE FROM funnel_steps_work WHERE ${gated.sql}`).bind(...gated.values);
 }
 
 /**
- * The last batch after the chunks: the values from `funnel_work`, times `B / done`, `estimated`
- * when fewer than `B` were done or a player was sampled; then the scratch rows and the cursor go.
+ * The last batch after the chunks: the values from `funnel_steps_work`, times `B / done` (`behind`
+ * and `real` as counted), `estimated` when fewer than `B` were done or a player was sampled; then the scratch rows and the cursor go.
  * Each statement runs only while the cursor holds the last chunk this run did.
  *
  * @param database - The game database.
@@ -230,9 +238,9 @@ function finalStatements(
     ...counting(database, [
       database
         .prepare(
-          `INSERT INTO funnel_players (week, track, step, players, behind, estimated)
-           SELECT week, track, step, players * ?1 / ?2, behind, ?2 < ?1 OR players <> behind
-           FROM funnel_work WHERE ${gated.sql} ${replaceFunnel}`
+          `INSERT INTO funnel_steps (week, track, step, players, behind, real, estimated)
+           SELECT week, track, step, players * ?1 / ?2, behind, real, ?2 < ?1 OR players <> behind
+           FROM funnel_steps_work WHERE ${gated.sql} ${replaceFunnel}`
         )
         .bind(run.chunks, run.done, ...gated.values)
     ]),
@@ -265,7 +273,7 @@ function mayRunChunk(
 }
 
 /**
- * The batch of one chunk added into `funnel_work`, gated on the cursor the run read: the first
+ * The batch of one chunk added into `funnel_steps_work`, gated on the cursor the run read: the first
  * chunk empties the scratch table before it, and every chunk moves the cursor to itself.
  *
  * @param database - The game database.
@@ -288,7 +296,7 @@ function chunkStatements(
 }
 
 /**
- * Runs the chunks into `funnel_work` while the brake and the allowance allow, then the last batch.
+ * Runs the chunks into `funnel_steps_work` while the brake and the allowance allow, then the last batch.
  *
  * @param database - The game database.
  * @param night - The night.

@@ -1,6 +1,6 @@
 /* oxlint-disable unicorn/no-null -- `players: null` is the wire value of a group under 5 */
 // `players.unique` by group and by flag, on the read fixture: 8 players over 2026-12-03 to 12-05,
-// 5 on Android (3 in UA, 2 in PL) and 3 on iOS (UA); 6 of them paid and 2 had a crash.
+// 5 on Android (3 in UA, 2 in PL) and 3 on iOS (UA); 6 of them paid and 1 had a crash.
 import { describe, expect, it } from "vitest";
 import { project } from "./harness";
 import { readBench, readHttp } from "./read-bench";

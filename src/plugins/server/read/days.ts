@@ -73,16 +73,20 @@ export function daysOf(
 }
 
 /**
- * How far the detail of a range is written.
+ * How far the detail of a range is written. A `days` row exists only for a day with a packet, so a
+ * day before `through` whose detail is still `none` is one the nights missed: only the night of the
+ * day before is ever tried again. A day after `through` is not named: its night may still run.
  *
  * @param days - The days of the range.
  * @param through - The last day whose detail is written.
- * @returns `through` and the folded days.
+ * @returns `through`, the folded days and the missed days.
  * @example
- * detailOf(days, "2026-12-04"); // { through: "2026-12-04", folded: [] }
+ * detailOf(days, "2026-12-04"); // { through: "2026-12-04", folded: [], missing: ["2026-12-02"] }
  */
 export function detailOf(days: readonly DayState[], through: string): Detail {
-  return { through, folded: days.filter(day => day.detail === "folded").map(day => day.day) };
+  const folded = days.filter(day => day.detail === "folded");
+  const missing = days.filter(day => day.detail === "none" && day.day < through);
+  return { through, folded: folded.map(day => day.day), missing: missing.map(day => day.day) };
 }
 
 /**

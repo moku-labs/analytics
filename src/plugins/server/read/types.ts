@@ -34,13 +34,21 @@ import type {
  * How far the detail of the range is written (contract 03 "Detail").
  *
  * @example
- * const detail: Detail = { through: "2026-12-04", folded: [] };
+ * const detail: Detail = { through: "2026-12-04", folded: [], missing: ["2026-12-02"] };
  */
 export type Detail = {
   /** The last day whose detail is written. */
   through: string;
   /** Days whose detail was folded. */
   folded: string[];
+  /**
+   * Days of the range with a packet whose detail was never written although a later day's was: it
+   * will not appear by itself. A day after `through` is not named. For `players.retention` also such
+   * days after the range on which a player of its weeks could return: up to 30 days after the Sunday
+   * of the last week. `[]` for `dist.*`, whose
+   * days not counted are in `folded`.
+   */
+  missing: string[];
 };
 
 /**
@@ -54,7 +62,10 @@ export type TodayCard = {
   playersToday: number | null;
   /** Sessions today. */
   sessionsToday: number;
-  /** Share of today's players with no crash, 0 to 1; `null` under the under-5 rule. */
+  /**
+   * Share of today's players with no crash, 0 to 1; `null` under the under-5 rule and when crashes
+   * are not measured.
+   */
   crashFreePlayers: number | null;
   /** Issues first seen today, ignored ones left out. */
   newIssues: number;
@@ -62,6 +73,8 @@ export type TodayCard = {
   budget: { used: number; limit: number; step: BudgetStep };
   /** Players today per platform; `null` under the under-5 rule. */
   platforms: { android: number | null; ios: number | null; web: number | null };
+  /** `["crashFreePlayers"]` when crashes are not measured; absent when they are. */
+  unmeasured?: string[];
 };
 
 /**
@@ -157,8 +170,9 @@ export type CellValue =
  * than 5 players are active in its group.
  *
  * A debug row, every cell of it from a version ending in `-dev`, carries every value as a number
- * and `debug: true`; any other row has no `debug` key and keeps the rule. The windows of
- * `players.active` (`week`, `month`) and `progress.cohort` keep the rule for every row.
+ * and `debug: true`; any other row has no `debug` key and keeps the rule. A `progress.cohort` row of
+ * one stored value is a debug row when none of its players is real. The windows of `players.active`
+ * (`week`, `month`) keep the rule for every row.
  *
  * @example
  * const row: MetricRow = { day: "2026-12-01", currency: "crystals", where: "starBank", count: 412, sum: 10_300, sessions: 380, players: 210, playersWhy: null };
@@ -189,7 +203,7 @@ export type MetricsQuery = ProjectInput & {
  * The answer of `metrics.query`.
  *
  * @example
- * const answer: MetricsAnswer = { metric: "economy.spend", estimated: false, detail: { through: "2026-12-04", folded: [] }, ignored: [], rows: [] };
+ * const answer: MetricsAnswer = { metric: "economy.spend", estimated: false, detail: { through: "2026-12-04", folded: [], missing: [] }, ignored: [], rows: [] };
  */
 export type MetricsAnswer = {
   /** The metric asked for. */
@@ -202,6 +216,11 @@ export type MetricsAnswer = {
   ignored: string[];
   /** The rows. */
   rows: MetricRow[];
+  /**
+   * The metric's own name when it is a crash metric (`players.crashed`, `sessions.crashDevice`,
+   * `sessions.crashRam`, `sessions.crashScreen`) and crashes are not measured: no rows.
+   */
+  unmeasured?: string[];
 };
 
 /**
@@ -240,9 +259,9 @@ export type StatusCounts = {
   exited: number;
   /** An error was seen and no end record came. */
   unhandled: number;
-  /** The engine reported a crash. */
+  /** The game reported a crash; no client can today. */
   crashed: number;
-  /** Ended in the foreground with no end record and no error. */
+  /** Ended in the foreground with no end record and no error: the cause is not known, so no crash. */
   abnormal: number;
 };
 
@@ -276,7 +295,10 @@ export type HealthRow = {
   sessions: number | Suppressed;
   /** Sessions by status. */
   status?: StatusCounts;
-  /** Share of sessions that ended neither `crashed` nor `abnormal`. */
+  /**
+   * Share of sessions that did not end `crashed`: an `abnormal` end, whose cause is not known, is
+   * no crash. Left out when crashes are not measured.
+   */
   crashFree?: number;
   /**
    * Mean time to the first screen, ms, over the starts that carry a load time (the
@@ -293,10 +315,14 @@ export type HealthRow = {
   /** Mean texture memory, MB, by `device` or `ramGb`; left out with fewer than 5 values. */
   textureMb?: number;
   /**
-   * Players with a crash; `null` with fewer than 5 active players (by time, device, memory or screen).
+   * Players with a crash; `null` with fewer than 5 active players (by time, device, memory or
+   * screen) and when crashes are not measured.
    */
   crashedPlayers?: number | null;
-  /** Share of players with no crash, 0 to 1, by `day` or `version`; `null` with fewer than 5 active players. */
+  /**
+   * Share of players with no crash, 0 to 1, by `day` or `version`; `null` with fewer than 5 active
+   * players and when crashes are not measured.
+   */
   crashFreePlayers?: number | null;
   /** Median time to the first screen; `null` for a day not yet counted and with fewer than 5 loads. */
   firstScreenP50?: number | null;
@@ -320,7 +346,7 @@ export type HealthRow = {
  * The answer of `sessions.health`.
  *
  * @example
- * const answer: HealthAnswer = { estimated: false, detail: { through: "2026-12-04", folded: [] }, ignored: [], rows: [] };
+ * const answer: HealthAnswer = { estimated: false, detail: { through: "2026-12-04", folded: [], missing: [] }, ignored: [], rows: [] };
  */
 export type HealthAnswer = {
   /** A day of the range had sampled packets. */
@@ -331,6 +357,11 @@ export type HealthAnswer = {
   ignored: string[];
   /** The rows. */
   rows: HealthRow[];
+  /**
+   * The crash values the answer does not give, `status.crashed` among them (its 0 says nothing);
+   * absent when crashes are measured.
+   */
+  unmeasured?: string[];
 };
 
 /**
@@ -852,7 +883,9 @@ export type SchemaRegistration = ProjectInput & {
  */
 export type ReadProjectsApi = {
   /**
-   * Every project with today's card. All roles.
+   * Every project with today's card. All roles. While `config.crashesMeasured` is `false` a card has
+   * `crashFreePlayers: null` and `unmeasured: ["crashFreePlayers"]`; with `true` the share is given
+   * and the key is absent.
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
@@ -1058,6 +1091,9 @@ export type ReadMetricsApi = {
    * the metric or its first alone); else `null` with `playersWhy`. A `part` day's players are
    * multiplied by its scale and the answer is `estimated`. `dist.*` answers `p50`, `p90`, `count`
    * from the days whose distribution is counted; the days left out are in `detail.folded`.
+   * While `config.crashesMeasured` is `false` a crash metric (`players.crashed`,
+   * `sessions.crashDevice`, `sessions.crashRam`, `sessions.crashScreen`) answers `rows: []` with its
+   * name in `unmeasured`; with `true` the key is absent.
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
@@ -1085,7 +1121,8 @@ export type ReadSessionsApi = {
   /**
    * Answers session health by day, version, device, memory or screen, or by day and version, from
    * the metric tables only. All roles; every call leaves one audit row. `crashFree` counts what
-   * `isCrash` of the protocol counts. Percentiles come from the days whose distribution is counted,
+   * `isCrash` of the protocol counts; while `config.crashesMeasured` is `false` no row has it, the
+   * crash players are `null` and `unmeasured` names them. Percentiles come from the days whose distribution is counted,
    * `null` for a day not yet counted. `country` and `installWeek` are not applied (`ignored`).
    *
    * @param env - The request's bindings.
@@ -1096,7 +1133,7 @@ export type ReadSessionsApi = {
    * ```ts
    * // The phones screen: how each model loads and ends its sessions on one day.
    * const health = await app.analytics.read.sessions.health(env, actor, { project: "mm7k2", range: { from: "2026-12-04", to: "2026-12-04" }, by: ["device"] });
-   * health; // { ok: true, value: { rows: [{ device: "SM-A266B", ramGb: "4", sessions: 5, firstScreenMs: 3000, fps: 40, crashedPlayers: 2, … }], … } }
+   * health; // { ok: true, value: { rows: [{ device: "SM-A266B", ramGb: "4", sessions: 5, firstScreenMs: 3000, fps: 40, crashedPlayers: null, … }], unmeasured: ["crashFree", "crashedPlayers", "crashFreePlayers", "status.crashed"], … } }
    * ```
    */
   health(env: WorkerEnv, actor: Actor, input: HealthQuery): Promise<ReadResult<HealthAnswer>>;
@@ -1286,7 +1323,8 @@ export type ReadRecordsApi = {
 export type ReadPlayersApi = {
   /**
    * Unique players of a range of at most 31 days. All roles. Past the isolate's `uniqueRows` of
-   * the day it answers `503` `stale` without reading.
+   * the day it answers `503` `stale` without reading. Filtered by `crashed` while
+   * `config.crashesMeasured` is `false`, it answers no value with `"filter"` and `unmeasured`.
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
@@ -1301,7 +1339,9 @@ export type ReadPlayersApi = {
   unique(env: WorkerEnv, actor: Actor, input: UniqueQuery): Promise<ReadResult<UniqueAnswer>>;
   /**
    * One player's row, held days (`days`, the days a packet was stored on) and calendar
-   * (`calendar`, the days the player played on, by the server time of the records). Admin, dev.
+   * (`calendar`, the days the player played on, by the server time of the records). While
+   * `config.crashesMeasured` is `false`, `crashed` is `false` on every day and `unmeasured` says so.
+   * Admin, dev.
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
@@ -1312,12 +1352,13 @@ export type ReadPlayersApi = {
    * // Support asks what is held for the id a player mailed in: played on the evening of 12-12,
    * // the packets sent at the next launch.
    * const player = await app.analytics.read.players.get(env, dev, { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" });
-   * player; // { ok: true, value: { firstDay: "2026-11-02", lastMonth: "2026-12", days: [{ day: "2026-12-13", … }], calendar: [{ day: "2026-12-12", version: "1.0.3", crashed: true, paid: false }, { day: "2026-12-13", … }], … } }
+   * player; // { ok: true, value: { firstDay: "2026-11-02", lastMonth: "2026-12", days: [{ day: "2026-12-13", … }], calendar: [{ day: "2026-12-12", version: "1.0.3", crashed: false, paid: true }, { day: "2026-12-13", … }], unmeasured: ["crashed"], … } }
    * ```
    */
   get(env: WorkerEnv, actor: Actor, input: PlayerIdInput): Promise<ReadResult<PlayerView>>;
   /**
-   * A copy of what is still held for one player, 50 000 packet ids a call. Admin.
+   * A copy of what is still held for one player, 50 000 packet ids a call; `crashed` and
+   * `unmeasured` as in `players.get`, on every call. Admin.
    *
    * @param env - The request's bindings.
    * @param actor - The signed-in person.
@@ -1326,7 +1367,7 @@ export type ReadPlayersApi = {
    * @example
    * ```ts
    * const part = await app.analytics.read.players.export(env, admin, { project: "mm7k2", id: "Qm3x0c1bq7yJfT2aV9dKzA" });
-   * part; // { ok: true, value: { player: { … }, days: [ … ], calendar: [{ day: "2026-12-12", version: "1.0.3", crashed: true, paid: false }, …], packets: [ … ], issues: [{ raw: "9f2c41aa…", month: "2026-12" }], more: false } }
+   * part; // { ok: true, value: { player: { … }, days: [ … ], calendar: [{ day: "2026-12-12", version: "1.0.3", crashed: false, paid: true }, …], packets: [ … ], issues: [{ raw: "9f2c41aa…", month: "2026-12" }], more: false, unmeasured: ["crashed"] } }
    * ```
    */
   export(env: WorkerEnv, actor: Actor, input: PlayerInput): Promise<ReadResult<PlayerExport>>;

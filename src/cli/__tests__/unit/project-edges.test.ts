@@ -192,6 +192,7 @@ describe("project:create refusals and failures", () => {
     expect(local.calls.some(({ args }) => args[1] === "list")).toBe(false);
     expect(local.calls.flatMap(({ args }) => args).filter(arg => arg.endsWith(".sql"))).toEqual([
       "db/game/0001_init.sql",
+      "db/game/0002_honest_ends.sql",
       "db/shared/0001_init.sql"
     ]);
   });

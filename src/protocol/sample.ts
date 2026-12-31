@@ -3,7 +3,7 @@
  */
 import { sha256, utf8 } from "./sign";
 
-const crashStatuses: ReadonlySet<unknown> = new Set(["crashed", "abnormal"]);
+const crashStatuses: ReadonlySet<unknown> = new Set(["crashed"]);
 
 /**
  * Whether a player is kept at a sampling of one in `n`: `true` when `n <= 1`; else the first four
@@ -25,8 +25,9 @@ export function keptAt(player: string, n: number): boolean {
 }
 
 /**
- * Whether a `session.end` status counts as a crash: `crashed` and `abnormal`. Open decision O7
- * adds or leaves out `unhandled` here, and only here: the server's crash-free numbers use it too.
+ * Whether a `session.end` status counts as a crash: only a session that ended `crashed`. An
+ * `abnormal` end, whose cause is not known, is not one. Open decision O7 adds or leaves out
+ * `unhandled` here, and only here: the server's crash-free numbers use it too.
  *
  * @param status - The status of a `session.end` record.
  * @returns Whether it is a crash.

@@ -94,8 +94,15 @@ difference and the device-clock difference (a clock that went back counts as 0),
 that stands still while the phone sleeps cannot keep a session going for hours. `end` called while the
 app is in the background also stops the length at the background.
 
+A session may begin while the app is in the background (the system started the app, or the player left
+before the save was loaded): the engine's pause reasons hold `"background"`. Such a session begins in
+the background, and only its note says so: no `session.background` and no packet is added. Killed
+there it is closed `exited`, with `seconds: 0` and no `state`. A resume works as after any background,
+and `session.start` is written at the first screen. It has no `firstScreenMs`, as no later start of
+that run has: the number counts from the launch and would hold the wait.
+
 The session note (key `trail`) is written at the start, at every background and resume, and at an
-error. It carries the current screen and the time of its write (`at`, the device clock in
+error nobody caught. It carries the current screen and the time of its write (`at`, the device clock in
 milliseconds) at every write, and `seconds` and `state` (below) only when written in the background.
 A session the system killed is closed by the next start with a late `session.end`: `status`, its
 `session` id, `screen` when the note has it, `seconds` and `state` when it was killed in the
@@ -198,6 +205,10 @@ The page's `error` and `unhandledrejection`, `flow:error`, a lost GPU and an exc
 caught and logged become `error.*` records with the type, the message and the stack. At most 10
 distinct errors a session, all sources together; a repeat only counts. A new session starts the
 count again.
+
+Only an error with `handled: false` marks the session, for the rest of its life: killed on screen
+after it, the session is closed `unhandled`. After a handled one (caught and logged, rolled back by
+the flow, a GPU that was restored) the same kill is closed `abnormal`.
 
 ### An exception that was caught and logged
 
@@ -414,7 +425,8 @@ The plugin `depends` on four plugins of `@moku-labs/game`:
 - `flowPlugin`: the track effect is registered on its `fx`, and its events `flow:edge`, `flow:rest`
   and `flow:error` drive the screens, the economy and progress records, the first request and the errors.
 - `lifecyclePlugin`: its event `lifecycle:changed` ends and starts sessions, switches the time source
-  and reports a lost GPU. It is a dependency to type that hook; the plugin calls no method of it.
+  and reports a lost GPU. Its `reasons()` is read when a session begins, to know whether the app is in
+  the background.
 - `modelPlugin`: the committed save is read through its store, for the consent switch and for the values
   at the currency and progress paths of the schema. It is resolved once, on the first event that needs it.
 - `timePlugin`: the frame callback `onFrame("render")` counts frames for the performance summary.

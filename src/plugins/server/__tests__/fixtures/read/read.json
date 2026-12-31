@@ -184,7 +184,7 @@
       "session": "s-7",
       "records": 6,
       "dropped": 0,
-      "facts": "[[\"packets.schema\",\"1-0-0\",\"\",1,0],[\"sessions.count\",\"\",\"\",1,5000],[\"sessions.clock\",\"server\",\"\",1,0],[\"sessions.loadDevice\",\"SM-A266B\",\"6\",1,5000],[\"dist.load\",\"25\",\"\",1,0],[\"economy.spend\",\"gold\",\"shop\",1,10],[\"purchase.done\",\"pack.small\",\"\",1,0],[\"purchase.doneOffer\",\"starter\",\"pack.small\",1,0],[\"progress.steps\",\"main\",\"intro:start\",1,0],[\"sessions.fps\",\"\",\"\",1,20],[\"perf.fps\",\"SM-A266B\",\"6\",1,20],[\"perf.slowShare\",\"SM-A266B\",\"6\",1,0.5],[\"perf.textureMb\",\"SM-A266B\",\"6\",1,600],[\"sessions.status\",\"abnormal\",\"\",1,0],[\"sessions.byDevice\",\"abnormal\",\"SM-A266B\",1,0],[\"sessions.byRam\",\"abnormal\",\"6\",1,0],[\"sessions.byScreen\",\"abnormal\",\"board\",1,0],[\"sessions.length\",\"\",\"\",1,300],[\"dist.length\",\"17\",\"\",1,0],[\"sessions.crashDevice\",\"SM-A266B\",\"\",1,0],[\"sessions.crashRam\",\"6\",\"\",1,0],[\"sessions.crashScreen\",\"board\",\"\",1,0]]",
+      "facts": "[[\"packets.schema\",\"1-0-0\",\"\",1,0],[\"sessions.count\",\"\",\"\",1,5000],[\"sessions.clock\",\"server\",\"\",1,0],[\"sessions.loadDevice\",\"SM-A266B\",\"6\",1,5000],[\"dist.load\",\"25\",\"\",1,0],[\"economy.spend\",\"gold\",\"shop\",1,10],[\"purchase.done\",\"pack.small\",\"\",1,0],[\"purchase.doneOffer\",\"starter\",\"pack.small\",1,0],[\"progress.steps\",\"main\",\"intro:start\",1,0],[\"sessions.fps\",\"\",\"\",1,20],[\"perf.fps\",\"SM-A266B\",\"6\",1,20],[\"perf.slowShare\",\"SM-A266B\",\"6\",1,0.5],[\"perf.textureMb\",\"SM-A266B\",\"6\",1,600],[\"sessions.status\",\"abnormal\",\"\",1,0],[\"sessions.byDevice\",\"abnormal\",\"SM-A266B\",1,0],[\"sessions.byRam\",\"abnormal\",\"6\",1,0],[\"sessions.byScreen\",\"abnormal\",\"board\",1,0],[\"sessions.length\",\"\",\"\",1,300],[\"dist.length\",\"17\",\"\",1,0]]",
       "errors": null,
       "steps": "[\"main\\u001fintro:start\"]",
       "body": "{\"packet\":\"p-7\",\"schema\":\"1-0-0\",\"sentAfter\":12.5,\"from\":{\"game\":\"memory-missing\",\"version\":\"1.0.2\",\"build\":31,\"platform\":\"android\",\"os\":\"14\",\"device\":\"SM-A266B\",\"ramGb\":6,\"locale\":\"ru\",\"region\":\"PL\"},\"player\":{\"id\":\"Ebxxxxxxxxxxxxxxxxxxxx\"},\"session\":{\"id\":\"s-7\",\"sample\":1},\"records\":[{\"name\":\"session.start\",\"t\":0,\"sev\":\"info\",\"by\":\"app\",\"a\":{\"firstScreenMs\":5000,\"clock\":\"server\"}},{\"name\":\"economy.spend\",\"t\":10,\"sev\":\"info\",\"by\":\"app\",\"a\":{\"currency\":\"gold\",\"where\":\"shop\",\"sum\":10}},{\"name\":\"purchase.done\",\"t\":10,\"sev\":\"info\",\"by\":\"app\",\"a\":{\"product\":\"pack.small\",\"offer\":\"starter\"}},{\"name\":\"progress.start\",\"t\":10,\"sev\":\"info\",\"by\":\"app\",\"a\":{\"track\":\"main\",\"step\":\"intro\"}},{\"name\":\"perf.summary\",\"t\":300,\"sev\":\"info\",\"by\":\"app\",\"a\":{\"fps\":20,\"slowShare\":0.5,\"textureMb\":600}},{\"name\":\"session.end\",\"t\":300,\"sev\":\"info\",\"by\":\"app\",\"a\":{\"status\":\"abnormal\",\"screen\":\"board\"}}],\"dropped\":0}"
@@ -500,7 +500,7 @@
       "platform": "android",
       "country": "PL",
       "sample": 1,
-      "crashed": 1,
+      "crashed": 0,
       "paid": 1
     },
     {

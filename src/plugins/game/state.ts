@@ -51,7 +51,8 @@ export function createState(): State {
       session: undefined,
       backgroundAt: undefined,
       backgroundNow: undefined,
-      backgroundState: undefined
+      backgroundState: undefined,
+      launchedAway: false
     },
     errors: {
       session: "",

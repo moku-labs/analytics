@@ -88,7 +88,7 @@ describe("records: a caught exception in the log", () => {
       }
     });
     expect(JSON.stringify(state.records.buffer)).not.toContain(typed);
-    expect(state.sessions.session?.error).toBe(true);
+    expect(state.sessions.session?.error).toBe(false);
   });
 
   // Bug: the engine sites that put the raw exception into the data (`{ error }`) stay invisible,

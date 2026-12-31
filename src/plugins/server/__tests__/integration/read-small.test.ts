@@ -32,7 +32,7 @@ type Seed = {
   players?: Record<string, [string, string, string, string, string, number, number][]>;
   /** `player_days` rows of a day: player, version. */
   playerDays?: Record<string, [string, string][]>;
-  /** `funnel_players` rows: week, track, step, players, behind. */
+  /** `funnel_steps` rows: week, track, step, players, behind. */
   funnel?: [string, string, string, number, number][];
 };
 
@@ -95,7 +95,7 @@ async function seed(test: Bench, data: Seed): Promise<void> {
         1
       ])
     ),
-    ...inserts(game, "funnel_players", "week, track, step, players, behind", data.funnel ?? [])
+    ...inserts(game, "funnel_steps", "week, track, step, players, behind", data.funnel ?? [])
   ]);
 }
 
@@ -370,9 +370,10 @@ describe("the under-5 rule over stored cells", { timeout: 30_000 }, () => {
     expect(answerOf(await unique(mixedDay)).rows).toEqual([{ players: null, playersWhy: "few" }]);
   });
 
-  // Catches the debug path reaching a value that holds no version or spans versions: a funnel
-  // value, the "All games" card, a players.activeWeek cell. Only debug builds are in the database.
-  it("a funnel value, the all-games card and a players.activeWeek cell stay hidden with only debug versions", async () => {
+  // Catches a funnel value of debug builds still hidden from the testers, and the debug path reaching
+  // a value that holds no version or spans versions: the "All games" card, a players.activeWeek
+  // cell. Only debug builds are in the database.
+  it("with only debug versions a funnel value is shown with debug: true, the all-games card and a players.activeWeek cell stay hidden", async () => {
     const test = await bench();
     await seed(test, {
       cells: {
@@ -402,8 +403,9 @@ describe("the under-5 rule over stored cells", { timeout: 30_000 }, () => {
         track: "main",
         step: "intro",
         event: "start",
-        players: null,
-        playersWhy: "few"
+        players: 2,
+        playersWhy: null,
+        debug: true
       }
     ]);
 

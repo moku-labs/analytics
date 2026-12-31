@@ -47,10 +47,29 @@ the app identifiers a receipt check accepts (`apps`, set when the game is create
 | `rateLimit` | `string` | `""` | Name of a Workers rate-limit binding (layer 2). Empty: the check is skipped. |
 | `projects` | `Record<string, { database: string }>` | `{}` | Project id -> the key of that game's d1 instance. |
 | `subrequests` | `number` | `50` | D1 and R2 calls one invocation may make: the Workers Free plan's 50; a Paid deployment sets its figure (10 000). Every scheduled run, `forget.run` and `projects.run` stay under it. |
+| `crashesMeasured` | `boolean` | `false` | Whether a game of this deployment can report a session that ended `crashed`. No client can today, so the read API gives no crash number ("Crash numbers" below). A deployment turns it on when its games' native shell reports crashes. |
 
 A project row is cached in the isolate for 60 s, and so is a configured project with no row: a
 project the CLI creates is seen by a running isolate at most 60 seconds later. A D1 failure is not
 remembered.
+
+## Migrations
+
+`migrations/game` of the package holds the files of a game's database, applied in order; every
+statement can run again, because `project create --local` applies all of them on each run.
+
+| File | Adds |
+|---|---|
+| `0001_init.sql` | Every table of the first release. |
+| `0002_honest_ends.sql` | `funnel_steps` and its scratch table `funnel_steps_work` (the funnel with `real`, the players of real versions), and a copy of the rows of `funnel_players` with `real` = `behind`. |
+
+Apply `0002_honest_ends.sql` to every live game database before the worker that needs it: the deploy
+of `@moku-labs/worker` applies the pending files only after the worker is live. Until it is applied
+the read of `progress.cohort` fails, and so do the nightly funnel and the whole nightly batch of
+deletes by term: no table is cut to its term, not the funnel's alone (the packets go in a batch
+before it). A night whose funnel failed is not marked as done, so it is repeated every hour. Ingest
+does not touch the new tables. An older worker ignores them and can be put back: `funnel_players`
+and `funnel_work` stay, and this version neither reads, writes nor cleans them.
 
 ## Country
 
@@ -96,6 +115,46 @@ the key of the rate limit.
 
 ## Read answers
 
+### Crash numbers
+
+A crash is a session that ended `crashed`, and nothing else: an `abnormal` end, whose cause is not
+known, sets no crash mark and makes no crash cell. `sessions.health` counts it in `status` under its
+own name. While `config.crashesMeasured` is `false` a crash number would say "none" of something
+nobody counted, so the answers leave without it and name what they do not measure in
+`unmeasured: string[]`. With `true` the key is absent everywhere and the numbers are given.
+
+| Answer | While not measured |
+|---|---|
+| `sessions.health` | No `crashFree` on a row; `crashedPlayers` and `crashFreePlayers` are `null` where the row has them; `status` unchanged. `unmeasured` is `["crashFree", "crashedPlayers", "crashFreePlayers", "status.crashed"]`. |
+| `metrics.query` of `players.crashed`, `sessions.crashDevice`, `sessions.crashRam`, `sessions.crashScreen` | `rows: []`, `unmeasured` holds the metric's name; `detail` and `estimated` as counted. |
+| `players.unique` with `filters.crashed` | One row `{ players: null, playersWhy: "filter" }`, or `rows: []` with `by`; `unmeasured: ["crashed"]`. The game database is not read. |
+| the card of `projects.list` | `crashFreePlayers: null`, `unmeasured: ["crashFreePlayers"]`. |
+| `players.get`, `players.export` | `crashed` is `false` on every day of `days` and `calendar`, `unmeasured: ["crashed"]`, on every call. |
+
+### The days an answer covers
+
+`metrics.query` and `sessions.health` carry `detail`: `through` is the last day whose detail (the
+cells by country and install week) is written, `folded` the days of the range written without
+country and install week, `missing` the days of the range that have packets, lie before `through`
+and were never written. Only the night of the day before is ever tried again, so a missed day stays
+missed. A day after `through` is in neither list: its night may still run. For `players.retention`
+`missing` also names such days after the range, up to 30 days after the Sunday of its last week,
+because its players return there. For `dist.*` every day not counted is in `folded`, and `missing` is
+`[]`.
+
+### Retention
+
+`metrics.query` of `players.retention` gives one row per install week and day N (1, 3, 7, 14, 30):
+
+- `cohort` and `returned` hold the same people under any filter: a return is filed by the version,
+  platform and country the player started with, not by those of the day it happened on. Cells written
+  before `0002_honest_ends.sql` keep the values of the return, so under a version filter such a week
+  may show 0 for its start version.
+- A week nobody returned from on day N has `returned: 0` and `sessions: 0` once that day is counted
+  for the whole cohort: every day from N days after the week's first new player to N days after its
+  last is at or before `through`, and none was missed or folded. No row means "not known". A hidden
+  cohort hides its zeros too.
+
 ### The build of a record
 
 A `records.search` row and a `players.history` row carry two keys of their packet, read from its
@@ -124,7 +183,7 @@ A `records.search` row carries, beside the record:
 | `atExact` | `true` when the packet has `held`; `false`: `at` leaves out the wait on the phone and is approximate. |
 
 `ago` is sent on the late `session.end` the next start writes for a session the system killed: the
-seconds from the last write of that session's note to the start. So the row of the crash carries the
+seconds from the last write of that session's note to the start. So the row of that end carries the
 time the session was last alive, not the time of the next launch, and falls on the same day as its
 calendar cell. A row's `day` stays the day the packet was stored, the day a search by range finds
 it under.
@@ -300,10 +359,10 @@ returned as a number: `{ value: null, suppressed: true }`, or `players: null` wi
 `players.unique`, every `player_days` row counted) is a debug row: every value is a number, also
 under 5 and for the counts above, and the row carries `debug: true`. Any other row has no `debug`
 key and keeps the rule. `debug` is a reserved row key. It applies to `metrics.query` over cells,
-`sessions.health`, the distributions, `players.retention` and `players.unique`. It never applies
-where no version is stored or the value spans versions: `progress.cohort` (`funnel_players`), the
-"All games" card, the windows `week` and `month` of `players.active`, and `players.get`, `export`,
-`delete`.
+`sessions.health`, the distributions, `players.retention`, `players.unique` and `progress.cohort`
+(there a row of one stored step none of whose players is real; a row that folds several steps has no
+value and no mark). It never applies where the value spans versions: the "All games" card, the
+windows `week` and `month` of `players.active`, and `players.get`, `export`, `delete`.
 
 **A mixed row is judged by its real part.** Since a debug row is shown as numbers, a row that
 mixes debug and real cells could give its real part away: a dev row of 3 by version beside a day of
@@ -318,6 +377,9 @@ totals. A row with no debug cell is unchanged.
   versions is taken off twice, which only hides more). When those rows were not stored, a mixed
   row's player value is `null` with `"few"`.
 - `players.unique`: the players none of whose counted rows is of a debug version.
+- `progress.cohort`: `funnel_steps.real`, the players none of whose packets counted on the step came
+  from a debug version. Weeks last counted before `0002_honest_ends.sql` have `real` = `behind`: they
+  keep the rule and never carry `debug`.
 - `perPlayer` is shown under the debug path only when the row and its `players.active` cells are
   all debug; otherwise the rule above applies to both.
 - The windows of `players.active` keep the rule on their total.

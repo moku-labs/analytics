@@ -4,6 +4,7 @@
  * cells and the watermark; the count of the day's metric rows is `counting` of the root `sql.ts`.
  * Every count is SQL; JavaScript only binds values. A statement that changes nothing writes no row.
  */
+import { retentionDays } from "../bounds";
 import { issueStatements } from "../issue-statements";
 import { counting, type Gate, gateOf } from "../sql";
 
@@ -85,13 +86,15 @@ export function factCells(
 
 /**
  * The player rows of a day, each with its first day and first week (`''` for a player row that
- * is gone), as a common table expression `pd` over the day `?1`.
+ * is gone) and the version, platform and country the player started with (`start_*`, SQL `NULL` for
+ * a player row that is gone), as a common table expression `pd` over the day `?1`.
  *
  * @example
  * `WITH ${playerDay} SELECT COUNT(*) FROM pd`;
  */
 export const playerDay = `pd AS (SELECT d.player, d.version, d.platform, d.country, d.sample, d.crashed, d.paid,
-  p.first_day, COALESCE(p.first_week, '') AS week
+  p.first_day, COALESCE(p.first_week, '') AS week,
+  p.version AS start_version, p.platform AS start_platform, p.country AS start_country
   FROM player_days d LEFT JOIN players p ON p.player = d.player WHERE d.day = ?1)`;
 
 /**
@@ -106,6 +109,24 @@ export const fourCells = `four AS (
   UNION ALL SELECT 'players.new', version, platform, country, week, sample FROM pd WHERE first_day = ?1
   UNION ALL SELECT 'players.crashed', version, platform, country, week, sample FROM pd WHERE crashed = 1
   UNION ALL SELECT 'players.payers', version, platform, country, week, sample FROM pd WHERE paid = 1)`;
+
+/** The days back of each retention cell, as a table `n(n)`. */
+const retentionTable = `n(n) AS (VALUES ${retentionDays.map(days => `(${days})`).join(", ")})`;
+
+/**
+ * The players of the day whose first day is N days back, N of `retentionDays`, as rows
+ * `(k1, version, platform, country, week, sample)` of `ret`, `k1` being N. Version, platform and
+ * country are those the player started with, as `players.new` filed the player on the first day, so
+ * the cohort and its returns hold the same people under any filter. The match on `first_day` leaves
+ * out a player whose `players` row is gone, so none of the three is ever `NULL` here.
+ *
+ * @example
+ * `WITH ${playerDay}, ${retained} SELECT version, platform, k1, COUNT(*) FROM ret GROUP BY 1, 2, 3`;
+ */
+export const retained = `${retentionTable},
+  ret AS (SELECT CAST(n.n AS TEXT) AS k1, pd.start_version AS version, pd.start_platform AS platform,
+    pd.start_country AS country, pd.week, pd.sample
+  FROM pd JOIN n ON pd.first_day = date(?1, '-' || n.n || ' days'))`;
 
 /**
  * Today's four player cells into `metrics`, replacing the earlier value (spec 04): `count` is

@@ -113,7 +113,7 @@ function status(day: string, name: string, count: number, metric = "sessions.sta
 
 describe("sessions.health by time", () => {
   // Catches a mean taken over the wrong cells, a status the five do not name counted as one of them
-  // (or dropped from the sessions behind), a crash share that forgets `abnormal`, a distribution of
+  // (or dropped from the sessions behind), a crash share that counts `abnormal`, a distribution of
   // a day that is not counted in full read as a percentile, a row of fewer than 5 sessions shown as
   // numbers, and a part day whose players are not multiplied (and not flagged as estimated).
   it("sums the cells of each day, hides a day of fewer than 5 sessions, and scales a part day", async () => {
@@ -158,7 +158,7 @@ describe("sessions.health by time", () => {
     );
 
     expect(answer.estimated).toBe(true);
-    expect(answer.detail).toEqual({ through: "2026-12-03", folded: ["2026-12-04"] });
+    expect(answer.detail).toEqual({ through: "2026-12-03", folded: ["2026-12-04"], missing: [] });
     expect(answer.ignored).toEqual([]);
     const [small, full, part] = answer.rows;
     // 3 sessions: the count is hidden and no value is read from the cells.
@@ -169,12 +169,12 @@ describe("sessions.health by time", () => {
       playersWhy: "raw-cut"
     });
     // Ten sessions ended, nine of them in one of the five ways ("weird" is in none): the count is
-    // the nine, and `crashed` and `abnormal` are the crashes among them.
+    // the nine, and `crashed` are the crashes among them: an `abnormal` end is no crash.
     expect(full).toMatchObject({
       day: "2026-12-03",
       sessions: 9,
       status: { ok: 6, exited: 0, unhandled: 0, crashed: 2, abnormal: 1 },
-      crashFree: 6 / 9,
+      crashFree: 7 / 9,
       firstScreenMs: 2100,
       fps: 58,
       crashedPlayers: 2,

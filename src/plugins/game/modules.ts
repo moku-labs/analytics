@@ -188,15 +188,18 @@ export type EndStatus = "ok" | "exited" | "unhandled" | "crashed" | "abnormal";
  */
 export type SessionsApi = {
   /**
-   * Starts a session: a note left open first gets its `session.end` with the note's `screen` and,
-   * for a session killed in the background, its `seconds` and the note's `state` when it is a state
-   * text that does not hold the new session's player id; then a random id, the player id from
+   * Starts a session: a note left open first gets its `session.end` with the note's `screen`, `ago`
+   * (the seconds since the note was last written; absent for a note without `at` or when the clock
+   * went back) and, for a session killed in the background, its `seconds` and the note's `state`
+   * when it is a state text that does not hold the new session's player id; then a random id, the player id from
    * `identity`, `sample` from `control.sample` and `kept` from `keptAt`. A session left out
    * records and sends nothing but still writes its note. No session while consent is off, the fuse
    * is blown or `control.collect` is false. A session that opens writes the late record of a lost
    * GPU the last run left (`GpuApi.settle`); a start that finds consent off forgets that loss and
    * its note (`GpuApi.discard`), while the other reasons keep the note. With the network open the
-   * `session.start` is written at once and carries `state` from the game's function.
+   * `session.start` is written at once and carries `state` from the game's function. While the
+   * engine's pause reasons hold `"background"` the session begins in the background: the note says
+   * so, and no `session.background` and no packet is added.
    */
   begin(): void;
   /**
@@ -215,7 +218,8 @@ export type SessionsApi = {
   discard(): void;
   /**
    * A `flow:rest`: the first one puts `session.start` with `firstScreenMs` and the `state` of the
-   * game's function into the buffer.
+   * game's function into the buffer. No `firstScreenMs` in a run that had a session begin in the
+   * background.
    */
   rest(): void;
   /**
@@ -235,7 +239,7 @@ export type SessionsApi = {
    * keep a session going.
    */
   changed: GameHooks["lifecycle:changed"];
-  /** An error was seen: the note says so at once. */
+  /** An error nobody caught was seen: the note says so at once. */
   markError(): void;
 };
 
@@ -251,8 +255,9 @@ export type ErrorsApi = {
   /**
    * Records one error: keyed by type, message and first stack line; a new key past 10 is counted
    * in `dropped`. The first occurrence of a key carries the error context (`flowEvent` gives an
-   * `error.flow` its `failed`, `rolledBackTo` and `retry`). Marks the note and, once the network
-   * is open, asks for a flush.
+   * `error.flow` its `failed`, `rolledBackTo` and `retry`). Once the network is
+   * open it asks for a flush. An error that was not handled marks the note, also when it is only
+   * counted or dropped.
    */
   record(
     name: ErrorName,
@@ -262,8 +267,8 @@ export type ErrorsApi = {
   ): void;
   /**
    * Records an exception that was caught and written to the log at level `error`: an
-   * `error.exception` by `log`, `handled: true`, its type the log event, keyed, capped, marked and
-   * flushed as `record`. A value the plugin itself threw is not recorded when the entry holds the
+   * `error.exception` by `log`, `handled: true`, its type the log event, keyed, capped and
+   * flushed as `record`; it does not mark the session. A value the plugin itself threw is not recorded when the entry holds the
    * value itself; the logger's copy of its message and stack cannot be told apart.
    *
    * @param event - The event of the log entry.

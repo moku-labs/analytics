@@ -74,17 +74,17 @@ describe("retention: bounds", { timeout: 60_000 }, () => {
     expect(await oldCounters(test.game)).toBe(0);
   });
 
-  // Catches a term cut in the wrong format: `funnel_players.week` is an ISO week, and a cut bound
+  // Catches a term cut in the wrong format: `funnel_steps.week` is an ISO week, and a cut bound
   // to the month (`"2025-11"`) keeps every week of the boundary year ('W' sorts after '1'). Also a
   // term delete of a metric or issue table that takes a row inside the term, or none past it.
-  it("retention: the terms of funnel_players, metrics_detail, metric_players and issue_days delete the rows past months and keep the rows inside", async () => {
+  it("retention: the terms of funnel_steps, metrics_detail, metric_players and issue_days delete the rows past months and keep the rows inside", async () => {
     // `months` 13 on 2026-12-05: the first month kept is 2025-11, its first ISO week 2025-W44.
     const test = await bench();
     await test.game.batch([
       ...["2025-W05", "2025-W50"].map(week =>
         test.game
           .prepare(
-            "INSERT INTO funnel_players (week, track, step, players, behind, estimated) VALUES (?, 'main', 'intro:start', 1, 1, 0)"
+            "INSERT INTO funnel_steps (week, track, step, players, behind, estimated) VALUES (?, 'main', 'intro:start', 1, 1, 0)"
           )
           .bind(week)
       ),
@@ -112,7 +112,7 @@ describe("retention: bounds", { timeout: 60_000 }, () => {
       kinds: ["retention"]
     });
     expect(answer).toMatchObject({ ok: true, value: { done: true } });
-    expect(await table(test.game, "SELECT week FROM funnel_players")).toEqual([["2025-W50"]]);
+    expect(await table(test.game, "SELECT week FROM funnel_steps")).toEqual([["2025-W50"]]);
     for (const name of ["metrics_detail", "metric_players", "issue_days"]) {
       expect(await table(test.game, `SELECT day FROM ${name}`)).toEqual([["2025-11-01"]]);
     }

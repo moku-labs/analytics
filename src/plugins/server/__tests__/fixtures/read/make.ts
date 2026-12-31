@@ -23,7 +23,7 @@
 // 13 2026-12-05 P2     1.0.3 android UA   SM-A266B 4    2000      -          -    -      -   -    -    -
 // The fps column is the `fps` of the packet's `perf.summary` (`sessions.fps` is fed by it). Install
 // week of every packet 2026-W49. Player days: P1, P2 on 12-03;
-// P1 to P8 on 12-04 (P3, P5 crashed; P1 to P6 paid); P1, P2 on 12-05; P9 android on 11-30; P10
+// P1 to P8 on 12-04 (P3 crashed; P1 to P6 paid); P1, P2 on 12-05; P9 android on 11-30; P10
 // android on 11-10. Counters: 12-04 packets.duplicate 3, packets.quarantined 4, receipts.valid 2,
 // receipts.unverified 1; 12-05 packets.counted 1. Quarantine rows on 12-04: unknown-name twice,
 // wrong-type once.
@@ -385,7 +385,7 @@ const fixture = {
     dayRow(P2, "2026-12-04", { paid: 1 }),
     dayRow(P3, "2026-12-04", { paid: 1, crashed: 1 }),
     dayRow(P4, "2026-12-04", { version: "1.0.2", country: "PL", paid: 1 }),
-    dayRow(P5, "2026-12-04", { version: "1.0.2", country: "PL", paid: 1, crashed: 1 }),
+    dayRow(P5, "2026-12-04", { version: "1.0.2", country: "PL", paid: 1 }),
     dayRow(P6, "2026-12-04", { platform: "ios", paid: 1 }),
     dayRow(P7, "2026-12-04", { platform: "ios" }),
     dayRow(P8, "2026-12-04", { version: "1.0.2", platform: "ios" }),
