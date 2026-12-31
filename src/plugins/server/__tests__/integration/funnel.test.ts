@@ -16,7 +16,7 @@ const funnelTable = [
   ["2026-W50", "main", "intro:start", 1, 1, 0]
 ];
 const funnelSql =
-  "SELECT week, track, step, players, behind, estimated FROM funnel_players ORDER BY week, track, step";
+  "SELECT week, track, step, players, behind, estimated FROM funnel_steps ORDER BY week, track, step";
 
 type Options = { funnelRead?: number; chunkPackets?: number; database?: D1Database; day?: string };
 
@@ -70,7 +70,7 @@ describe("funnel", () => {
     const run = await count(test, { chunkPackets: 4 });
     expect(run).toMatchObject({ chunks: 2, done: 2 });
     expect(await table(test.game, funnelSql)).toEqual(funnelTable);
-    expect(await table(test.game, "SELECT * FROM funnel_work")).toEqual([]);
+    expect(await table(test.game, "SELECT * FROM funnel_steps_work")).toEqual([]);
     expect(await funnelOf(test.game)).toBe("full");
   });
 
@@ -108,7 +108,7 @@ describe("funnel", () => {
     const test = await fixture();
     await test.game.batch([
       test.game.prepare(
-        "INSERT INTO funnel_players (week, track, step, players, behind, estimated) VALUES ('2026-W49', 'main', 'intro:start', 9, 9, 0)"
+        "INSERT INTO funnel_steps (week, track, step, players, behind, estimated) VALUES ('2026-W49', 'main', 'intro:start', 9, 9, 0)"
       ),
       test.game.prepare("DELETE FROM packets WHERE id = 1")
     ]);
@@ -147,17 +147,17 @@ describe("funnel", () => {
     const test = await fixture();
     await test.game
       .prepare(
-        "INSERT INTO funnel_players (week, track, step, players, behind, estimated) VALUES ('2026-W49', 'main', 'intro:start', 9, 9, 0)"
+        "INSERT INTO funnel_steps (week, track, step, players, behind, estimated) VALUES ('2026-W49', 'main', 'intro:start', 9, 9, 0)"
       )
       .run();
     await measured(test.game, 1, 7);
-    const dying = breakOn(counted(test), /INTO funnel_work/, 2);
+    const dying = breakOn(counted(test), /INTO funnel_steps_work/, 2);
     await expect(count(test, { chunkPackets: 4, database: dying })).rejects.toThrow();
     expect(await table(test.game, funnelSql)).toEqual([
       ["2026-W49", "main", "intro:start", 9, 9, 0]
     ]);
     await count(test, { chunkPackets: 4, day: "2026-12-14" });
     expect(await table(test.game, funnelSql)).toEqual(funnelTable);
-    expect(await table(test.game, "SELECT * FROM funnel_work")).toEqual([]);
+    expect(await table(test.game, "SELECT * FROM funnel_steps_work")).toEqual([]);
   });
 });

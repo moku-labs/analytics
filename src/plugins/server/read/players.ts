@@ -16,15 +16,18 @@ import type {
   UniqueAnswer,
   UniqueQuery
 } from "../types";
+import { uniqueWithoutCrashes } from "./crashes";
 import { ok, type ReadScope, refused } from "./guard";
 import type { PlayerIdInput, PlayerInput } from "./types";
 
 /**
- * `players.unique`: `400` `range` for a range over 31 days; then the rows it will read are added
+ * `players.unique`: `400` `range` for a range over 31 days; a query filtered by `crashed` while the
+ * deployment does not measure crashes is answered then, with no value and no read of the game
+ * database (`uniqueWithoutCrashes`). For any other the rows it will read are added
  * to the isolate's count of the day for the project, and past `limits.uniqueRows` it answers `503`
  * `stale` without reading `player_days`. A count already past the limit reads nothing at all.
  *
- * @param ctx - The plugin context (its `state.uniqueRead`).
+ * @param ctx - The plugin context (its `state.uniqueRead` and `config.crashesMeasured`).
  * @param players - The players module.
  * @param query - The checked query.
  * @param scope - The game database and the project row.
@@ -37,6 +40,9 @@ export async function uniqueOf(
   scope: ReadScope
 ): Promise<ReadResult<UniqueAnswer>> {
   if (players.isTooLong(query.from, query.to)) return refused(400, "range");
+  if (query.filters?.crashed && !ctx.config.crashesMeasured) return ok(uniqueWithoutCrashes(query));
+
+  // The brake: count the rows this query will read before it runs.
   const today = dayOf(Date.now());
   const limit = scope.found.row.limits.uniqueRows;
   const held = ctx.state.uniqueRead.get(query.project);

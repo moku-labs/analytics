@@ -2,8 +2,8 @@
  * @file The limits and counter names more than one module of the server plugin reads: the
  * subrequests of an invocation and the budget of a run (its calls, counted on the bindings, and
  * its 20 s), the players an issue counts, the days `player_days` keeps, the share of the budget
- * delete work takes, the counters of delete work (delta spec A4), the funnel's window, the 30-day
- * life of a receipt, and the counted statements that go with them. Each in one named constant so
+ * delete work takes, the counters of delete work (delta spec A4), the funnel's window, the days N of
+ * retention, the 30-day life of a receipt, and the counted statements that go with them. Each in one named constant so
  * the owner's different answer changes one place.
  */
 import type { WorkerEnv } from "@moku-labs/worker";
@@ -440,6 +440,15 @@ export const readName = "deletes.read";
  * const from = addDays(day, -funnelDays); // 27 days before the day, so 28 days with it
  */
 export const funnelDays = 27;
+
+/**
+ * The days N of the `players.retention` cells (spec 04), written by the nightly run and read by the
+ * read API, which gives a counted day N nobody returned on a row of 0.
+ *
+ * @example
+ * retentionDays.map(n => addDays(day, -n));
+ */
+export const retentionDays: readonly number[] = Object.freeze([1, 3, 7, 14, 30]);
 
 /**
  * Days a receipt lives and a proof is accepted (N44): one number for two rules, so a row is kept

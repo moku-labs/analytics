@@ -265,7 +265,7 @@ export type SessionState = {
   announced: boolean;
   /** The session is in the background. */
   background: boolean;
-  /** An error was seen in the session. */
+  /** An error nobody caught was seen in the session. */
   error: boolean;
 };
 
@@ -454,20 +454,22 @@ export type RecordsSlice = {
 
 /**
  * The slice of `sessions/`: the open session, the moment of the background, by the tick counter
- * and by the device clock, and the state text built at that background.
+ * and by the device clock, the state text built at that background, and whether a session of this
+ * run began in the background.
  *
  * @example
  * const sessions: SessionsSlice = {
- *   session: undefined, backgroundAt: undefined, backgroundNow: undefined, backgroundState: undefined
+ *   session: undefined, backgroundAt: undefined, backgroundNow: undefined, backgroundState: undefined,
+ *   launchedAway: false
  * };
  */
 export type SessionsSlice = {
   /** The open session, if any. */
   session: SessionState | undefined;
-  /** `seams.ticks()` when the app went to the background. */
+  /** `seams.ticks()` when the app went to the background, or when a session began in it. */
   backgroundAt: number | undefined;
   /**
-   * `seams.now()` when the app went to the background: a resume takes the larger of the two
+   * `seams.now()` at the same moment as `backgroundAt`: a resume takes the larger of the two
    * differences, so a tick counter that stood still while the phone slept cannot keep a session.
    */
   backgroundNow: number | undefined;
@@ -477,6 +479,11 @@ export type SessionsSlice = {
    * call. Cleared at the top of a background, at a resume, at an end and at a discard.
    */
   backgroundState: string | undefined;
+  /**
+   * A session of this run began while the engine's pause reasons held `"background"`. Never cleared
+   * in the run: while `true`, `session.start` carries no `firstScreenMs`, which would hold the wait.
+   */
+  launchedAway: boolean;
 };
 
 /**

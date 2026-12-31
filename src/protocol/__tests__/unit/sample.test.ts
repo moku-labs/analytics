@@ -29,8 +29,8 @@ describe("keptAt: 1 in 5 is inside 1 in 2", () => {
 
 describe("isCrash", () => {
   // Catches a crash-free share that counts the wrong statuses (O7 leaves `unhandled` out today).
-  it("is true for crashed and abnormal only", () => {
+  it("is true for crashed only", () => {
     const statuses = ["ok", "exited", "unhandled", "crashed", "abnormal"];
-    expect(statuses.filter(status => isCrash(status))).toEqual(["crashed", "abnormal"]);
+    expect(statuses.filter(status => isCrash(status))).toEqual(["crashed"]);
   });
 });

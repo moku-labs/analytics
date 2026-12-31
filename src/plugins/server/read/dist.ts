@@ -220,7 +220,8 @@ export async function queryDistribution(
     estimated: sampled(known.days),
     detail: {
       through: known.through,
-      folded: known.days.filter(day => day.dist !== "full").map(day => day.day)
+      folded: known.days.filter(day => day.dist !== "full").map(day => day.day),
+      missing: []
     },
     ignored: ignoredOf(query.filters, ["country", "installWeek"]),
     rows: summed(rowsOf<BucketCell>(cells), groups, byDay).map(row =>

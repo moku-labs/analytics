@@ -148,6 +148,14 @@ describe("factsOf: one case per row of the cells table, the three crash cells of
     expect(metrics.filter(metric => metric.startsWith("sessions.crash"))).toEqual([]);
   });
 
+  // Catches an end nobody can explain counted as a crash by phone, memory and screen, or dropped
+  // from the status counts together with its crash cells.
+  it("an abnormal end adds its sessions.status cell and no crash cell", () => {
+    const facts = factsFrom([end("abnormal")]);
+    expect(facts).toContainEqual(["sessions.status", "abnormal", "", 1, 0]);
+    expect(facts.filter(([metric]) => metric.startsWith("sessions.crash"))).toEqual([]);
+  });
+
   // Catches an unknown device or memory written as "null", which would make a group of its own.
   it("a device and memory the page cannot read are ''", () => {
     const from = { ...packetOf([]).from, device: unknown, ramGb: unknown };
@@ -201,6 +209,24 @@ describe("factsOf: one case per row of the cells table, the three crash cells of
     const own = factsFrom([end("ok", { seconds: 150 })]);
     expect(own).toContainEqual(["sessions.length", "", "", 1, 150]);
     expect(own).toContainEqual(["dist.length", String(bucketOf(150, 2)), "", 1, 0]);
+  });
+
+  // Catches a launch that never reached the screen counted as a session of 0 s, also through the
+  // fall back to `t`, and a short real session thrown out with it.
+  it.each<[string, Record<string, string>, number]>([
+    ["own", {}, 300],
+    ["late", { session: "s-old" }, 0.4]
+  ])("%s end: seconds 0 gives no length cell, seconds 1 gives one", (_, extra, t) => {
+    const lengthsOf = (seconds: number): Fact[] =>
+      factsFrom([record("session.end", { status: "exited", seconds, ...extra }, t)]).filter(
+        ([metric]) => ["sessions.length", "dist.length"].includes(metric)
+      );
+
+    expect(lengthsOf(0)).toEqual([]);
+    expect(lengthsOf(1)).toEqual([
+      ["sessions.length", "", "", 1, 1],
+      ["dist.length", String(bucketOf(1, 2)), "", 1, 0]
+    ]);
   });
 });
 

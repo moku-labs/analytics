@@ -124,7 +124,7 @@ function issueSnapshot(game: D1Database) {
 }
 
 const funnelSql =
-  "SELECT week, track, step, players, behind, estimated FROM funnel_players ORDER BY week, track, step";
+  "SELECT week, track, step, players, behind, estimated FROM funnel_steps ORDER BY week, track, step";
 
 /** A bench with the funnel fixture and the stored measure of an earlier night, so both chunks run. */
 async function funnelBench() {
@@ -426,7 +426,7 @@ describe("rollup: two runs over the same packets", { timeout: 60_000 }, () => {
   });
 
   // Catches funnel chunks that are not gated on their cursor: two nights that read the same state
-  // add every chunk into `funnel_work` twice and the players per step come out doubled.
+  // add every chunk into `funnel_steps_work` twice and the players per step come out doubled.
   it("two nights counting the funnel in chunks count each chunk once", async () => {
     const once = await funnelBench();
     expect(await funnelNight(counted(once))).toMatchObject({ chunks: 2, done: 2 });
@@ -435,12 +435,12 @@ describe("rollup: two runs over the same packets", { timeout: 60_000 }, () => {
     const raced = await funnelBench();
     const game = interleaved(counted(raced), {
       waitFor: /name IN \('funnel:read'/,
-      hold: /INTO funnel_work/,
+      hold: /INTO funnel_steps_work/,
       parties: 2
     });
     await Promise.all([funnelNight(game), funnelNight(game)]);
     expect(await table(raced.game, funnelSql)).toEqual(expected);
-    expect(await table(raced.game, "SELECT * FROM funnel_work")).toEqual([]);
+    expect(await table(raced.game, "SELECT * FROM funnel_steps_work")).toEqual([]);
     expect(
       await single(raced.game, "SELECT COUNT(*) FROM cursors WHERE name = 'funnel:work'")
     ).toBe(0);
@@ -457,7 +457,12 @@ describe("rollup: two runs over the same packets", { timeout: 60_000 }, () => {
     const expected = await table(test.game, funnelSql);
 
     // A funnel statement in the resumed night rejects it.
-    await dailyRun(breakOn(counted(test), /funnel_work|INTO funnel_players/), limitsOf(), night, 4);
+    await dailyRun(
+      breakOn(counted(test), /funnel_steps_work|INTO funnel_steps/),
+      limitsOf(),
+      night,
+      4
+    );
     await dailyRun(counted(test), limitsOf({ metricsRows: 0 }), night, 4);
     expect(await funnelOf()).toBe("full");
     expect(await table(test.game, funnelSql)).toEqual(expected);

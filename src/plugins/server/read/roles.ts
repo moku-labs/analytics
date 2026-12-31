@@ -111,7 +111,7 @@ export type ValueKey =
 
 /**
  * How a metric is read: from the cells of `metrics` (or `metrics_detail`), from the summed buckets
- * of a distribution, from the funnel of `funnel_players`, or as a retention cohort.
+ * of a distribution, from the funnel of `funnel_steps`, or as a retention cohort.
  *
  * @example
  * const kind: MetricKind = "dist";

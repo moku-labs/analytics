@@ -51,7 +51,7 @@ describe("read", { timeout: 30_000 }, () => {
     expect(spend).toEqual({
       metric: "economy.spend",
       estimated: false,
-      detail: { through: "2026-12-04", folded: [] },
+      detail: { through: "2026-12-04", folded: [], missing: ["2026-12-03"] },
       ignored: [],
       rows: [
         {
@@ -235,16 +235,16 @@ describe("read", { timeout: 30_000 }, () => {
       { day: "2026-12-04", count: 9, perPlayer: 9 / 8, sessions: 9, players: 8, playersWhy: null }
     ]);
 
-    // P3 and P5 crashed of 8 players; 8 sessions ended, 2 of them crashed or abnormal.
+    // P3 crashed of 8 players; 8 sessions ended, 1 of them crashed. The abnormal end of P5 is none.
     const health = answerOf(
       await read.sessions.health(test.env, reader, { project, range: day4, by: ["day"] })
     );
     expect(health.rows[0]).toMatchObject({
       day: "2026-12-04",
       sessions: 8,
-      crashFree: 0.75,
-      crashedPlayers: 2,
-      crashFreePlayers: 0.75,
+      crashFree: 0.875,
+      crashedPlayers: 1,
+      crashFreePlayers: 0.875,
       players: 8
     });
 
@@ -542,7 +542,11 @@ describe("read", { timeout: 30_000 }, () => {
         by: ["day"]
       })
     );
-    expect(load.detail).toEqual({ through: "2026-12-04", folded: ["2026-12-03", "2026-12-05"] });
+    expect(load.detail).toEqual({
+      through: "2026-12-04",
+      folded: ["2026-12-03", "2026-12-05"],
+      missing: []
+    });
     expect(load.rows).toEqual([
       {
         day: "2026-12-04",
@@ -577,7 +581,7 @@ describe("read", { timeout: 30_000 }, () => {
     const test = await readBench();
     // SM-A266B on 2026-12-04: ends of packets 3, 4, 6 exited, 5 crashed, 7 abnormal; loads 1000,
     // 2000, 4000 (4 GB) and 3000, 5000 (6 GB); fps 60, 50, 40, 30, 20; slow 0.1 to 0.5; textures
-    // 200 to 600; P3 and P5 crashed. iPhone14 has 3 sessions.
+    // 200 to 600; P3 crashed. iPhone14 has 3 sessions.
     const health = answerOf(
       await test.app.analytics.read.sessions.health(test.env, reader, {
         project,
@@ -595,7 +599,7 @@ describe("read", { timeout: 30_000 }, () => {
       fps: 40,
       slowShare: expect.closeTo(0.3, 10),
       textureMb: 400,
-      crashedPlayers: 2,
+      crashedPlayers: 1,
       players: null,
       playersWhy: "filter"
     });

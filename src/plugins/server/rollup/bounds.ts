@@ -1,7 +1,8 @@
 /**
  * @file The fixed bounds of the scheduled runs (`00-numbers.md` N11, N30, N37, N38), each in one
- * named constant so the owner's different answer changes one place. The funnel's window (N34),
- * which the read API reads too, is `funnelDays` of the root `bounds.ts`.
+ * named constant so the owner's different answer changes one place. The funnel's window (N34)
+ * and the days N of the retention cells, which the read API reads too, are `funnelDays` and
+ * `retentionDays` of the root `bounds.ts`.
  */
 
 /**
@@ -46,11 +47,3 @@ export const maxFunnelChunks = 4;
  * const from = addDays(day, 1 - rollingDays.month);
  */
 export const rollingDays = Object.freeze({ week: 7, month: 30 });
-
-/**
- * Days back for the `players.retention` cells (spec 04).
- *
- * @example
- * retentionDays.map(n => addDays(day, -n));
- */
-export const retentionDays: readonly number[] = Object.freeze([1, 3, 7, 14, 30]);

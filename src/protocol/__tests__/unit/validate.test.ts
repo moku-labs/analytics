@@ -303,7 +303,7 @@ describe("flags: a crashed end and a purchase", () => {
   // record.
   it.each([
     [[record("session.end", { status: "crashed" })], { crashed: true, paid: false }],
-    [[record("session.end", { status: "abnormal" })], { crashed: true, paid: false }],
+    [[record("session.end", { status: "abnormal" })], { crashed: false, paid: false }],
     [[record("purchase.done", { product: "pack.small" })], { crashed: false, paid: true }],
     [
       [

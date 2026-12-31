@@ -10,7 +10,8 @@ import { controlOf, stepOf } from "../budget";
 import { dayFraction, dayOf } from "../calendar";
 import { rowsOf, usedOf } from "../sql";
 import { isSmall, none } from "../suppress";
-import type { ProjectKey, ProjectRow, ProjectsModule, ServerContext } from "../types";
+import type { Config, ProjectKey, ProjectRow, ProjectsModule, ServerContext } from "../types";
+import { cardWithoutCrashes } from "./crashes";
 import { guarded, guardedCall, ok, type ReadModules, type ReadScope, refused } from "./guard";
 import {
   isBudgetInput,
@@ -154,39 +155,47 @@ async function todayOf(
 
 /**
  * Every project of the shared database with today's card: one `batch()` per configured game, at
- * most `cardGames` of them; the others, and a project the config does not name, get `null`.
+ * most `cardGames` of them; the others, and a project the config does not name, get `null`. A card
+ * leaves without its crash number while `crashesMeasured` is `false`.
  *
  * @param projects - The projects module.
  * @param env - The request's bindings.
  * @param now - Server time, ms.
- * @param limit - `config.subrequests`.
+ * @param config - `config.subrequests` and `config.crashesMeasured`.
  * @returns The entries.
  */
 async function listProjects(
   projects: ProjectsModule,
   env: WorkerEnv,
   now: number,
-  limit: number
+  config: Pick<Config, "subrequests" | "crashesMeasured">
 ): Promise<ProjectEntry[]> {
+  // Read the projects from the shared database.
   const listed = await projects
     .shared()
     .query<ListedProject>(
       env,
       "SELECT project, name, status, budget FROM projects ORDER BY project"
     );
+
+  // Make one entry a project, with a card while the query limit has room for one.
   const entries: ProjectEntry[] = [];
-  const cardLimit = cardGames(limit);
+  const cardLimit = cardGames(config.subrequests);
   let cards = 0;
   for (const row of listed.results) {
     const entry: ProjectEntry = { id: row.project, name: row.name, status: row.status, card: none };
+
+    // Read today's card of a configured game, without its crash number when crashes are not measured.
     const hasRoomForCard = projects.configured(row.project) && cards < cardLimit;
     if (hasRoomForCard) {
       cards += 1;
-      const today = await todayOf(projects.db(row.project).prepare(env), row, now);
-      entry.card = today.card;
+      const { card } = await todayOf(projects.db(row.project).prepare(env), row, now);
+      entry.card = config.crashesMeasured ? card : cardWithoutCrashes(card);
     }
+
     entries.push(entry);
   }
+
   return entries;
 }
 
@@ -264,7 +273,7 @@ export function createReadProjectsApi(ctx: ServerContext, modules: ReadModules):
   };
   return {
     list: guardedCall(ctx, modules, "projects.list", isNothing, async env =>
-      ok(await listProjects(projects, env, Date.now(), ctx.config.subrequests))
+      ok(await listProjects(projects, env, Date.now(), ctx.config))
     ),
     get: guarded(ctx, modules, "projects.get", isProjectInput, async (_input, scope) =>
       ok(await viewOf(scope, Date.now()))

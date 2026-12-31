@@ -44,7 +44,10 @@ export const planBytes = { free: 400_000_000, paid: 8_000_000_000 } as const;
  * @example
  * const first = `node_modules/@moku-labs/analytics/migrations/${migrationFiles.game[0]}`;
  */
-export const migrationFiles = { game: ["game/0001_init.sql"], shared: ["shared/0001_init.sql"] };
+export const migrationFiles = {
+  game: ["game/0001_init.sql", "game/0002_honest_ends.sql"],
+  shared: ["shared/0001_init.sql"]
+};
 
 const migrationsFolder = "node_modules/@moku-labs/analytics/migrations";
 

@@ -33,6 +33,12 @@ export type Config = {
    * before it. Default 50, the Workers Free plan; a Paid deployment sets its own figure (10 000).
    */
   subrequests: number;
+  /**
+   * Whether a game of this deployment can report a session that ended `crashed`. Default `false`,
+   * since no client can today: the read API then gives no crash number and names the ones it leaves
+   * out in `unmeasured`. A deployment turns it on when its games' native shell reports crashes.
+   */
+  crashesMeasured: boolean;
 };
 
 /**
@@ -460,7 +466,8 @@ export type UniqueQuery = ProjectInput & {
 /**
  * The answer of `players.unique`. A group whose every `player_days` row counted has a version
  * ending in `-dev` is a debug row: its players are a number also under 5, and it carries
- * `debug: true`.
+ * `debug: true`. `playersWhy` is `"few"` for a group under 5, and `"filter"` for the one row of a
+ * query filtered by `crashed` while the deployment does not measure crashes.
  *
  * @example
  * const answer: UniqueAnswer = { estimated: false, rows: [{ platform: "android", players: 2210, playersWhy: null }] };
@@ -473,10 +480,12 @@ export type UniqueAnswer = {
     platform?: Platform;
     country?: string;
     players: number | null;
-    playersWhy: "few" | null;
+    playersWhy: "few" | "filter" | null;
     /** `true` on a debug row; absent otherwise. */
     debug?: true;
   }[];
+  /** `["crashed"]` when the query asked for players with a crash and crashes are not measured. */
+  unmeasured?: string[];
 };
 
 /**
@@ -550,6 +559,8 @@ export type PlayerView = PlayerRow & {
    * writes the calendar (all of them before it), flags OR-ed.
    */
   calendar: PlayerDay[];
+  /** `["crashed"]` when crashes are not measured: `crashed` of every day is then `false` and says nothing. */
+  unmeasured?: string[];
 };
 
 /**
@@ -587,6 +598,8 @@ export type PlayerExport = {
   more: boolean;
   /** The cursor of the next call, when `more`. */
   cursor?: string;
+  /** `["crashed"]` on every call when crashes are not measured, as in `PlayerView`. */
+  unmeasured?: string[];
 };
 
 /**
@@ -1439,7 +1452,7 @@ export type RunNeeds = {
   dist: number;
   /** The `metric_players` rows of the day, all chunks. */
   players: number;
-  /** The `funnel_players` rows, the scratch rows included. */
+  /** The `funnel_steps` rows, the scratch rows included. */
   funnel: number;
 };
 

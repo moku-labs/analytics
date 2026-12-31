@@ -10,7 +10,14 @@ import { subrequests } from "./bounds";
 import { createState } from "./state";
 import type { Config } from "./types";
 
-const defaultConfig: Config = { shared: "", bucket: "", rateLimit: "", projects: {}, subrequests };
+const defaultConfig: Config = {
+  shared: "",
+  bucket: "",
+  rateLimit: "",
+  projects: {},
+  subrequests,
+  crashesMeasured: false
+};
 
 /**
  * The analytics plugin for a worker app on `@moku-labs/worker`.

@@ -59,6 +59,7 @@ describe("migrationsFolders", () => {
     }
     expect(sql.map(file => path.join(root, file.slice(prefix.length)))).toEqual([
       path.join(game, "0001_init.sql"),
+      path.join(game, "0002_honest_ends.sql"),
       path.join(shared, "0001_init.sql")
     ]);
   });

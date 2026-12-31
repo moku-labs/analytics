@@ -127,10 +127,10 @@ function literal(list: unknown[]): string {
   return JSON.stringify(list).replaceAll("'", "''");
 }
 
-/** A late end of a killed session that was last alive `ago` seconds before this start. */
+/** A late end of a crashed session that was last alive `ago` seconds before this start. */
 function lateEnd(ago: number): PacketRecord {
   return {
-    ...record("session.end", { status: "abnormal", session: "s-old", seconds: 42, ago }, 0),
+    ...record("session.end", { status: "crashed", session: "s-old", seconds: 42, ago }, 0),
     sev: "warn"
   };
 }

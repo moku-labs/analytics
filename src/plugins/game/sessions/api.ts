@@ -5,8 +5,12 @@
  * background, sent as `seconds` on `session.end` and kept in the note while in the background.
  * `state`, the text of the game's function (`state-text.ts`), goes on a `session.start` that is not
  * late and, built at every background, into the note and onto an end in that background: the own
- * end and the late end of a session killed there.
+ * end and the late end of a session killed there. A session that begins while the engine's pause
+ * reasons hold `"background"` begins in the background: its note says so, with no record and no
+ * packet, and no start of that run carries `firstScreenMs`.
  */
+import type { Lifecycle } from "@moku-labs/game";
+import { lifecyclePlugin } from "@moku-labs/game";
 import type { FieldValue } from "../../../protocol";
 import { keptAt } from "../../../protocol";
 import { holdsPlayer } from "../../../protocol/context";
@@ -14,6 +18,7 @@ import { defaultBackgroundSeconds, secondMs } from "../calendar";
 import { blown } from "../fuse";
 import type {
   ClockApi,
+  GuardApi,
   IdentityApi,
   PerfApi,
   RecordsApi,
@@ -23,12 +28,13 @@ import type {
 import { setOn } from "../state";
 import { stateTextOf } from "../state-text";
 import { clearTrail, readTrail, type Trail, writeTrail } from "../trail";
-import type { Scope, SessionState } from "../types";
+import type { GameContext, Scope, SessionState } from "../types";
 import { maxTextChars } from "../wire";
 import { endStatusOf } from "./status";
 
 /** The modules sessions use. */
 type SessionsDeps = {
+  guard: GuardApi;
   records: RecordsApi;
   identity: IdentityApi;
   perf: PerfApi;
@@ -133,11 +139,24 @@ export function createSessionsApi(
   onConsentOff: () => void
 ): SessionsApi {
   const { state, seams, config } = scope;
-  const { records, identity, perf, transport, clock } = deps;
+  const { guard, records, identity, perf, transport, clock } = deps;
 
   // The tick a session's length is read at: its background's while it is in the background.
   const lengthTicks = (session: SessionState): number =>
     session.background ? (state.sessions.backgroundAt ?? seams.ticks()) : seams.ticks();
+
+  // Whether the engine's pause reasons hold the background now. No host, a host without `require`
+  // and a lifecycle without `reasons` read as the foreground; so does a throw, which `guard` counts.
+  const isAway = (): boolean =>
+    guard.read(
+      "reasons",
+      () => {
+        const host: Partial<GameContext> | undefined = scope.host;
+        const lifecycle: Partial<Lifecycle.Api> | undefined = host?.require?.(lifecyclePlugin);
+        return lifecycle?.reasons?.().includes("background") ?? false;
+      },
+      () => false
+    );
 
   const save = () => {
     const session = state.sessions.session;
@@ -169,10 +188,12 @@ export function createSessionsApi(
     session.announced = true;
 
     // The fields of the start: the clock's source, and the first screen's time when there is one.
+    // The ticks count from the launch, so after a launch in the background they hold the wait.
     const source = state.clock.clock?.source ?? "device";
-    const fields = firstScreen
-      ? { firstScreenMs: Math.round(seams.ticks()), clock: source }
-      : { clock: source };
+    const fields =
+      firstScreen && !state.sessions.launchedAway
+        ? { firstScreenMs: Math.round(seams.ticks()), clock: source }
+        : { clock: source };
 
     // A late `session.start` still goes first in the buffer, and carries no state.
     if (late) {
@@ -189,7 +210,7 @@ export function createSessionsApi(
     announce(false, true);
   };
 
-  const open = (player: string, previous: Trail | undefined) => {
+  const open = (player: string, previous: Trail | undefined, away: boolean) => {
     // The new session: a random id, the player and the sampling of `control`.
     const sample = state.transport.control.sample;
     const session: SessionState = {
@@ -201,9 +222,16 @@ export function createSessionsApi(
       sample,
       kept: keptAt(player, sample),
       announced: false,
-      background: false,
+      background: away,
       error: false
     };
+
+    // Begun in the background: the time away counts from now, and no event of it will come.
+    if (away) {
+      state.sessions.launchedAway = true;
+      state.sessions.backgroundAt = session.startedTicks;
+      state.sessions.backgroundNow = session.startedAt;
+    }
 
     // Start collecting.
     state.sessions.session = session;
@@ -229,6 +257,9 @@ export function createSessionsApi(
 
     const canCollect = state.core.started && state.core.consent;
     const player = canCollect ? identity.player() : undefined;
+
+    // Read before the fuse is checked: a throw here may be the failure that blows it.
+    const away = player !== undefined && isAway();
     const isCollectionOff =
       player === undefined || blown(state) || !state.transport.control.collect;
 
@@ -240,7 +271,7 @@ export function createSessionsApi(
       if (state.core.started && !state.core.consent) onConsentOff();
       return;
     }
-    open(player, previous);
+    open(player, previous, away);
   };
 
   const end: SessionsApi["end"] = status => {

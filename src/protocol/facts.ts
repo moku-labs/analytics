@@ -67,14 +67,15 @@ const startCells: Cells = ({ a }, context) => {
 /**
  * The length of a session from its `session.end`: `seconds`, its time in the foreground (0.0.6
  * on); else `t` for an own end of an older client; else none, for the late end of a killed session,
- * which carries the next session's `t`.
+ * which carries the next session's `t`. A `seconds` of 0 is no length, late end or own, and does
+ * not fall back to `t`: it is a launch that never reached the screen.
  *
  * @param record - The `session.end` record.
- * @returns The seconds, or `undefined` when the length is not known.
+ * @returns The seconds, or `undefined` when there is no length.
  */
 function lengthOf(record: PacketRecord): number | undefined {
   const { a, t } = record;
-  if (isNumber(a.seconds)) return a.seconds;
+  if (isNumber(a.seconds)) return a.seconds === 0 ? undefined : a.seconds;
   if (typeof a.session === "string") return undefined;
   return isNumber(t) ? t : 0;
 }

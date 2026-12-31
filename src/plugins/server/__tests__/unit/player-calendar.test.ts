@@ -110,7 +110,7 @@ describe("calendarOf", () => {
       held: 0,
       records: [
         record("session.start", 0),
-        record("session.end", 0, { status: "abnormal", session: "s-old", seconds: 42, ago: 43_200 })
+        record("session.end", 0, { status: "crashed", session: "s-old", seconds: 42, ago: 43_200 })
       ]
     });
     expect(calendarOf(late, receivedAt, today)).toEqual([

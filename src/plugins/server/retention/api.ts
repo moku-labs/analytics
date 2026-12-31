@@ -274,7 +274,7 @@ const termTables = Object.freeze([
     by: "day",
     cut: "month"
   },
-  { table: "funnel_players", key: "week, track, step", by: "week", cut: "week" }
+  { table: "funnel_steps", key: "week, track, step", by: "week", cut: "week" }
 ] as const);
 
 /**

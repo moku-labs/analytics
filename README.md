@@ -70,7 +70,7 @@ A session's length is its time in the foreground: `session.end` carries `seconds
 of a session the system killed in the background, and the late end carries `ago`, the seconds since
 that session was last alive. A packet carries `sentAfter`, the seconds from the session start to its
 packing, and `held`, the seconds it waited on the phone before the send, so the server can work out
-when each record happened, the crash of a killed session included. A log warning or error the schema
+when each record happened, the end of a killed session included. A log warning or error the schema
 does not know is `log.unknown` with the name of its event (never its data), at most 5 of one event a
 session.
 
@@ -110,6 +110,15 @@ export const server = createApp({
 `accessGuard` is the console's own guard. `crons` holds the strings of the scheduled runs, for the
 deploy triggers. The config, the API, source maps, receipts and the forget endpoint are in
 [the server plugin README](src/plugins/server/README.md).
+
+The databases are made by the migration files of the package: `migrations/shared` for the console's
+database, `migrations/game` for each game's (`0001_init.sql`, then `0002_honest_ends.sql`). A
+version that adds a file needs it applied to every live game database before its worker serves.
+
+A session whose end is not known (`abnormal`) is not a crash, and no client can report a crash yet.
+So the read API gives no crash number: it leaves the value out or answers `null`, and names it in
+`unmeasured`. `analytics: { crashesMeasured: true }` turns the numbers on, for a deployment whose
+games report the status `crashed`.
 
 ## Design rules
 

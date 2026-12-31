@@ -46,7 +46,7 @@ const defaultConfig: Config = {
  * createApp({ plugins: [analyticsPlugin], pluginConfigs: { analytics: { project: "mm", key: "k3y", schema } } });
  */
 export const analyticsPlugin = createPlugin("analytics", {
-  // lifecyclePlugin: no call, it types the hook "lifecycle:changed".
+  // lifecyclePlugin: types the hook "lifecycle:changed"; `reasons()` is read when a session begins.
   depends: [flowPlugin, lifecyclePlugin, modelPlugin, timePlugin],
   config: defaultConfig,
   createState,

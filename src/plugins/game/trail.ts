@@ -1,7 +1,7 @@
 /**
  * @file game plugin — the trail of the open session under `moku.analytics.trail`, written
  * synchronously so a session the system kills leaves it: at start, at every background and resume,
- * and at an error. Nothing else writes it. Every write carries the screen; a write in the
+ * and at an error nobody caught. Nothing else writes it. Every write carries the screen; a write in the
  * background also carries the session's seconds in the foreground and the state text of that
  * background, so a session killed there is closed with its length and its state at the next start.
  */
@@ -20,7 +20,7 @@ export type Trail = {
   id: string;
   /** The session was in the background when the trail was last written. */
   background: boolean;
-  /** An error was seen in the session. */
+  /** An error nobody caught was seen in the session. */
   error: boolean;
   /** The session was kept by sampling: only a kept session's end is recorded at the next start. */
   kept: boolean;

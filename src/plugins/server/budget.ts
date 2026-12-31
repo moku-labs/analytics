@@ -107,7 +107,7 @@ export function allowance(day: Pick<DayRow, "metricsRows">, limits: ProjectLimit
  * @param needs - The rows each part would write at most.
  * @returns What the night does.
  * @example
- * stepDown(100, { hourly: 28, folded: 22, detail: 28, dist: 13, players: 48, funnel: 0 }); // { detail: "full", dist: true, players: false, funnel: false }
+ * stepDown(100, { hourly: 26, folded: 20, detail: 28, dist: 13, players: 48, funnel: 0 }); // { detail: "full", dist: true, players: false, funnel: false }
  */
 export function stepDown(rowsLeft: number, needs: RunNeeds): RunPlan {
   const none: RunPlan = { detail: "none", dist: false, players: false, funnel: false };

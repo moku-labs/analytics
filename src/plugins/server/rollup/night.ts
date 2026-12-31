@@ -9,6 +9,7 @@ import { rowsOf, rowsWritten } from "../sql";
 import type { RunNeeds } from "../types";
 import { maxFunnelChunks } from "./bounds";
 import type { NightMarks } from "./hourly";
+import { playerDay, retained } from "./sql";
 
 /** A marker that was never written. */
 // oxlint-disable-next-line unicorn/no-null -- a marker row that does not exist reads SQL NULL
@@ -42,7 +43,7 @@ export type DayEntry = {
  *
  * @example
  * // A day whose packets reported two reasons, from 3 reason facts.
- * const stats: NightStats = { cells: 9, counted: 6, reasonCells: 2, reasonFacts: 3, currencies: 1, steps: 0, packets: 5, elements: 16, groups: 3, players: 3 };
+ * const stats: NightStats = { cells: 9, counted: 6, reasonCells: 2, reasonFacts: 3, currencies: 1, steps: 0, packets: 5, elements: 16, groups: 3, players: 3, returns: 1 };
  */
 export type NightStats = {
   /** D's cells in `metrics`, `dist.*` left out. */
@@ -65,6 +66,11 @@ export type NightStats = {
   groups: number;
   /** D's `player_days` rows. */
   players: number;
+  /**
+   * D's `players.retention` cells of `metrics`: they are filed by the version and platform the
+   * players started with, so there can be more of them than versions seen on D.
+   */
+  returns: number;
 };
 
 /**
@@ -110,9 +116,9 @@ const entryDays = 31;
 type Counts = Partial<Record<keyof NightStats, number>>;
 
 /**
- * The counts of D from the three count statements.
+ * The counts of D from the four count statements.
  *
- * @param results - The results of the cells, packets and players counts.
+ * @param results - The results of the cells, packets, players and returns counts.
  * @returns The counts, 0 where a statement gave nothing.
  */
 function statsOf(results: (D1Result | undefined)[]): NightStats {
@@ -128,13 +134,15 @@ function statsOf(results: (D1Result | undefined)[]): NightStats {
     packets: merged.packets ?? 0,
     elements: merged.elements ?? 0,
     groups: merged.groups ?? 0,
-    players: merged.players ?? 0
+    players: merged.players ?? 0,
+    returns: merged.returns ?? 0
   };
 }
 
 /**
  * The count statements of D: its cells in `metrics` (with the `dropped.reason` cells and the
- * reason facts behind them, read in the same statement), its packets and its players.
+ * reason facts behind them, read in the same statement), its packets, its players and its retention
+ * cells: the groups of the statement that writes them, over the same rows (`retained`).
  *
  * @param database - The game database.
  * @param day - The day D.
@@ -154,7 +162,13 @@ function countStatements(database: D1Database, day: string): D1PreparedStatement
         `SELECT COUNT(*) AS packets, COALESCE(SUM(json_array_length(facts)), 0) AS elements, COUNT(DISTINCT version || char(31) || platform) AS groups FROM packets WHERE player <> '' AND ${dayRange}`
       )
       .bind(day),
-    database.prepare("SELECT COUNT(*) AS players FROM player_days WHERE day = ?1").bind(day)
+    database.prepare("SELECT COUNT(*) AS players FROM player_days WHERE day = ?1").bind(day),
+    database
+      .prepare(
+        `WITH ${playerDay}, ${retained}
+         SELECT COUNT(*) AS returns FROM (SELECT DISTINCT version, platform, k1 FROM ret)`
+      )
+      .bind(day)
   ];
 }
 
@@ -291,8 +305,8 @@ export function spend(allowance: Allowance, results: readonly D1Result[]): numbe
 
 /** Bounds of the estimates: rows a group, a player, a cell or a step can make at most. */
 const bound = Object.freeze({
-  /** Four player cells and five retention cells a version and platform. */
-  playerCellsPerGroup: 9,
+  /** Four player cells a version and platform; the retention cells are counted (`returns`). */
+  playerCellsPerGroup: 4,
   /** Four player cells and one retention cell a player. */
   playerCellsPerPlayer: 5,
   /** Two rolling windows on three platforms. */
@@ -320,14 +334,14 @@ const bound = Object.freeze({
  * @param chunkPackets - Packets of one chunk of the players per cell.
  * @returns The needs.
  * @example
- * needsOf(night, 10_000); // { hourly: 28, folded: 22, detail: 28, dist: 13, players: 48, funnel: 0 }
+ * needsOf(night, 10_000); // { hourly: 26, folded: 20, detail: 28, dist: 13, players: 48, funnel: 0 }
  * // The same day with 2 reason cells from 3 reason facts: only `hourly` grows.
- * needsOf(withSplit, 10_000); // { hourly: 30, folded: 22, detail: 28, dist: 13, players: 48, funnel: 0 }
+ * needsOf(withSplit, 10_000); // { hourly: 28, folded: 20, detail: 28, dist: 13, players: 48, funnel: 0 }
  */
 export function needsOf(night: Night, chunkPackets: number): RunNeeds {
   const stats = night.stats;
   const playerCells = Math.min(
-    bound.playerCellsPerGroup * stats.groups,
+    bound.playerCellsPerGroup * stats.groups + stats.returns,
     bound.playerCellsPerPlayer * stats.players
   );
 

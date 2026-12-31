@@ -292,6 +292,11 @@ export type BenchOptions = {
   extraProjects?: string[];
   /** `config.subrequests`; the plugin's default (50) without it. */
   subrequests?: number;
+  /**
+   * `config.crashesMeasured` is `true` in a bench, so the tests that check crash numbers get them;
+   * `false` leaves the field out, so the plugin's own default holds.
+   */
+  crashesMeasured?: false;
   /** The `apps` of the project row; `apps` (the release and the debug id) without it. */
   apps?: readonly string[];
   /**
@@ -342,6 +347,7 @@ export async function bench(options: BenchOptions = {}) {
   await emptiedBucket(maps);
   await migrate(shared, "shared/0001_init.sql");
   await migrate(game, "game/0001_init.sql");
+  await migrate(game, "game/0002_honest_ends.sql");
   const budget = options.budget ?? 20_000;
   const limits: ProjectLimits = {
     quarantineRows: 200,
@@ -419,7 +425,8 @@ export async function bench(options: BenchOptions = {}) {
           projects: Object.fromEntries(projectIds.map(id => [id, { database: "game" }])),
           ...(allow ? { rateLimit: "LIMITER" } : {}),
           ...(options.bucket ? { bucket: "maps" } : {}),
-          ...(subrequests === undefined ? {} : { subrequests })
+          ...(subrequests === undefined ? {} : { subrequests }),
+          ...(options.crashesMeasured === false ? {} : { crashesMeasured: true })
         }
       }
     });

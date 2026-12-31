@@ -7,16 +7,9 @@
  */
 import { counting } from "../sql";
 import type { RunPlan } from "../types";
-import { retentionDays, rollingDays } from "./bounds";
+import { rollingDays } from "./bounds";
 import { type Allowance, entryOf, type Night, rangeOf, spend } from "./night";
-import { fourCells, playerCells, playerDay, setStatus } from "./sql";
-
-/** The days back of each retention cell, as a table `n(n)`. */
-const retentionTable = `n(n) AS (VALUES ${retentionDays.map(days => `(${days})`).join(", ")})`;
-
-/** The players of D whose first day is N days back, as rows of `ret`. */
-const retained = `ret AS (SELECT CAST(n.n AS TEXT) AS k1, pd.version, pd.platform, pd.country, pd.week, pd.sample
-  FROM pd JOIN n ON pd.first_day = date(?1, '-' || n.n || ' days'))`;
+import { fourCells, playerCells, playerDay, retained, setStatus } from "./sql";
 
 /** Replaces a cell of `metrics` unless it holds the same numbers. */
 const replaceMetric =
@@ -27,7 +20,8 @@ const replaceDetail =
   "ON CONFLICT DO UPDATE SET count = excluded.count, sum = excluded.sum, sessions = excluded.sessions WHERE metrics_detail.count <> excluded.count OR metrics_detail.sum <> excluded.sum OR metrics_detail.sessions <> excluded.sessions";
 
 /**
- * `players.retention` of D into `metrics`: `k1` is N for N of 1, 3, 7, 14 and 30.
+ * `players.retention` of D into `metrics`: `k1` is N for N of 1, 3, 7, 14 and 30, filed by the
+ * version and platform the player started with.
  *
  * @param database - The game database.
  * @param day - The day D.
@@ -36,7 +30,7 @@ const replaceDetail =
 function retentionCells(database: D1Database, day: string): D1PreparedStatement {
   return database
     .prepare(
-      `WITH ${playerDay}, ${retentionTable}, ${retained}
+      `WITH ${playerDay}, ${retained}
        INSERT INTO metrics (day, metric, version, platform, k1, k2, count, sum, sessions)
        SELECT ?1, 'players.retention', version, platform, k1, '', SUM(sample), 0, COUNT(*) FROM ret
        WHERE true GROUP BY version, platform, k1 ${replaceMetric}`
@@ -67,8 +61,9 @@ function rollingCells(database: D1Database, day: string): D1PreparedStatement {
 }
 
 /**
- * The detail of D's player cells: the four and `players.retention`, with the player's country
- * and first week, or `''` for both when folded.
+ * The detail of D's player cells: the four with the version, platform and country of the day, and
+ * `players.retention` with those the player started with; each with the player's first week. Country
+ * and week are `''` when folded.
  *
  * @param database - The game database.
  * @param day - The day D.
@@ -78,7 +73,7 @@ function rollingCells(database: D1Database, day: string): D1PreparedStatement {
 function playerDetail(database: D1Database, day: string, folded: boolean): D1PreparedStatement {
   return database
     .prepare(
-      `WITH ${playerDay}, ${fourCells}, ${retentionTable}, ${retained},
+      `WITH ${playerDay}, ${fourCells}, ${retained},
        cells AS (SELECT metric, version, platform, country, week, '' AS k1, sample FROM four
          UNION ALL SELECT 'players.retention', version, platform, country, week, k1, sample FROM ret)
        INSERT INTO metrics_detail (day, metric, version, platform, country, install_week, k1, k2, count, sum, sessions)

@@ -147,6 +147,7 @@ describe("project:create", () => {
     const files = calls.flatMap(({ args }) => args.filter(arg => arg.endsWith(".sql")));
     expect(files).toEqual([
       "node_modules/@moku-labs/analytics/migrations/game/0001_init.sql",
+      "node_modules/@moku-labs/analytics/migrations/game/0002_honest_ends.sql",
       "node_modules/@moku-labs/analytics/migrations/shared/0001_init.sql"
     ]);
     expect(printed.some(line => line.startsWith("ANALYTICS_TIME_KEY="))).toBe(true);
@@ -208,7 +209,7 @@ describe("project:create", () => {
     expect(other.ok).toBe(true);
     for (const { calls } of [first, second]) {
       const files = calls.flatMap(({ args }) => args.filter(arg => arg.endsWith(".sql")));
-      expect(files).toHaveLength(2);
+      expect(files).toHaveLength(3);
       expect(insertOf(calls)).toContain(JSON.stringify(input.apps));
     }
   });

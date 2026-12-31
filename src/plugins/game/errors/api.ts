@@ -2,8 +2,9 @@
  * @file game plugin — `errors`: the game's errors as records with type, message, stack and, at the
  * first occurrence, the game state as `context`. At most 10 distinct errors a session; a repeat only
  * counts, and a new session starts the count again. A context build that throws is counted once and switches the context off for the session;
- * the error is still recorded. An exception the engine or the game caught and logged at level
- * `error` is recorded too (`caught`), as a handled `error.exception` whose type is the log event.
+ * the error is still recorded. Only an error nobody caught marks the session. An exception the
+ * engine or the game caught and logged at level `error` is recorded too (`caught`), as a handled
+ * `error.exception` whose type is the log event.
  * The listeners never call `preventDefault` and never swallow; the plugin's own failures stay with
  * `guard`.
  */
@@ -184,6 +185,12 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
     return parts;
   };
 
+  // An uncaught error that only counts (a repeat of a caught one, one past the cap) makes no record
+  // and still marks the session, once: a repeat every frame writes no note again.
+  const markUnrecorded = (): void => {
+    if (state.core.on && state.sessions.session?.error === false) sessions.markError();
+  };
+
   const write = (
     name: ErrorName,
     by: string,
@@ -192,7 +199,10 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
     flowEvent?: Parameters<ErrorsApi["record"]>[3]
   ): void => {
     const parts = admit(given);
-    if (parts === undefined) return;
+    if (parts === undefined) {
+      if (!handled) markUnrecorded();
+      return;
+    }
     const { type, message, stack } = parts;
 
     // Record it with the screen and, when the record will be taken, the game state at this moment.
@@ -210,9 +220,9 @@ export function createErrorsApi(scope: Scope, deps: ErrorsDeps): ErrorsApi {
       ...screen
     });
 
-    // Mark the session and send the packet at once when the network is open.
+    // An error nobody caught marks the session. The packet goes at once when the network is open.
     state.errors.lastError = type;
-    sessions.markError();
+    if (!handled) sessions.markError();
     if (state.transport.network.open) transport.flush();
   };
 

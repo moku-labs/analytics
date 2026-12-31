@@ -29,8 +29,8 @@ describe("rollup.daily: the day's cells", () => {
     at("2026-12-05T03:23:00Z");
     await test.app.analytics.rollup.daily(test.env);
     // Players of 2026-12-04 whose first day is 1, 3, 7, 14 or 30 days before: r1 (1), r3a and r3b
-    // (3, r3b on ios sampled 1 in 2), r7 (7), r14 (14, on 1.0.2), r30 (30, web). r5 (5 days) and
-    // old (31 days) count in no cell.
+    // (3, r3b on ios sampled 1 in 2), r7 (7), r14 (14, back on 1.0.2, filed under the 1.0.3 it
+    // started with), r30 (30, web). r5 (5 days) and old (31 days) count in no cell.
     expect(
       await table(
         test.game,
@@ -42,7 +42,7 @@ describe("rollup.daily: the day's cells", () => {
       ["1.0.3", "android", "3", 1, 1],
       ["1.0.3", "ios", "3", 2, 1],
       ["1.0.3", "android", "7", 1, 1],
-      ["1.0.2", "android", "14", 1, 1],
+      ["1.0.3", "android", "14", 1, 1],
       ["1.0.3", "web", "30", 1, 1]
     ]);
     // The detail keeps the cohort: install week and country.
@@ -163,10 +163,11 @@ async function night(rowsLeft: number) {
 describe("rollup.daily: stepping down", () => {
   // The needs of 2026-12-04 after the hourly run, by the estimates of `rollup/night.ts`: 7 cells
   // (6 counted for players), 13 fact elements, 3 version and platform groups, 3 players, 1
-  // currency, no steps. hourly = 7 + min(9 * 3, 5 * 3) + 6 = 28; folded = 7 + 15 = 22; detail =
-  // 13 + 15 = 28; dist = min(13, 64 * 3 * 3) = 13; players = 8 * 6 * 1 = 48; funnel = 0.
-  // So: at least 117 everything; 69 to 116 no players and funnel; 56 to 68 no dist either;
-  // 50 to 55 the detail folded; below 50 no detail.
+  // currency, no steps, 1 retention cell (B, new 7 days before). hourly = 7 + min(4 * 3 + 1, 5 * 3)
+  // + 6 = 26; folded = 7 + 13 = 20; detail = 13 + 15 = 28; dist = min(13, 64 * 3 * 3) = 13;
+  // players = 8 * 6 * 1 = 48; funnel = 0.
+  // So: at least 115 everything; 67 to 114 no players and funnel; 54 to 66 no dist either;
+  // 46 to 53 the detail folded; below 46 no detail.
   it("stepDown: with a short allowance the player cells go first, then detail folds, then the hourly run stops", async () => {
     const short = await night(100);
     expect(await statusOf(short.game)).toEqual([["full", "allowance", "full", "allowance"]]);
